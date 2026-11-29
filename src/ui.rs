@@ -220,7 +220,7 @@ struct Ui {
     poll_answer_limits: Cell<(usize, i32)>,
     poll_answer_refreshes: RefCell<HashMap<(i64, i32), poll_answers::AnswerRefresh>>,
     demo_image: OnceCell<gtk::gdk::MemoryTexture>,
-    demo_poll_photos: RefCell<HashMap<(i64, i32), crate::poll_photo::Photo>>,
+    demo_poll_media: RefCell<HashMap<(i64, i32), crate::model::PollAttachment>>,
     media_viewer: glib::WeakRef<adw::Window>,
     inline_audio: RefCell<Option<InlineAudio>>,
     audio_cards: RefCell<HashMap<i32, crate::audio::AudioCard>>,
@@ -767,7 +767,7 @@ fn build_window(
         )),
         poll_answer_refreshes: RefCell::new(HashMap::new()),
         demo_image: OnceCell::new(),
-        demo_poll_photos: RefCell::new(HashMap::new()),
+        demo_poll_media: RefCell::new(HashMap::new()),
         media_viewer: glib::WeakRef::new(),
         inline_audio: RefCell::new(None),
         audio_cards: RefCell::new(HashMap::new()),
@@ -5428,12 +5428,16 @@ impl Ui {
     ) {
         if self.is_demo.get() {
             let selected = match image {
-                ChatImage::Attachment { chat, message, .. } => self.demo_poll_photo(chat, message),
+                ChatImage::Attachment { chat, message, .. } => {
+                    self.demo_poll_attachment(chat, message)
+                }
                 _ => None,
             };
-            if let Some(photo) = selected {
-                if let Ok(texture) =
-                    gtk::gdk::Texture::from_bytes(&glib::Bytes::from(photo.preview()))
+            if let Some(media) = selected {
+                let Some(preview) = media.preview() else {
+                    return;
+                };
+                if let Ok(texture) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from(preview))
                     && let Some(texture) = scaled_thumbnail(&texture)
                 {
                     show(&texture);
@@ -5825,7 +5829,7 @@ impl Ui {
             && (!self.is_demo.get()
                 || demo::has_sample_attachment(chat, id)
                 || message.sticker.is_some()
-                || self.demo_poll_photos.borrow().contains_key(&(chat, id)))
+                || self.demo_poll_media.borrow().contains_key(&(chat, id)))
         {
             add_menu_button(
                 &menu,
@@ -6367,7 +6371,12 @@ impl Ui {
     }
 
     fn demo_poll_photo(&self, chat: i64, id: i32) -> Option<crate::poll_photo::Photo> {
-        self.demo_poll_photos.borrow().get(&(chat, id)).cloned()
+        self.demo_poll_attachment(chat, id)
+            .and_then(|media| media.as_photo().cloned())
+    }
+
+    fn demo_poll_attachment(&self, chat: i64, id: i32) -> Option<crate::model::PollAttachment> {
+        self.demo_poll_media.borrow().get(&(chat, id)).cloned()
     }
 
     fn add_demo_poll(self: &Rc<Self>, target: Conversation, draft: crate::model::PollDraft) -> i32 {
@@ -6375,20 +6384,29 @@ impl Ui {
         if let Some(quiz) = draft.quiz.clone() {
             self.demo_quizzes.borrow_mut().insert(i64::from(id), quiz);
         }
-        let photo = draft.attached_photo.clone();
+        let attachment = draft.attached_media.clone();
         let mut message = Message {
             topic: target.topic,
             ..demo::poll_message(id, draft)
         };
-        if let Some(photo) = photo {
-            let media = AttachmentThumbnail::Photo(i64::from(id));
-            message.attachment = Some("poll-photo.jpg".into());
-            message.photo_preview = true;
-            message.thumbnail = Some(media);
-            message.media_spoiler = photo.spoiler().then_some(media);
-            self.demo_poll_photos
+        if let Some(attachment) = attachment {
+            let thumbnail = match &attachment {
+                crate::model::PollAttachment::Photo(_) => {
+                    message.attachment = Some("poll-photo.jpg".into());
+                    message.photo_preview = true;
+                    AttachmentThumbnail::Photo(i64::from(id))
+                }
+                crate::model::PollAttachment::Video(video) => {
+                    message.attachment = Some(attachment.name().into());
+                    message.playback = Some(video.media());
+                    AttachmentThumbnail::Document(i64::from(id))
+                }
+            };
+            message.thumbnail = attachment.preview().map(|_| thumbnail);
+            message.media_spoiler = attachment.spoiler().then_some(thumbnail);
+            self.demo_poll_media
                 .borrow_mut()
-                .insert((target.chat, id), photo);
+                .insert((target.chat, id), attachment);
         }
         self.add_demo_messages(target, vec![message]);
         self.start_demo_slow_mode(target.chat);
@@ -6427,12 +6445,22 @@ impl Ui {
                     .borrow()
                     .clone()
                     .context("Нет подключения к Telegram")?;
-                let timeout = if draft.attached_photo.is_some() {
+                let timeout = if draft.attached_media.is_some() {
                     120
                 } else {
                     35
                 };
+                let video = draft
+                    .attached_media
+                    .as_ref()
+                    .is_some_and(|media| media.as_video().is_some());
                 let task = ui.runtime.spawn(async move {
+                    // Large immutable videos use the upload transport's progress/
+                    // retry lifetime, like ordinary file sends. A wall-clock poll
+                    // deadline is checked again after the upload by send_poll.
+                    if video {
+                        return client.send_poll(chat, draft, random_id, target.topic).await;
+                    }
                     tokio::time::timeout(
                         Duration::from_secs(timeout),
                         client.send_poll(chat, draft, random_id, target.topic),
@@ -7500,7 +7528,7 @@ impl Ui {
     }
 
     fn apply_deletion(self: &Rc<Self>, chat: i64, id: i32) {
-        self.demo_poll_photos.borrow_mut().remove(&(chat, id));
+        self.demo_poll_media.borrow_mut().remove(&(chat, id));
         self.history_cache.borrow_mut().remove(chat);
         if self.is_demo.get()
             && let Some(messages) = self.demo_messages.borrow_mut().get_mut(&chat)
@@ -7668,11 +7696,14 @@ impl Ui {
                 return;
             };
             let client = ui.client.borrow().clone();
+            let selected_video = ui
+                .demo_poll_attachment(chat, id)
+                .and_then(|media| media.as_video().cloned());
             let fixture = ui
                 .is_demo
                 .get()
                 .then(|| {
-                    if let Some(photo) = ui.demo_poll_photos.borrow().get(&(chat, id)) {
+                    if let Some(photo) = ui.demo_poll_photo(chat, id) {
                         return Some(photo.bytes().to_vec());
                     }
                     match (chat, id) {
@@ -7712,6 +7743,8 @@ impl Ui {
                 async move {
                     if let Some(client) = client {
                         client.save(chat, id, path).await
+                    } else if let Some(video) = selected_video {
+                        video.save(path).await
                     } else {
                         let bytes = fixture.context("Демонстрационное вложение недоступно")?;
                         let mut output = PendingSave::new(path)?;
@@ -7786,6 +7819,9 @@ impl Ui {
         self.inline_audio.take();
         self.begin_media_preview();
         let demo = self.is_demo.get();
+        let selected_video = self
+            .demo_poll_attachment(chat, id)
+            .and_then(|media| media.as_video().cloned());
         let client = self.client.borrow().clone();
         let context = crate::media_viewer::PlaybackContext {
             runtime: self.runtime.clone(),
@@ -7793,8 +7829,20 @@ impl Ui {
             muted: demo,
             load: Box::new(move |progress, whole| {
                 let client = client.clone();
+                let selected_video = selected_video.clone();
                 Box::pin(async move {
                     if demo {
+                        if let Some(video) = selected_video {
+                            let total = video.upload().size() as u64;
+                            progress.send_replace(crate::model::PlaybackProgress {
+                                received: total,
+                                total,
+                            });
+                            return video
+                                .playback()
+                                .await
+                                .map(crate::model::PlaybackSource::File);
+                        }
                         demo::playback_preview(media, progress, whole).await
                     } else {
                         client
@@ -8224,7 +8272,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a graphical display"]
-    fn poll_photos_precede_the_question_and_spoilers_require_a_current_reveal_action() {
+    fn poll_media_precedes_the_question_and_spoilers_require_a_current_reveal_action() {
         gtk::test_synced(|| {
             #[track_caller]
             fn settle(mut ready: impl FnMut() -> bool) {
@@ -8364,7 +8412,7 @@ mod tests {
                 crate::model::PollDraft {
                     question: "Фото из редактора".into(),
                     choices: vec!["Да".into(), "Нет".into()],
-                    attached_photo: Some(photo),
+                    attached_media: Some(photo.into()),
                     ..Default::default()
                 }
                 .validate()
@@ -8400,6 +8448,80 @@ mod tests {
             assert_eq!(ui.demo_poll_photo(6, id).unwrap().bytes(), expected.bytes());
             ui.apply_deletion(6, id);
             assert!(ui.demo_poll_photo(6, id).is_none());
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("chosen.webm");
+            let original = include_bytes!("../data/demo-video.webm");
+            std::fs::write(&path, original).unwrap();
+            let video = ui
+                .runtime
+                .block_on(crate::poll_video::load(path.clone()))
+                .unwrap()
+                .with_spoiler(true);
+            let id = ui.add_demo_poll(
+                target,
+                crate::model::PollDraft {
+                    question: "Видео из редактора".into(),
+                    choices: vec!["Да".into(), "Нет".into()],
+                    attached_media: Some(video.into()),
+                    ..Default::default()
+                }
+                .validate()
+                .unwrap(),
+            );
+            assert!(ui.demo_poll_photo(6, id).is_none());
+            assert!(matches!(
+                ui.messages.borrow()[&id].playback,
+                Some(PlayableMedia::Video {
+                    width: 960,
+                    height: 540,
+                    ..
+                })
+            ));
+            assert!(
+                ui.chats
+                    .borrow()
+                    .iter()
+                    .find(|chat| chat.id == 6)
+                    .unwrap()
+                    .preview_image
+                    .is_none()
+            );
+            std::fs::write(path, b"Changed original").unwrap();
+            let hidden = named(&format!("media-spoiler-{id}")).unwrap();
+            let reveal = hidden
+                .first_child()
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            settle(|| reveal.is_mapped());
+            assert!(reveal.grab_focus());
+            assert!(gtk::prelude::WidgetExt::activate(&reveal));
+            settle(|| named(&format!("attachment-{id}")).is_some());
+            ui.open_playback(6, id, ui.messages.borrow()[&id].playback.unwrap());
+            settle(|| {
+                ui.media_viewer.upgrade().is_some_and(|viewer| {
+                    find(viewer.upcast_ref(), &|widget| {
+                        widget
+                            .downcast_ref::<gtk::Picture>()
+                            .and_then(|picture| picture.paintable())
+                            .and_downcast::<gtk::MediaFile>()
+                            .is_some_and(|media| media.is_prepared() && media.error().is_none())
+                    })
+                    .is_some()
+                })
+            });
+            ui.media_viewer.upgrade().unwrap().close();
+            ui.show_chat(2, None);
+            ui.show_chat(6, Some(id));
+            settle(|| named(&format!("media-spoiler-{id}")).is_some());
+            assert!(named(&format!("attachment-{id}")).is_none());
+            let selected = ui.demo_poll_attachment(6, id).unwrap();
+            let selected = selected.as_video().unwrap();
+            let saved = directory.path().join("saved.webm");
+            ui.runtime.block_on(selected.save(saved.clone())).unwrap();
+            assert_eq!(std::fs::read(saved).unwrap(), original);
+            ui.apply_deletion(6, id);
+            assert!(ui.demo_poll_attachment(6, id).is_none());
             window.close();
         });
     }

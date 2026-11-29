@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::glib;
 use tokio::runtime::Handle;
 
-use crate::poll_photo::Photo;
+use crate::model::PollAttachment;
 
 #[derive(Clone)]
 pub(super) struct Controls(Rc<State>);
@@ -19,7 +19,7 @@ struct State {
     choose: gtk::Button,
     remove: gtk::Button,
     spoiler: adw::SwitchRow,
-    selected: RefCell<Option<Photo>>,
+    selected: RefCell<Option<PollAttachment>>,
     chooser: RefCell<Option<gtk::gio::Cancellable>>,
     task: RefCell<Option<tokio::task::AbortHandle>>,
     generation: Cell<u64>,
@@ -36,18 +36,20 @@ impl Controls {
     ) -> Self {
         let group = adw::PreferencesGroup::new();
         let row = adw::ActionRow::builder()
-            .title("Фото к вопросу")
-            .subtitle("Без фото")
+            .title("Фото или видео к вопросу")
+            .subtitle("Без вложения")
             .use_markup(false)
             .build();
         let choose = gtk::Button::with_label("Выбрать");
         choose.set_valign(gtk::Align::Center);
-        choose.update_property(&[gtk::accessible::Property::Label("Выбрать фото к вопросу")]);
+        choose.update_property(&[gtk::accessible::Property::Label(
+            "Выбрать фото или видео к вопросу",
+        )]);
         let remove = gtk::Button::from_icon_name("user-trash-symbolic");
         remove.set_valign(gtk::Align::Center);
         remove.set_visible(false);
-        remove.set_tooltip_text(Some("Убрать фото"));
-        remove.update_property(&[gtk::accessible::Property::Label("Убрать фото")]);
+        remove.set_tooltip_text(Some("Убрать вложение"));
+        remove.update_property(&[gtk::accessible::Property::Label("Убрать вложение")]);
         row.add_suffix(&choose);
         row.add_suffix(&remove);
         row.set_activatable_widget(Some(&choose));
@@ -58,10 +60,10 @@ impl Controls {
             .height_request(140)
             .visible(false)
             .build();
-        picture.update_property(&[gtk::accessible::Property::Label("Фото к вопросу")]);
+        picture.update_property(&[gtk::accessible::Property::Label("Медиа к вопросу")]);
         group.add(&picture);
         let spoiler = adw::SwitchRow::builder()
-            .title("Скрыть фото спойлером")
+            .title("Скрыть вложение спойлером")
             .visible(false)
             .build();
         group.add(&spoiler);
@@ -101,18 +103,18 @@ impl Controls {
         Self(state)
     }
 
-    pub(super) fn selection(&self) -> anyhow::Result<Option<Photo>> {
+    pub(super) fn selection(&self) -> anyhow::Result<Option<PollAttachment>> {
         anyhow::ensure!(!self.0.closed.get(), "Редактор закрыт");
         anyhow::ensure!(
             !self.0.busy.get() && self.0.chooser.borrow().is_none(),
-            "Дождитесь подготовки фото"
+            "Дождитесь подготовки вложения"
         );
         Ok(self
             .0
             .selected
             .borrow()
             .clone()
-            .map(|photo| photo.with_spoiler(self.0.spoiler.is_active())))
+            .map(|media| media.with_spoiler(self.0.spoiler.is_active())))
     }
 
     #[cfg(test)]
@@ -140,7 +142,7 @@ impl State {
         self.picture.set_visible(false);
         self.spoiler.set_active(false);
         self.spoiler.set_visible(false);
-        self.row.set_subtitle("Без фото");
+        self.row.set_subtitle("Без вложения");
         self.choose.set_label("Выбрать");
         self.choose.set_sensitive(true);
         self.remove.set_visible(false);
@@ -156,11 +158,11 @@ impl State {
         self.cancel();
         let generation = self.generation.get();
         let picker = gtk::FileDialog::builder()
-            .title("Фото к вопросу опроса")
+            .title("Фото или видео к вопросу опроса")
             .build();
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("Фото JPEG, PNG или WebP"));
-        for mime in ["image/jpeg", "image/png", "image/webp"] {
+        filter.set_name(Some("Фото JPEG, PNG, WebP и видео"));
+        for mime in ["image/jpeg", "image/png", "image/webp", "video/*"] {
             filter.add_mime_type(mime);
         }
         let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
@@ -185,7 +187,7 @@ impl State {
                         if let Some(path) = file.path() {
                             state.load(path);
                         } else {
-                            state.failed("Выберите локальный файл с фото");
+                            state.failed("Выберите локальный файл с фото или видео");
                         }
                     }
                 }
@@ -200,10 +202,10 @@ impl State {
         self.cancel();
         let generation = self.generation.get();
         self.busy.set(true);
-        self.row.set_subtitle("Подготовка фото…");
+        self.row.set_subtitle("Подготовка вложения…");
         self.choose.set_sensitive(false);
         self.remove.set_visible(true);
-        let task = self.runtime.spawn(crate::poll_photo::load(path));
+        let task = self.runtime.spawn(crate::poll_media::load(path));
         self.task.replace(Some(task.abort_handle()));
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -221,15 +223,33 @@ impl State {
             state.busy.set(false);
             state.choose.set_sensitive(true);
             match result {
-                Ok(photo) => {
-                    match gtk::gdk::Texture::from_bytes(&glib::Bytes::from(photo.preview())) {
+                Ok(media) => {
+                    let texture = media
+                        .preview()
+                        .map(|bytes| gtk::gdk::Texture::from_bytes(&glib::Bytes::from(bytes)))
+                        .transpose();
+                    match texture {
                         Ok(texture) => {
-                            state.picture.set_paintable(Some(&texture));
-                            state.picture.set_visible(true);
+                            state.picture.set_paintable(texture.as_ref());
+                            state.picture.set_visible(texture.is_some());
                             state.spoiler.set_visible(true);
-                            state.row.set_subtitle(photo.name());
+                            let subtitle = if let Some(video) = media.as_video() {
+                                let (width, height) = video.dimensions();
+                                format!(
+                                    "{} · {width}×{height}{}",
+                                    media.name(),
+                                    if texture.is_none() {
+                                        " · без предпросмотра"
+                                    } else {
+                                        ""
+                                    }
+                                )
+                            } else {
+                                media.name().into()
+                            };
+                            state.row.set_subtitle(&subtitle);
                             state.choose.set_label("Заменить");
-                            state.selected.replace(Some(photo));
+                            state.selected.replace(Some(media));
                         }
                         Err(error) => state.failed(&error.to_string()),
                     }
@@ -243,8 +263,8 @@ impl State {
     fn failed(&self, error: &str) {
         self.row
             .set_subtitle(&self.selected.borrow().as_ref().map_or_else(
-                || format!("Не удалось подготовить фото: {error}"),
-                |photo| format!("Осталось прежнее фото «{}». {error}", photo.name()),
+                || format!("Не удалось подготовить вложение: {error}"),
+                |media| format!("Осталось прежнее вложение «{}». {error}", media.name()),
             ));
     }
 }

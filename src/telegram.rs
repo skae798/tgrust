@@ -2564,12 +2564,12 @@ impl Telegram {
         poll.close_fields(crate::model::unix_now(), max_seconds)?;
         let self_id = self.self_id().await?;
         let profile = self.profile().await;
-        let photo = self
-            .upload_poll_photo(peer, poll.attached_photo.as_ref())
+        let attachment = self
+            .upload_poll_attachment(peer, poll.attached_media.as_ref())
             .await?;
         let (close_period, close_date) =
             poll.close_fields(crate::model::unix_now(), max_seconds)?;
-        let media = poll_media(poll, random_id, close_period, close_date, photo);
+        let media = poll_media(poll, random_id, close_period, close_date, attachment);
         let message = self
             .client
             .send_message(
@@ -2658,41 +2658,70 @@ impl Telegram {
         })
     }
 
-    async fn upload_poll_photo(
+    async fn upload_poll_attachment(
         &self,
         peer: PeerRef,
-        photo: Option<&crate::poll_photo::Photo>,
+        media: Option<&crate::model::PollAttachment>,
     ) -> Result<Option<enums::InputMedia>> {
-        let Some(photo) = photo else {
+        let Some(media) = media else {
             return Ok(None);
         };
-        let mut bytes = photo.bytes();
-        let uploaded = self
-            .client
-            .upload_stream(&mut bytes, photo.bytes().len(), "poll-photo.jpg".into())
-            .await
-            .context("Не удалось загрузить фото опроса")?;
-        let prepared = self
-            .client
-            .upload_media(
-                peer,
-                types::InputMediaUploadedPhoto {
-                    spoiler: photo.spoiler(),
-                    file: uploaded.raw,
-                    stickers: None,
-                    ttl_seconds: None,
-                    live_photo: false,
-                    video: None,
-                },
-            )
-            .await?
-            .context("Telegram не вернул фото опроса")?;
-        let Media::Photo(prepared) = prepared else {
-            anyhow::bail!("Telegram не подтвердил фото опроса");
-        };
-        let mut media = prepared.to_raw_input_media();
-        media.spoiler = photo.spoiler();
-        Ok(Some(media.into()))
+        match media {
+            crate::model::PollAttachment::Video(video) => {
+                let uploaded = self.upload_file(video.upload().clone()).await?;
+                let thumb = if let Some(preview) = video.preview() {
+                    let size = preview.len();
+                    let mut preview = preview;
+                    Some(
+                        self.client
+                            .upload_stream(&mut preview, size, "poll-video-thumbnail.jpg".into())
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                let prepared = self
+                    .client
+                    .upload_media(peer, poll_video_upload(video, uploaded, thumb))
+                    .await?
+                    .context("Telegram не вернул видео опроса")?;
+                let Media::Document(prepared) = prepared else {
+                    anyhow::bail!("Telegram не подтвердил видео опроса");
+                };
+                let mut media = prepared.to_raw_input_media();
+                media.spoiler = video.spoiler();
+                Ok(Some(media.into()))
+            }
+            crate::model::PollAttachment::Photo(photo) => {
+                let mut bytes = photo.bytes();
+                let uploaded = self
+                    .client
+                    .upload_stream(&mut bytes, photo.bytes().len(), "poll-photo.jpg".into())
+                    .await
+                    .context("Не удалось загрузить фото опроса")?;
+                let prepared = self
+                    .client
+                    .upload_media(
+                        peer,
+                        types::InputMediaUploadedPhoto {
+                            spoiler: photo.spoiler(),
+                            file: uploaded.raw,
+                            stickers: None,
+                            ttl_seconds: None,
+                            live_photo: false,
+                            video: None,
+                        },
+                    )
+                    .await?
+                    .context("Telegram не вернул фото опроса")?;
+                let Media::Photo(prepared) = prepared else {
+                    anyhow::bail!("Telegram не подтвердил фото опроса");
+                };
+                let mut media = prepared.to_raw_input_media();
+                media.spoiler = photo.spoiler();
+                Ok(Some(media.into()))
+            }
+        }
     }
 
     async fn upload_file(&self, upload: Upload) -> Result<Uploaded> {
@@ -4145,6 +4174,24 @@ fn poll_vote_error(error: InvocationError) -> anyhow::Error {
     error.into()
 }
 
+fn poll_video_upload(
+    video: &crate::poll_video::Video,
+    file: Uploaded,
+    thumb: Option<Uploaded>,
+) -> enums::InputMedia {
+    let (width, height) = video.dimensions();
+    grammers_client::media::InputVideo::new(file)
+        .mime_type(video.mime())
+        .size(width, height)
+        .duration(Duration::from_secs_f64(video.duration().unwrap_or(0.0)))
+        .nosound(!video.has_audio())
+        .nosound_video(!video.has_audio())
+        .supports_streaming(video.supports_streaming())
+        .spoiler(video.spoiler())
+        .thumb(thumb)
+        .into()
+}
+
 fn poll_media(
     poll: PollDraft,
     random_id: i64,
@@ -5014,6 +5061,112 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an isolated media runtime; scripts/test-ui.sh"]
+    fn poll_video_upload_and_request_preserve_video_and_quiz_attributes() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("synthetic.webm");
+            std::fs::write(&path, include_bytes!("../data/demo-video.webm")).unwrap();
+            let video = crate::poll_video::load(path)
+                .await
+                .unwrap()
+                .with_spoiler(true);
+            let uploaded = |id, name: &str| Uploaded {
+                raw: types::InputFileBig {
+                    id,
+                    parts: 1,
+                    name: name.into(),
+                }
+                .into(),
+            };
+            let file = uploaded(21, "synthetic.webm");
+            let thumb = uploaded(22, "cover.jpg");
+            let enums::InputMedia::UploadedDocument(raw) =
+                poll_video_upload(&video, file.clone(), Some(thumb.clone()))
+            else {
+                panic!("Video must be uploaded as a document");
+            };
+            assert_eq!(raw.file, file.raw);
+            assert_eq!(raw.thumb, Some(thumb.raw));
+            assert!(raw.spoiler && raw.nosound_video && !raw.force_file);
+            assert!(raw.ttl_seconds.is_none());
+            assert_eq!(raw.mime_type, "video/webm");
+            assert!(raw.attributes.iter().any(|attr| matches!(attr,
+                enums::DocumentAttribute::Filename(name) if name.file_name == "synthetic.webm")));
+            assert!(raw.attributes.iter().any(|attr| matches!(attr,
+                enums::DocumentAttribute::Video(meta) if meta.w == 960 && meta.h == 540
+                    && (meta.duration - 8.0).abs() < 0.1 && meta.nosound
+                    && meta.supports_streaming && !meta.round_message)));
+            assert!(
+                !raw.attributes
+                    .iter()
+                    .any(|attr| matches!(attr, enums::DocumentAttribute::Animated))
+            );
+            let enums::InputMedia::UploadedDocument(without_thumb) = poll_video_upload(
+                &video.clone().with_spoiler(false),
+                uploaded(23, "video.webm"),
+                None,
+            ) else {
+                unreachable!();
+            };
+            assert!(without_thumb.thumb.is_none() && !without_thumb.spoiler);
+            let draft = PollDraft {
+                question: "Что в видео?".into(),
+                choices: vec!["Кот".into(), "Собака".into()],
+                quiz: Some(crate::model::PollQuizDraft {
+                    correct: vec![1],
+                    solution: "Собака".into(),
+                }),
+                attached_media: Some(video.into()),
+                countries: vec!["UA".into()],
+                subscribers_only: true,
+                shuffle_answers: true,
+                hide_results_until_close: true,
+                deadline: Some(crate::model::PollDeadline::At(1_900_000_000)),
+                ..Default::default()
+            }
+            .validate()
+            .unwrap();
+            // Telegram confirms an uploaded document before it is attached to
+            // InputMediaPoll. Keep the reference and spoiler at that boundary.
+            let confirmed = types::InputMediaDocument {
+                spoiler: true,
+                id: types::InputDocument {
+                    id: 9,
+                    access_hash: 8,
+                    file_reference: vec![7],
+                }
+                .into(),
+                ttl_seconds: None,
+                query: None,
+                video_cover: None,
+                video_timestamp: None,
+            };
+            let request = poll_media(
+                draft,
+                54,
+                None,
+                Some(1_900_000_000),
+                Some(confirmed.clone().into()),
+            );
+            assert_eq!(request.attached_media, Some(confirmed.into()));
+            assert_eq!(request.correct_answers, Some(vec![1]));
+            assert_eq!(request.solution.as_deref(), Some("Собака"));
+            let enums::Poll::Poll(raw) = request.poll;
+            assert!(
+                raw.quiz
+                    && raw.revoting_disabled
+                    && raw.hide_results_until_close
+                    && raw.subscribers_only
+                    && raw.shuffle_answers
+            );
+            assert_eq!(raw.close_date, Some(1_900_000_000));
+            assert!(raw.close_period.is_none());
+            assert_eq!(raw.countries_iso2, Some(vec!["UA".into()]));
+        });
+    }
+
+    #[test]
     fn poll_photo_request_preserves_the_quiz_deadline_and_voter_restrictions() {
         let photo = crate::poll_photo::prepare(
             "photo.webp".into(),
@@ -5028,7 +5181,7 @@ mod tests {
                 correct: vec![1],
                 solution: "Собака".into(),
             }),
-            attached_photo: Some(photo),
+            attached_media: Some(photo.into()),
             countries: vec!["UA".into()],
             subscribers_only: true,
             shuffle_answers: true,

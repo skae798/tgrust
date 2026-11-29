@@ -1,5 +1,5 @@
+mod attachment;
 mod countries;
-mod photo;
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -260,7 +260,7 @@ fn build(
     options: PollCreateOptions,
     runtime: tokio::runtime::Handle,
     send: impl Fn(PollDraft, i64) -> SendPoll + 'static,
-) -> (adw::Dialog, photo::Controls) {
+) -> (adw::Dialog, attachment::Controls) {
     let dialog = adw::Dialog::builder()
         .title("Новый опрос")
         .content_width(430)
@@ -279,8 +279,8 @@ fn build(
     let quiz = adw::SwitchRow::builder().title("Викторина").build();
     question_group.add(&quiz);
     content.append(&question_group);
-    let photo = photo::Controls::append(window, &dialog, &content, runtime);
-    let exposed_photo = photo.clone();
+    let attachment = attachment::Controls::append(window, &dialog, &content, runtime);
+    let exposed_attachment = attachment.clone();
     let answers = adw::PreferencesGroup::builder()
         .title("Варианты ответа")
         .build();
@@ -530,8 +530,8 @@ fn build(
                 shuffle_answers: shuffle.is_active(),
                 public: options.public_voters && public.is_active(),
                 subscribers_only: options.subscribers_only && subscribers.is_active(),
-                attached_photo: match photo.selection() {
-                    Ok(photo) => photo,
+                attached_media: match attachment.selection() {
+                    Ok(attachment) => attachment,
                     Err(error) => {
                         status.set_text(&error.to_string());
                         status.set_visible(true);
@@ -629,7 +629,7 @@ fn build(
     toolbar.add_bottom_bar(&actions);
     dialog.set_child(Some(&toolbar));
     dialog.present(Some(window));
-    (dialog, exposed_photo)
+    (dialog, exposed_attachment)
 }
 
 const POLL_PERIODS: [(&str, i32); 6] = [
@@ -1012,6 +1012,151 @@ mod tests {
 
     #[test]
     #[ignore = "requires a graphical display"]
+    fn video_editor_retries_the_snapshot_and_replaces_media_in_a_narrow_window() {
+        gtk::test_synced(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let app = adw::Application::builder()
+                .application_id("io.github.skae798.tgrust.PollVideoEditorTest")
+                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let window = adw::ApplicationWindow::builder()
+                .application(&app)
+                .default_width(360)
+                .default_height(720)
+                .build();
+            window.set_content(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+            window.present();
+            let sent = Rc::new(RefCell::new(Vec::<(PollDraft, i64)>::new()));
+            let captured = sent.clone();
+            let (dialog, media) = build(
+                &window,
+                PollCreateOptions::default(),
+                runtime.handle().clone(),
+                move |draft, id| {
+                    captured.borrow_mut().push((draft, id));
+                    Box::pin(async { anyhow::bail!("Synthetic lost response") })
+                },
+            );
+            settle(|| dialog.is_mapped());
+            for (title, text) in [
+                ("Вопрос", "Кто в видео?"),
+                ("Вариант 1", "Кот"),
+                ("Вариант 2", "Собака"),
+            ] {
+                find(&dialog, &|row: &adw::EntryRow| row.title() == title)
+                    .unwrap()
+                    .set_text(text);
+            }
+            let directory = tempfile::tempdir().unwrap();
+            let video_path = directory.path().join("synthetic.webm");
+            let bytes = include_bytes!("../data/demo-video.webm");
+            std::fs::write(&video_path, bytes).unwrap();
+            media.load(video_path.clone());
+            assert!(media.selection().is_err());
+            settle(|| media.selection().is_ok_and(|media| media.is_some()));
+            let original = media.selection().unwrap().unwrap();
+            assert_eq!(original.as_video().unwrap().dimensions(), (960, 540));
+            assert!(find(&dialog, &|picture: &gtk::Picture| picture.is_visible()).is_some());
+            assert!(
+                find(&dialog, &|row: &adw::ActionRow| row
+                    .subtitle()
+                    .is_some_and(|text| text.contains("960×540")))
+                .is_some()
+            );
+            std::fs::write(&video_path, b"Changed source").unwrap();
+            let submit = find(&dialog, &|button: &gtk::Button| {
+                button.label().as_deref() == Some("Создать опрос")
+            })
+            .unwrap();
+            let send = |count| {
+                settle(|| submit.is_mapped() && submit.is_sensitive());
+                assert!(submit.grab_focus());
+                assert!(gtk::prelude::WidgetExt::activate(&submit));
+                settle(|| sent.borrow().len() == count && submit.is_sensitive());
+            };
+            send(1);
+            send(2);
+            assert_eq!(sent.borrow()[0].1, sent.borrow()[1].1);
+            assert!(sent.borrow()[1].0.attached_media.as_ref() == Some(&original));
+            let mut playback = runtime
+                .block_on(original.as_video().unwrap().playback())
+                .unwrap();
+            let mut actual = Vec::new();
+            std::io::Read::read_to_end(&mut playback.file, &mut actual).unwrap();
+            assert_eq!(actual, bytes);
+            find(&dialog, &|row: &adw::SwitchRow| {
+                row.title() == "Скрыть вложение спойлером"
+            })
+            .unwrap()
+            .set_active(true);
+            send(3);
+            assert_ne!(sent.borrow()[1].1, sent.borrow()[2].1);
+            assert!(
+                sent.borrow()[2]
+                    .0
+                    .attached_media
+                    .as_ref()
+                    .unwrap()
+                    .spoiler()
+            );
+            media.load(video_path.clone());
+            settle(|| media.selection().is_ok());
+            assert!(media.selection().unwrap().unwrap().as_video().is_some());
+            assert!(
+                find(&dialog, &|row: &adw::ActionRow| row.subtitle().is_some_and(
+                    |text| text.contains("Осталось прежнее вложение")
+                ))
+                .is_some()
+            );
+            let photo_path = directory.path().join("synthetic.png");
+            image::RgbImage::from_pixel(96, 48, image::Rgb([20u8, 100, 220]))
+                .save(&photo_path)
+                .unwrap();
+            // A replacement invalidates pending video work and its late result.
+            std::fs::write(&video_path, bytes).unwrap();
+            media.load(video_path.clone());
+            media.load(photo_path);
+            settle(|| {
+                media
+                    .selection()
+                    .is_ok_and(|media| media.is_some_and(|media| media.as_photo().is_some()))
+            });
+            send(4);
+            assert_ne!(sent.borrow()[2].1, sent.borrow()[3].1);
+            media.load(video_path.clone());
+            settle(|| {
+                media
+                    .selection()
+                    .is_ok_and(|media| media.is_some_and(|media| media.as_video().is_some()))
+            });
+            send(5);
+            assert_ne!(sent.borrow()[3].1, sent.borrow()[4].1);
+            media.load(video_path);
+            dialog.close();
+            settle(|| window.visible_dialog().is_none() && media.selection().is_err());
+            let (_, fresh) = build(
+                &window,
+                PollCreateOptions::default(),
+                runtime.handle().clone(),
+                |_, _| Box::pin(async { Ok(()) }),
+            );
+            for _ in 0..30 {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(fresh.selection().unwrap().is_none());
+            assert!(window.width() <= 360);
+            window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
     fn photo_editor_freezes_retries_and_cancels_replaced_or_closed_preparations() {
         gtk::test_synced(|| {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1087,12 +1232,12 @@ mod tests {
             assert!(
                 sent.borrow()[0]
                     .0
-                    .attached_photo
+                    .attached_media
                     .as_ref()
                     .is_some_and(|photo| photo == &original)
             );
             let spoiler = find(&dialog, &|row: &adw::SwitchRow| {
-                row.title() == "Скрыть фото спойлером"
+                row.title() == "Скрыть вложение спойлером"
             })
             .unwrap();
             spoiler.set_active(true);
@@ -1101,7 +1246,7 @@ mod tests {
             assert!(
                 sent.borrow()[2]
                     .0
-                    .attached_photo
+                    .attached_media
                     .as_ref()
                     .unwrap()
                     .spoiler()
@@ -1109,21 +1254,29 @@ mod tests {
             photo.load(path.clone());
             settle(|| photo.selection().is_ok());
             assert_eq!(
-                photo.selection().unwrap().unwrap().bytes(),
-                original.bytes()
+                photo
+                    .selection()
+                    .unwrap()
+                    .unwrap()
+                    .as_photo()
+                    .unwrap()
+                    .bytes(),
+                original.as_photo().unwrap().bytes()
             );
             assert!(
-                find(&dialog, &|row: &adw::ActionRow| row
-                    .subtitle()
-                    .is_some_and(|text| text.contains("Осталось прежнее фото")))
+                find(&dialog, &|row: &adw::ActionRow| row.subtitle().is_some_and(
+                    |text| text.contains("Осталось прежнее вложение")
+                ))
                 .is_some()
             );
             write([200, 60, 20]);
             photo.load(path.clone());
             settle(|| {
-                photo
-                    .selection()
-                    .is_ok_and(|photo| photo.is_some_and(|photo| photo.bytes() != original.bytes()))
+                photo.selection().is_ok_and(|photo| {
+                    photo.is_some_and(|photo| {
+                        photo.as_photo().unwrap().bytes() != original.as_photo().unwrap().bytes()
+                    })
+                })
             });
             find(&dialog, &|row: &adw::SwitchRow| row.title() == "Викторина")
                 .unwrap()
@@ -1138,20 +1291,20 @@ mod tests {
             assert!(
                 sent.borrow()[3]
                     .0
-                    .attached_photo
+                    .attached_media
                     .as_ref()
                     .unwrap()
                     .spoiler()
             );
             let remove = find(&dialog, &|button: &gtk::Button| {
-                button.tooltip_text().as_deref() == Some("Убрать фото")
+                button.tooltip_text().as_deref() == Some("Убрать вложение")
             })
             .unwrap();
             assert!(remove.grab_focus());
             assert!(gtk::prelude::WidgetExt::activate(&remove));
             settle(|| photo.selection().is_ok_and(|photo| photo.is_none()));
             send(5);
-            assert!(sent.borrow()[4].0.attached_photo.is_none());
+            assert!(sent.borrow()[4].0.attached_media.is_none());
             photo.load(path.clone());
             remove.emit_clicked();
             for _ in 0..30 {
