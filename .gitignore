@@ -1,4 +1,5 @@
 /target/
+__pycache__/
 /tgrust.flatpak
 .env
 .env.*

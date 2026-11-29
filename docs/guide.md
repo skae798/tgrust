@@ -40,7 +40,7 @@ install -Dm755 ./tgrust-fedora45-x86_64 ~/.local/bin/tgrust
 
 ### Установка и обновление Flatpak
 
-На Fedora установите `flatpak`, `flatpak-builder`, `appstream`, `appstream-compose`, Git и Cargo. Для сборки нужны GNOME SDK 51 и его расширение LLVM. Добавьте Flathub в пользовательскую установку и соберите пакет из коммита, который открыт в рабочей копии.
+На Fedora установите `flatpak`, `flatpak-libs`, `flatpak-builder`, `appstream`, `appstream-compose`, `python3-gobject`, `gdk-pixbuf2`, Git и Cargo. Для сборки нужны GNOME SDK 51 и его расширение LLVM. Добавьте Flathub в пользовательскую установку и соберите пакет из коммита, который открыт в рабочей копии.
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -50,7 +50,15 @@ flatpak install --user ./tgrust.flatpak
 flatpak run io.github.skae798.tgrust --demo
 ```
 
-Перед подготовкой исходников скрипт проверяет наличие инструментов, включая модуль AppStream Compose, и сообщает недостающую команду. Flatpak Builder формирует каталог AppStream из MetaInfo, .desktop и значка приложения. Перед созданием bundle скрипт проверяет XML без сети и наличие компонента tgrust. На Fedora модуль устанавливается пакетом `appstream-compose`. После сборки можно проверить готовый каталог на Platform, без SDK и переустановки приложения:
+Перед подготовкой исходников скрипт проверяет наличие инструментов, включая модуль AppStream Compose, и сообщает недостающую команду. Flatpak Builder формирует каталог AppStream из MetaInfo, .desktop и значка приложения. Перед созданием bundle скрипт проверяет XML без сети и наличие компонента tgrust. На Fedora модуль устанавливается пакетом `appstream-compose`. После упаковки скрипт открывает сам bundle через Flatpak BundleRef: сверяет приложение, архитектуру runtime GNOME Platform, AppStream/desktop-id и декодирует встроенные PNG 64/128 пикселей. При ошибке команда завершается с ненулевым кодом; сообщение об успешной сборке не выводится. При успехе выводятся ref, runtime и SHA-256. Проверку можно повторить без установки, SDK и запуска приложения:
+
+```sh
+python3 scripts/verify-flatpak-bundle.py ./tgrust.flatpak
+```
+
+English: Flatpak builds also need Python 3, PyGObject, Flatpak and GdkPixbuf introspection (Fedora: `python3-gobject`, `flatpak-libs`, `gdk-pixbuf2`). After bundling, `verify-flatpak-bundle.py` reads the bundle itself: app/runtime architecture, AppStream component/desktop launchable, and decoded embedded 64/128 px PNG icons. Failure stops the build; success prints ref/runtime/SHA-256. The standalone command above does not install or launch the app and needs no SDK. This validates bundle metadata, not publisher authenticity or GNOME Software behavior.
+
+После сборки можно проверить готовый каталог на Platform, без SDK и переустановки приложения:
 
 ```sh
 ./scripts/test-flatpak.sh "${XDG_CACHE_HOME:-$HOME/.cache}/tgrust-flatpak/build"
@@ -59,6 +67,16 @@ flatpak run io.github.skae798.tgrust --demo
 Для этой проверки нужны зависимости частного Wayland из [инструкции тестирования](testing.md): Mutter, Xvfb, D-Bus и Bubblewrap при наличии GPU. Проверка использует отдельные HOME/XDG, дисплеи и шину, программный рендеринг и встроенное демо без сети; пользовательская установка Flatpak нужна только для чтения runtime.
 
 Скрипт принимает путь к выходному пакету. Он берёт исходники из `HEAD` и скачивает зависимости по `Cargo.lock`. Компиляция выполняется без сети. Для обновления перейдите на новый коммит, пересоберите пакет и установите его командой `flatpak install --user --reinstall ./tgrust.flatpak`. Ярлык доступен в меню GNOME.
+
+Для проверки именно установки готового bundle используйте:
+
+```sh
+./scripts/test-installed-flatpak.sh ./tgrust.flatpak
+```
+
+Дополнительно нужны `python3`, GI-зависимости проверки bundle, `desktop-file-utils` и Bubblewrap (всегда). Скрипт создаёт новую временную установку, проверяет экспортированные .desktop/MetaInfo и запускает демо через защищённый частный Wayland. Сеть и GPU скрыты, зависимости не скачиваются. Runtime берётся только для чтения из исходной пользовательской установки; для другого каталога задайте абсолютный `TGRUST_FLATPAK_RUNTIME_DIR`. Артефакты/логи сохраняются в напечатанном каталоге `/tmp/tgrust-installed-flatpak.*`. Установка владельца не меняется. Нужный GNOME Platform уже должен быть установлен; SDK для этого прогона не нужен. Выбор файла через портал, звук, аппаратный рендеринг и GNOME Software этим запуском не проверяются.
+
+English: Run `scripts/test-installed-flatpak.sh ./tgrust.flatpak` to validate and install the actual bundle into a new temporary profile, validate its exported desktop entry/MetaInfo, and launch its demo through the protected private Wayland harness. It additionally needs Python/GI bundle-check dependencies, `desktop-file-utils` and Bubblewrap on every host. Network/GPU devices are isolated; no dependencies are downloaded. The original user runtime installation is mounted read-only (override with absolute `TGRUST_FLATPAK_RUNTIME_DIR`); the required GNOME Platform must already exist, with no SDK needed for this run. The owner's installation stays unchanged. Logs/artifacts remain in the printed temporary directory. File portals, sound, hardware rendering and GNOME Software still require separate checks.
 
 Для первого входа в Flatpak откройте «Аккаунты» → «Ключи приложения Telegram» и сохраните собственную пару. Конфигурация песочницы отделена от обычной установки.
 

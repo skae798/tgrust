@@ -11,7 +11,7 @@ if (( $# > 1 )); then
     exit 2
 fi
 
-for tool in flatpak-builder flatpak git cargo tar flock realpath mktemp appstreamcli gzip grep; do
+for tool in flatpak-builder flatpak git cargo tar flock realpath mktemp appstreamcli gzip grep python3; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Требуется %s. См. сборку Flatpak в docs/guide.md.\n' "$tool" >&2
         exit 1
@@ -24,6 +24,7 @@ fi
 
 app_id=io.github.skae798.tgrust
 root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+python3 "$root/scripts/verify-flatpak-bundle.py" --check-tools
 revision=$(git -C "$root" rev-parse HEAD)
 bundle=$(realpath -m -- "${1:-tgrust.flatpak}")
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/tgrust-flatpak"
@@ -54,4 +55,5 @@ if ! gzip -cd -- "$catalog" | grep -F -- "<id>$app_id</id>" >/dev/null; then
 fi
 flatpak build-bundle "$cache_dir/repo" "$bundle" "$app_id" \
     --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+python3 "$root/scripts/verify-flatpak-bundle.py" "$bundle"
 printf 'Пакет из коммита %s: %s\n' "${revision:0:12}" "$bundle"
