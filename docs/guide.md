@@ -40,7 +40,7 @@ install -Dm755 ./tgrust-fedora45-x86_64 ~/.local/bin/tgrust
 
 ### Установка и обновление Flatpak
 
-На Fedora установите `flatpak`, `flatpak-builder`, `appstream`, `appstream-compose`, `python3-gobject`, `gdk-pixbuf2`, Git и Cargo. Для сборки нужны GNOME SDK 51 и его расширение LLVM. Добавьте Flathub в пользовательскую установку и соберите пакет из коммита, который открыт в рабочей копии.
+На Fedora установите `flatpak`, `flatpak-libs`, `flatpak-builder`, `appstream`, `appstream-compose`, `python3-gobject`, `gdk-pixbuf2`, Git и Cargo. Для сборки нужны GNOME SDK 51 и его расширение LLVM. Добавьте Flathub в пользовательскую установку и соберите пакет из коммита, который открыт в рабочей копии.
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -56,7 +56,7 @@ flatpak run io.github.skae798.tgrust --demo
 python3 scripts/verify-flatpak-bundle.py ./tgrust.flatpak
 ```
 
-English: Flatpak builds also need Python 3, PyGObject, Flatpak and GdkPixbuf introspection (Fedora: `python3-gobject`, `flatpak`, `gdk-pixbuf2`). After bundling, `verify-flatpak-bundle.py` reads the bundle itself: app/runtime architecture, AppStream component/desktop launchable, and decoded embedded 64/128 px PNG icons. Failure stops the build; success prints ref/runtime/SHA-256. The standalone command above does not install or launch the app and needs no SDK. This validates bundle metadata, not publisher authenticity or GNOME Software behavior.
+English: Flatpak builds also need Python 3, PyGObject, Flatpak and GdkPixbuf introspection (Fedora: `python3-gobject`, `flatpak-libs`, `gdk-pixbuf2`). After bundling, `verify-flatpak-bundle.py` reads the bundle itself: app/runtime architecture, AppStream component/desktop launchable, and decoded embedded 64/128 px PNG icons. Failure stops the build; success prints ref/runtime/SHA-256. The standalone command above does not install or launch the app and needs no SDK. This validates bundle metadata, not publisher authenticity or GNOME Software behavior.
 
 После сборки можно проверить готовый каталог на Platform, без SDK и переустановки приложения:
 

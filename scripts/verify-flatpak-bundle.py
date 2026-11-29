@@ -27,7 +27,7 @@ def load_flatpak():
     except (ImportError, ValueError) as error:
         raise ValueError(
             "Required: Python 3 PyGObject, Flatpak and GdkPixbuf introspection "
-            "(Fedora: python3-gobject, flatpak, gdk-pixbuf2)."
+            "(Fedora: python3-gobject, flatpak-libs, gdk-pixbuf2)."
         ) from error
     return Flatpak, Gio, GLib, GdkPixbuf
 
