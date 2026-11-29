@@ -32,7 +32,8 @@ const PUBLIC_POLL_ID: i32 = 73;
 pub const SLOW_MODE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn has_sample_attachment(chat: i64, message: i32) -> bool {
-    (chat == 1 && message == 83) || (chat == 6 && matches!(message, 2 | SAMPLE_QUIZ_ID))
+    matches!((chat, message), (1, 83 | 84) | (3, 1) | (5, 1..=3))
+        || (chat == 6 && matches!(message, 2 | SAMPLE_QUIZ_ID))
 }
 
 pub fn chats() -> Vec<Chat> {
@@ -1294,13 +1295,18 @@ pub fn history(chat: i64) -> Vec<Message> {
                 false,
                 Some(FILE_NAME),
             ),
-            ("Анна", "Пробный кадр", false, None),
+            ("Анна", "Пробный кадр", false, Some("demo-photo.png")),
         ],
         2 => vec![
             (OWN_NAME, "Проверить сборку на ноутбуке", true, None),
             ("Анна", "Сохранённая заметка", false, None),
         ],
-        3 => vec![("Новости проекта", "Опубликован план на неделю", false, None)],
+        3 => vec![(
+            "Новости проекта",
+            "Опубликован план на неделю",
+            false,
+            Some("demo-photo.png"),
+        )],
         7 => vec![("Бот проекта", "Доступные команды проекта", false, None)],
         MODERATION_GROUP => vec![("Анна", "Разрешения и ограничения участников", false, None)],
         SLOW_MODE_GROUP => vec![(

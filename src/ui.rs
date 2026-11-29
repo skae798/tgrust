@@ -509,6 +509,7 @@ fn build_window(
     history_overlay.set_vexpand(true);
     history_overlay.set_child(Some(&scroll));
     let message_menu = gtk::Popover::new();
+    crate::action_menu::navigation(&message_menu);
     message_menu.set_has_arrow(false);
     history_overlay.add_overlay(&message_menu);
     conversation.append(&history_overlay);
@@ -5579,7 +5580,10 @@ impl Ui {
             return;
         };
         self.menu_message.set(Some(id));
-        self.message_menu.set_child(Some(&menu));
+        let initial = menu.first_child().and_downcast::<gtk::Button>();
+        self.message_menu.set_default_widget(initial.as_ref());
+        self.message_menu
+            .set_child(Some(&crate::action_menu::scroll_content(&menu)));
         self.message_menu
             .set_pointing_to(Some(&gtk::gdk::Rectangle::new(
                 point.x() as i32,
@@ -5588,8 +5592,12 @@ impl Ui {
                 1,
             )));
         self.message_menu.popup();
-        self.message_menu
-            .child_focus(gtk::DirectionType::TabForward);
+        if let Some(initial) = initial {
+            initial.grab_focus();
+        } else {
+            self.message_menu
+                .child_focus(gtk::DirectionType::TabForward);
+        }
     }
 
     fn message_menu_content(
@@ -5609,6 +5617,7 @@ impl Ui {
             add_menu_button(
                 &menu,
                 "Кто проголосовал",
+                "system-users-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
@@ -5616,7 +5625,7 @@ impl Ui {
                 ),
             );
         }
-        if let Some((text, selected)) = copy {
+        if let Some((text, selected)) = copy.filter(|_| !message.ephemeral) {
             add_menu_button(
                 &menu,
                 if selected {
@@ -5624,6 +5633,7 @@ impl Ui {
                 } else {
                     "Копировать текст"
                 },
+                "edit-copy-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
@@ -5647,6 +5657,7 @@ impl Ui {
                 add_menu_button(
                     &menu,
                     "Ответить",
+                    "mail-reply-sender-symbolic",
                     glib::clone!(
                         #[weak(rename_to = ui)]
                         self,
@@ -5671,40 +5682,63 @@ impl Ui {
             add_menu_button(
                 &menu,
                 title,
+                "view-pin-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
                     move || ui.set_message_pinned(chat, id, pinned)
                 ),
             );
-            let reactions = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            for emoji in COMMON_REACTIONS.iter().copied().chain(
-                message
+            let reactions = gtk::Grid::builder()
+                .column_spacing(4)
+                .row_spacing(4)
+                .column_homogeneous(true)
+                .row_homogeneous(true)
+                .build();
+            for (index, emoji) in COMMON_REACTIONS
+                .iter()
+                .copied()
+                .chain(
+                    message
+                        .reactions
+                        .iter()
+                        .map(|reaction| reaction.emoji.as_str())
+                        .filter(|emoji| !COMMON_REACTIONS.contains(emoji)),
+                )
+                .enumerate()
+            {
+                let chosen = message
                     .reactions
                     .iter()
-                    .map(|reaction| reaction.emoji.as_str())
-                    .filter(|emoji| !COMMON_REACTIONS.contains(emoji)),
-            ) {
-                let title = if message
-                    .reactions
-                    .iter()
-                    .any(|item| item.emoji == emoji && item.chosen)
-                {
-                    format!("Убрать {emoji}")
+                    .any(|item| item.emoji == emoji && item.chosen);
+                let title = if chosen {
+                    format!("Убрать реакцию {emoji}")
                 } else {
-                    emoji.to_owned()
+                    format!("Поставить реакцию {emoji}")
                 };
-                add_menu_button(
-                    &reactions,
-                    &title,
-                    glib::clone!(
-                        #[weak(rename_to = ui)]
-                        self,
-                        #[strong(rename_to = emoji)]
-                        emoji.to_owned(),
-                        move || ui.toggle_reaction(chat, id, emoji.clone())
-                    ),
-                );
+                let button = gtk::ToggleButton::builder()
+                    .label(emoji)
+                    .active(chosen)
+                    .tooltip_text(&title)
+                    .css_classes(["flat"])
+                    .build();
+                button.update_property(&[gtk::accessible::Property::Label(&title)]);
+                button.connect_clicked(glib::clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    #[strong(rename_to = emoji)]
+                    emoji.to_owned(),
+                    move |button| {
+                        if let Some(popover) = button
+                            .ancestor(gtk::Popover::static_type())
+                            .and_downcast::<gtk::Popover>()
+                        {
+                            popover.popdown();
+                        }
+                        ui.toggle_reaction(chat, id, emoji.clone());
+                    }
+                ));
+                reactions.attach(&button, (index % 6) as i32, (index / 6) as i32, 1, 1);
             }
             let reaction_menu = gtk::Expander::builder()
                 .label("Реакция")
@@ -5712,10 +5746,11 @@ impl Ui {
                 .build();
             menu.append(&reaction_menu);
         }
-        if message.can_forward {
+        if message.can_forward && !message.ephemeral {
             add_menu_button(
                 &menu,
                 "Переслать",
+                "mail-forward-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
@@ -5729,30 +5764,13 @@ impl Ui {
             add_menu_button(
                 &menu,
                 "Редактировать",
+                "document-edit-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
                     #[strong(rename_to = text)]
                     message.formatted_text(),
                     move || ui.edit_message(chat, id, text.clone(), false)
-                ),
-            );
-        }
-        if let (Some(target), Some(poll)) = (target, message.open_poll_to_close())
-            && !self.poll_actions.borrow().contains(&(chat, id))
-        {
-            let expected = poll.id;
-            add_menu_button(
-                &menu,
-                if poll.quiz {
-                    "Завершить викторину"
-                } else {
-                    "Завершить опрос"
-                },
-                glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    move || ui.confirm_close_poll(target, id, expected)
                 ),
             );
         }
@@ -5763,6 +5781,11 @@ impl Ui {
             add_menu_button(
                 &menu,
                 media.open_label(),
+                match media {
+                    PlayableMedia::Video { .. } => "video-x-generic-symbolic",
+                    PlayableMedia::Audio => "audio-x-generic-symbolic",
+                    PlayableMedia::Voice => "audio-input-microphone-symbolic",
+                },
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
@@ -5770,10 +5793,11 @@ impl Ui {
                 ),
             );
         }
-        if message.photo_preview {
+        if message.photo_preview && !message.ephemeral && message.sticker.is_none() {
             add_menu_button(
                 &menu,
                 "Открыть фото",
+                "image-x-generic-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
@@ -5784,11 +5808,13 @@ impl Ui {
         if let Some(name) = &message.attachment
             && (!self.is_demo.get()
                 || demo::has_sample_attachment(chat, id)
+                || message.sticker.is_some()
                 || self.demo_poll_photos.borrow().contains_key(&(chat, id)))
         {
             add_menu_button(
                 &menu,
                 "Сохранить вложение",
+                "document-save-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
@@ -5798,16 +5824,42 @@ impl Ui {
                 ),
             );
         }
+        let close_poll = target
+            .zip(message.open_poll_to_close())
+            .filter(|_| !self.poll_actions.borrow().contains(&(chat, id)));
+        if (close_poll.is_some() || message.can_delete) && menu.first_child().is_some() {
+            menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        if let Some((target, poll)) = close_poll {
+            let expected = poll.id;
+            add_menu_button(
+                &menu,
+                if poll.quiz {
+                    "Завершить викторину"
+                } else {
+                    "Завершить опрос"
+                },
+                "media-playback-stop-symbolic",
+                glib::clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    move || ui.confirm_close_poll(target, id, expected)
+                ),
+            )
+            .add_css_class("destructive-action");
+        }
         if message.can_delete {
             add_menu_button(
                 &menu,
                 "Удалить",
+                "user-trash-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
                     move || ui.delete_message(chat, id)
                 ),
-            );
+            )
+            .add_css_class("destructive-action");
         }
         menu.first_child()?;
         Some(menu)
@@ -7566,7 +7618,9 @@ impl Ui {
                     }
                     match (chat, id) {
                         (1, 83) => Some(demo::FILE_CONTENT.as_bytes().to_vec()),
+                        (5, 1) => Some(include_bytes!("../data/demo-audio.wav").to_vec()),
                         (5, 2) => Some(include_bytes!("../data/demo-video.webm").to_vec()),
+                        (5, 3) => Some(include_bytes!("../data/demo-voice.ogg").to_vec()),
                         (1, 84) | (3, 1) | (6, 2) | (6, demo::SAMPLE_QUIZ_ID) => Some(
                             ui.demo_image
                                 .get_or_init(demo_texture)
@@ -7981,10 +8035,13 @@ fn demo_texture() -> gtk::gdk::MemoryTexture {
     gtk::gdk::MemoryTexture::new(480, 300, gtk::gdk::MemoryFormat::R8g8b8, &bytes, 1440)
 }
 
-fn add_menu_button(menu: &gtk::Box, title: &str, activate: impl Fn() + 'static) {
-    let button = gtk::Button::new();
-    button.add_css_class("flat");
-    button.set_child(Some(&label(title, "")));
+fn add_menu_button(
+    menu: &gtk::Box,
+    title: &str,
+    icon: &str,
+    activate: impl Fn() + 'static,
+) -> gtk::Button {
+    let button = crate::action_menu::button(title, icon);
     button.connect_clicked(move |button| {
         if let Some(popover) = button
             .ancestor(gtk::Popover::static_type())
@@ -7995,6 +8052,7 @@ fn add_menu_button(menu: &gtk::Box, title: &str, activate: impl Fn() + 'static) 
         activate();
     });
     menu.append(&button);
+    button
 }
 
 fn slow_mode_status(wait: Duration) -> String {
@@ -8849,19 +8907,11 @@ mod tests {
             ui.show_chat(1, None);
             let video = ui.messages.borrow()[&86].clone();
             let menu = ui.message_menu_content(1, &video, None).unwrap();
-            let mut child = menu.first_child();
-            while let Some(button) = child {
-                let text = button
-                    .first_child()
-                    .and_downcast::<gtk::Label>()
-                    .map(|label| label.text());
-                assert_ne!(
-                    text.as_deref(),
-                    Some(video.playback.unwrap().open_label()),
-                    "Sticker menu must not open a separate video viewer"
-                );
-                child = button.next_sibling();
-            }
+            assert!(
+                super::menu_tests::find_button(&menu, video.playback.unwrap().open_label())
+                    .is_none(),
+                "Sticker menu must not open a separate video viewer"
+            );
             ui.input
                 .buffer()
                 .set_text("Текст вместе с подготовленным файлом");

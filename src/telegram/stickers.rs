@@ -819,7 +819,13 @@ mod tests {
             }
             assert!(message_sticker(&message).is_none());
             assert!(attachment(&message).is_none());
-            assert!(super::super::message_view(&message, None, None, None, None).ephemeral);
+            let timed = super::super::message_view(&message, None, None, None, None);
+            assert!(timed.ephemeral);
+            assert_eq!(timed.attachment.as_deref(), Some("sticker-8.webp"));
+            assert!(
+                timed.sticker.is_none() && timed.playback.is_none() && timed.thumbnail.is_none()
+            );
+            assert!(super::super::save_attachment(&message).is_some());
             if let enums::Message::Message(raw) = &mut message.raw {
                 raw.noforwards = false;
                 raw.ttl_period = None;
@@ -830,7 +836,46 @@ mod tests {
             assert!(message_sticker(&message).is_none());
             assert!(attachment(&message).is_none());
             assert!(!can_forward(&message));
-            assert!(super::super::message_view(&message, None, None, None, None).ephemeral);
+            let timed = super::super::message_view(&message, None, None, None, None);
+            assert!(timed.ephemeral);
+            assert_eq!(timed.attachment.as_deref(), Some("sticker-8.webp"));
+            assert!(
+                timed.sticker.is_none() && timed.playback.is_none() && timed.thumbnail.is_none()
+            );
+            assert!(super::super::save_attachment(&message).is_some());
+            if let enums::Message::Message(raw) = &mut message.raw
+                && let Some(enums::MessageMedia::Document(media)) = &mut raw.media
+                && let Some(enums::Document::Document(document)) = &mut media.document
+            {
+                media.ttl_seconds = Some(i32::MAX);
+                media.voice = true;
+                document.mime_type = "audio/ogg".into();
+                document.attributes = vec![
+                    types::DocumentAttributeAudio {
+                        voice: true,
+                        duration: 1,
+                        title: None,
+                        performer: None,
+                        waveform: None,
+                    }
+                    .into(),
+                ];
+            }
+            let voice = super::super::message_view(&message, None, None, None, None);
+            assert!(voice.ephemeral && voice.playback.is_none() && voice.thumbnail.is_none());
+            assert_eq!(voice.attachment.as_deref(), Some("file-8.ogg"));
+            assert!(super::super::save_attachment(&message).is_some());
+            for empty in [None, Some(types::DocumentEmpty { id: 1 }.into())] {
+                if let enums::Message::Message(raw) = &mut message.raw
+                    && let Some(enums::MessageMedia::Document(media)) = &mut raw.media
+                {
+                    media.document = empty;
+                }
+                let expired = super::super::message_view(&message, None, None, None, None);
+                assert!(expired.ephemeral && expired.attachment.is_none() && !expired.can_forward);
+                assert!(expired.playback.is_none() && expired.thumbnail.is_none());
+                assert!(super::super::save_attachment(&message).is_none());
+            }
         });
     }
 

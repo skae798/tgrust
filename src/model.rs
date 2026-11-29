@@ -2166,6 +2166,7 @@ pub struct Message {
     pub styles: Vec<TextSpan>,
     pub links: Vec<TextLink>,
     pub outgoing: bool,
+    /// Suggested name for manual saving; timed media can have no preview fields.
     pub attachment: Option<String>,
     pub photo_preview: bool,
     pub media_spoiler: Option<AttachmentThumbnail>,

@@ -24,7 +24,7 @@ fn widgets(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
     result
 }
 
-fn find_button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
+pub(super) fn find_button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
     widgets(root)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
@@ -62,6 +62,7 @@ fn press(popover: &gtk::Popover, key: gtk::gdk::Key) {
     ));
 }
 
+#[track_caller]
 fn snapshot(widget: &impl IsA<gtk::Widget>, name: &str) {
     let Ok(directory) = std::env::var("TGRUST_UI_SCREENSHOT_DIR") else {
         return;
@@ -70,6 +71,7 @@ fn snapshot(widget: &impl IsA<gtk::Widget>, name: &str) {
     let paintable = gtk::WidgetPaintable::new(Some(widget));
     let deadline = Instant::now() + Duration::from_secs(2);
     let node = loop {
+        assert!(widget.is_mapped(), "Snapshot source became unmapped");
         let snapshot = gtk::Snapshot::new();
         paintable.snapshot(
             &snapshot,
@@ -383,6 +385,261 @@ fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
         let devices = ui.devices_dialog.upgrade().unwrap();
         assert_eq!(devices.title(), "Устройства");
         devices.close();
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires a graphical display"]
+fn timed_media_can_be_saved_without_viewer_copy_or_forward_actions() {
+    gtk::test_synced(|| {
+        let app = crate::application(true);
+        app.set_application_id(Some("io.github.skae798.tgrust.MediaMenuTest"));
+        app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window, ui) = build_window(
+            &app,
+            Accounts::new(&app, true),
+            Account::Demo(0),
+            None,
+            runtime,
+        );
+        ui.show_chat(1, None);
+        let mut sticker = ui.messages.borrow()[&86].clone();
+        let original = ui.message_menu_content(1, &sticker, None).unwrap();
+        assert!(
+            find_button(&original, "Сохранить вложение").is_some(),
+            "Demo sticker has bytes but no save action"
+        );
+        let photo = ui.messages.borrow()[&84].clone();
+        assert!(
+            find_button(
+                &ui.message_menu_content(1, &photo, None).unwrap(),
+                "Сохранить вложение"
+            )
+            .is_some(),
+            "Demo photo has bytes but no save action"
+        );
+        // Even stale preview metadata must not turn a sticker into a separate viewer.
+        sticker.photo_preview = true;
+        let menu = ui.message_menu_content(1, &sticker, None).unwrap();
+        assert!(
+            find_button(&menu, "Открыть фото").is_none(),
+            "Sticker exposed a separate photo viewer"
+        );
+        assert!(find_button(&menu, sticker.playback.unwrap().open_label()).is_none());
+        let mut photo = ui.messages.borrow()[&84].clone();
+        ui.is_demo.set(false); // Build the real-account menu; no transport is called.
+        let normal = ui
+            .message_menu_content(1, &photo, Some(("Synthetic".into(), false)))
+            .unwrap();
+        assert!(find_button(&normal, "Сохранить вложение").is_some());
+        assert!(find_button(&normal, "Открыть фото").is_some());
+        photo.ephemeral = true;
+        let protected = ui
+            .message_menu_content(1, &photo, Some(("Synthetic".into(), false)))
+            .unwrap();
+        assert!(
+            find_button(&protected, "Сохранить вложение").is_some(),
+            "Timed media must offer manual saving"
+        );
+        for forbidden in ["Открыть фото", "Копировать текст", "Переслать"]
+        {
+            assert!(
+                find_button(&protected, forbidden).is_none(),
+                "Ephemeral media exposed {forbidden}"
+            );
+        }
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires a graphical display"]
+fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
+    gtk::test_synced(|| {
+        let app = crate::application(true);
+        app.set_application_id(Some("io.github.skae798.tgrust.MessageMenuTest"));
+        app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window, ui) = build_window(
+            &app,
+            Accounts::new(&app, true),
+            Account::Demo(0),
+            None,
+            runtime,
+        );
+        window.set_default_size(360, 720);
+        ui.show_chat(1, None);
+        settle(|| ui.input.is_mapped() && window.width() > 0);
+        let mut message = ui.messages.borrow()[&82].clone();
+        message.id = 10000;
+        message.text = "Синтетическое сообщение для меню".into();
+        message.reactions = vec![Reaction {
+            emoji: "👀".into(),
+            count: 1,
+            chosen: false,
+        }];
+        ui.add_demo_messages(1.into(), vec![message]);
+        ui.input.buffer().set_text("Новый черновик");
+        let open = || {
+            let bubble = ui
+                .message_bubble(10000)
+                .unwrap()
+                .downcast::<gtk::Box>()
+                .unwrap();
+            settle(|| bubble.is_mapped() && bubble.width() > 0);
+            ui.open_message_menu(&bubble, 1, 10000, 8.0, 8.0);
+            settle(|| ui.message_menu.is_mapped() && ui.message_menu.width() > 0);
+        };
+        open();
+        assert!(ui.message_menu.width() <= window.width());
+        let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window));
+        for image in widgets(&ui.message_menu)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Image>().ok())
+        {
+            if let Some(icon) = image.icon_name() {
+                assert!(theme.has_icon(&icon));
+            }
+        }
+        let delete = button(&ui.message_menu, "Удалить");
+        assert!(delete.has_css_class("destructive-action"));
+        press(&ui.message_menu, gtk::gdk::Key::End);
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(delete.clone().upcast())
+        );
+        for _ in 0..3 {
+            press(&ui.message_menu, gtk::gdk::Key::Up);
+        }
+        let reactions = widgets(&ui.message_menu)
+            .into_iter()
+            .find_map(|widget| widget.downcast::<gtk::Expander>().ok())
+            .unwrap();
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(reactions.clone().upcast())
+        );
+        snapshot(&ui.message_menu, "message-menu");
+        assert!(reactions.activate());
+        settle(|| {
+            reactions.is_expanded() && reactions.child().is_some_and(|child| child.is_mapped())
+        });
+        press(&ui.message_menu, gtk::gdk::Key::Down);
+        let thumb = button(&ui.message_menu, "👍");
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(thumb.clone().upcast())
+        );
+        press(&ui.message_menu, gtk::gdk::Key::Right);
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(button(&ui.message_menu, "❤️").upcast())
+        );
+        press(&ui.message_menu, gtk::gdk::Key::Left);
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(thumb.clone().upcast())
+        );
+        press(&ui.message_menu, gtk::gdk::Key::Down);
+        let eyes = button(&ui.message_menu, "👀");
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(eyes.clone().upcast())
+        );
+        press(&ui.message_menu, gtk::gdk::Key::Left);
+        let last = button(&ui.message_menu, "😢");
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(last.clone().upcast())
+        );
+        press(&ui.message_menu, gtk::gdk::Key::Down);
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(eyes.clone().upcast())
+        );
+        press(&ui.message_menu, gtk::gdk::Key::Right);
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(button(&ui.message_menu, "Переслать").upcast())
+        );
+        assert!(thumb.grab_focus());
+        assert!(ui.message_menu.height() <= 400);
+        let steady = Instant::now() + Duration::from_millis(350);
+        while Instant::now() < steady {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            ui.message_menu.is_mapped(),
+            "Expanded reaction menu disappeared before a choice"
+        );
+        snapshot(&ui.message_menu, "message-reactions");
+        assert!(thumb.activate());
+        settle(|| {
+            ui.messages.borrow()[&10000]
+                .reactions
+                .iter()
+                .any(|reaction| reaction.emoji == "👍" && reaction.chosen)
+        });
+        settle(|| !ui.message_menu.is_mapped());
+        open();
+        let selected_reactions = widgets(&ui.message_menu)
+            .into_iter()
+            .find_map(|widget| widget.downcast::<gtk::Expander>().ok())
+            .unwrap();
+        assert!(selected_reactions.activate());
+        settle(|| {
+            selected_reactions.is_expanded()
+                && selected_reactions
+                    .child()
+                    .is_some_and(|child| child.is_mapped())
+        });
+        assert!(
+            button(&ui.message_menu, "👍")
+                .downcast::<gtk::ToggleButton>()
+                .unwrap()
+                .is_active()
+        );
+        let reply = button(&ui.message_menu, "Ответить");
+        assert!(reply.grab_focus());
+        assert!(reply.activate());
+        settle(|| {
+            ui.replies
+                .borrow()
+                .get(&Conversation::from(1))
+                .is_some_and(|reply| reply.id == 10000)
+        });
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Новый черновик");
+        open();
+        let delete = button(&ui.message_menu, "Удалить");
+        assert!(delete.grab_focus());
+        assert!(delete.activate());
+        settle(|| window.visible_dialog().is_some());
+        let confirmation = window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert_eq!(confirmation.default_response().as_deref(), Some("cancel"));
+        let cancel = confirmation.default_widget().unwrap();
+        settle(|| cancel.is_mapped() && cancel.width() > 0);
+        assert!(cancel.grab_focus());
+        assert!(cancel.activate());
+        settle(|| confirmation.root().is_none());
+        assert!(ui.messages.borrow().contains_key(&10000));
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Новый черновик");
         window.close();
     });
 }

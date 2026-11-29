@@ -2722,7 +2722,7 @@ impl Telegram {
     pub async fn save(&self, chat: i64, id: i32, destination: PathBuf) -> Result<()> {
         let mut output = PendingSave::new(destination)?;
         let peer = self.peer(chat).await?;
-        let mut media = self.attachment_media(peer, id).await?;
+        let mut media = self.save_attachment_media(peer, id).await?;
         let identity = attachment_id(&media);
         let mut retried = false;
         let mut download = self.client.iter_download(&media);
@@ -2731,7 +2731,7 @@ impl Telegram {
                 Ok(Some(chunk)) => output.write(&chunk).await?,
                 Ok(None) => return output.finish(media.size()).await,
                 Err(error) if !retried && expired_file_reference(&error) => {
-                    media = self.attachment_media(peer, id).await?;
+                    media = self.save_attachment_media(peer, id).await?;
                     ensure!(
                         attachment_id(&media) == identity,
                         "Вложение в сообщении изменилось"
@@ -2740,7 +2740,7 @@ impl Telegram {
                     download = self.client.iter_download(&media);
                     retried = true;
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(save_download_error(error)),
             }
         }
     }
@@ -3149,6 +3149,16 @@ impl Telegram {
             .into_iter()
             .next()
             .flatten())
+    }
+
+    async fn save_attachment_media(&self, peer: PeerRef, id: i32) -> Result<Media> {
+        let message = self
+            .message_by_id(peer, id)
+            .await?
+            .context("Сообщение больше недоступно")?;
+        save_attachment(&message)
+            .map(|(media, _)| media)
+            .context("Вложение больше недоступно или уже самоуничтожилось")
     }
 
     async fn attachment_media(&self, peer: PeerRef, id: i32) -> Result<Media> {
@@ -3938,6 +3948,24 @@ fn expired_file_reference(error: &InvocationError) -> bool {
     error.is("FILE_REFERENCE_EXPIRED") || error.is("FILE_REFERENCE_INVALID")
 }
 
+fn save_download_error(error: InvocationError) -> anyhow::Error {
+    if [
+        "FILE_ID_INVALID",
+        "FILE_REFERENCE_EMPTY",
+        "FILE_REFERENCE_EXPIRED",
+        "FILE_REFERENCE_INVALID",
+        "LOCATION_INVALID",
+        "MSG_ID_INVALID",
+    ]
+    .iter()
+    .any(|name| error.is(name))
+    {
+        anyhow::anyhow!("Telegram не предоставил файл для сохранения. {error}")
+    } else {
+        error.into()
+    }
+}
+
 fn authorization_already_ended(error: &InvocationError) -> bool {
     [
         "AUTH_KEY_UNREGISTERED",
@@ -4063,7 +4091,7 @@ fn message_view(
             message.fmt_entities().map_or(&[], Vec::as_slice),
         ),
         outgoing,
-        attachment: attachment.map(|(_, name)| name),
+        attachment: save_attachment(message).map(|(_, name)| name),
         photo_preview,
         media_spoiler,
         playback,
@@ -4702,24 +4730,60 @@ fn attachment(message: &TelegramMessage) -> Option<(Media, String)> {
         return None;
     };
     // Telegram's noforwards flag does not control manual saves in this private build.
-    // Expiring messages and view-once media still use their separate TTL fields.
+    // Automatic previews keep their TTL restrictions; explicit saves use save_attachment.
     if raw.ttl_period.is_some() {
         return None;
     }
     attachment_from_raw(raw.media.as_ref()?, message.id())
 }
 
+fn save_attachment(message: &TelegramMessage) -> Option<(Media, String)> {
+    let enums::Message::Message(raw) = &message.raw else {
+        return None;
+    };
+    save_attachment_from_raw(raw.media.as_ref()?, message.id())
+}
+
 fn attachment_from_raw(raw: &enums::MessageMedia, id: i32) -> Option<(Media, String)> {
+    let attachment = save_attachment_from_raw(raw, id)?;
+    let previewable = match &attachment.0 {
+        Media::Photo(photo) => photo.raw.ttl_seconds.is_none(),
+        Media::Sticker(sticker) => sticker.document.raw.ttl_seconds.is_none(),
+        Media::Document(document) => document.raw.ttl_seconds.is_none(),
+        _ => false,
+    };
+    previewable.then_some(attachment)
+}
+
+fn save_attachment_from_raw(raw: &enums::MessageMedia, id: i32) -> Option<(Media, String)> {
     let raw = match raw {
         enums::MessageMedia::Poll(poll) => poll.attached_media.as_ref()?,
         media => media,
     };
+    // Telegram can retain the TTL wrapper after removing its photo/document.
+    // Some document accessors in grammers assume the inner object is present.
+    match raw {
+        enums::MessageMedia::Photo(photo)
+            if !matches!(photo.photo.as_ref(), Some(enums::Photo::Photo(_))) =>
+        {
+            return None;
+        }
+        enums::MessageMedia::Document(document)
+            if !matches!(
+                document.document.as_ref(),
+                Some(enums::Document::Document(_))
+            ) =>
+        {
+            return None;
+        }
+        _ => {}
+    }
     let media = Media::from_raw(raw.clone())?;
     let name = match &media {
-        Media::Photo(photo) if photo.raw.ttl_seconds.is_none() => {
+        Media::Photo(_) => {
             format!("photo-{id}.jpg")
         }
-        Media::Sticker(sticker) if sticker.document.raw.ttl_seconds.is_none() => {
+        Media::Sticker(sticker) => {
             let extension = match sticker.document.mime_type() {
                 Some("image/webp") => "webp",
                 Some("application/x-tgsticker") => "tgs",
@@ -4729,8 +4793,16 @@ fn attachment_from_raw(raw: &enums::MessageMedia, id: i32) -> Option<(Media, Str
             let fallback = format!("sticker-{id}.{extension}");
             attachment_name(sticker.document.name().unwrap_or(&fallback), &fallback)
         }
-        Media::Document(document) if document.raw.ttl_seconds.is_none() => {
-            let fallback = format!("file-{id}");
+        Media::Document(document) => {
+            let extension = match document.mime_type() {
+                Some("video/mp4") => ".mp4",
+                Some("audio/mp4") => ".m4a",
+                Some("video/webm") => ".webm",
+                Some("audio/ogg") => ".ogg",
+                Some("audio/mpeg") => ".mp3",
+                _ => "",
+            };
+            let fallback = format!("file-{id}{extension}");
             attachment_name(document.name().unwrap_or(&fallback), &fallback)
         }
         _ => return None,
@@ -4741,6 +4813,33 @@ fn attachment_from_raw(raw: &enums::MessageMedia, id: i32) -> Option<(Media, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_save_errors_explain_unavailable_files_without_reclassifying_other_failures() {
+        let error = |name: &str| {
+            InvocationError::Rpc(grammers_client::sender::RpcError {
+                code: 400,
+                name: name.into(),
+                value: None,
+                caused_by: None,
+            })
+        };
+        for name in [
+            "FILE_ID_INVALID",
+            "FILE_REFERENCE_EXPIRED",
+            "LOCATION_INVALID",
+        ] {
+            assert!(
+                save_download_error(error(name))
+                    .to_string()
+                    .contains("не предоставил файл")
+            );
+        }
+        assert_eq!(
+            save_download_error(error("SYNTHETIC_OTHER_ERROR")).to_string(),
+            error("SYNTHETIC_OTHER_ERROR").to_string()
+        );
+    }
 
     #[test]
     fn poll_media_sends_quiz_indices_and_pairs_optional_solution_fields() {
@@ -6030,9 +6129,23 @@ mod tests {
             Some(AttachmentThumbnail::Photo(111))
         );
         assert!(visible_thumbnail(&hidden).is_none());
-        photo.ttl_seconds = Some(1);
+        for ttl in [0, 1, 60, i32::MAX] {
+            photo.ttl_seconds = Some(ttl);
+            poll.attached_media = Some(photo.clone().into());
+            assert!(attachment_from_raw(&poll.clone().into(), 20).is_none());
+            let (timed, name) = save_attachment_from_raw(&poll.clone().into(), 20).unwrap();
+            assert_eq!(name, "photo-20.jpg");
+            let Some(enums::InputFileLocation::InputPhotoFileLocation(location)) =
+                timed.to_raw_input_location()
+            else {
+                panic!("Timed photo lost its download location");
+            };
+            assert_eq!((location.id, location.access_hash), (111, 2));
+            assert_eq!(location.file_reference, vec![3]);
+        }
+        photo.photo = None;
         poll.attached_media = Some(photo.into());
-        assert!(attachment_from_raw(&poll.clone().into(), 20).is_none());
+        assert!(save_attachment_from_raw(&poll.clone().into(), 20).is_none());
         let mut video = types::MessageMediaDocument {
             nopremium: false,
             spoiler: true,
@@ -6080,9 +6193,23 @@ mod tests {
             Some(PlayableMedia::Video { size: 40, .. })
         ));
         assert!(visible_thumbnail(&video_media).is_none());
-        video.ttl_seconds = Some(i32::MAX);
+        for ttl in [0, 1, 60, i32::MAX] {
+            video.ttl_seconds = Some(ttl);
+            poll.attached_media = Some(video.clone().into());
+            assert!(attachment_from_raw(&poll.clone().into(), 20).is_none());
+            let (timed, name) = save_attachment_from_raw(&poll.clone().into(), 20).unwrap();
+            assert_eq!(name, "clip.mp4");
+            let Some(enums::InputFileLocation::InputDocumentFileLocation(location)) =
+                timed.to_raw_input_location()
+            else {
+                panic!("Timed document lost its download location");
+            };
+            assert_eq!((location.id, location.access_hash), (112, 2));
+            assert_eq!(location.file_reference, vec![3]);
+        }
+        video.document = None;
         poll.attached_media = Some(video.into());
-        assert!(attachment_from_raw(&poll.clone().into(), 20).is_none());
+        assert!(save_attachment_from_raw(&poll.clone().into(), 20).is_none());
         poll.attached_media = None;
         assert!(attachment_from_raw(&poll.into(), 20).is_none());
     }
