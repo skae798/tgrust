@@ -39,6 +39,7 @@ impl Ui {
             add_menu_button(
                 menu,
                 "Добавить вариант",
+                "list-add-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,
@@ -56,6 +57,7 @@ impl Ui {
             add_menu_button(
                 menu,
                 "Удалить вариант",
+                "list-remove-symbolic",
                 glib::clone!(
                     #[weak(rename_to = ui)]
                     self,

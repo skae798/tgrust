@@ -14,7 +14,7 @@ install -Dm755 ./tgrust-fedora45-x86_64 ~/.local/bin/tgrust
 ~/.local/bin/tgrust --demo
 ~~~
 
-Demo mode works without an account. To sign in, launch tgrust without `--demo` and save your own [Telegram application credentials](https://my.telegram.org/apps) under **Аккаунты → Ключи приложения Telegram** (Accounts → Telegram application credentials). Sign in with a QR code or phone number.
+Demo mode works without an account; built-in media and stickers can be saved. To sign in, launch tgrust without `--demo` and save your own [Telegram application credentials](https://my.telegram.org/apps) under **Аккаунты → Ключи приложения Telegram** (Accounts → Telegram application credentials). Sign in with a QR code or phone number.
 
 The prebuilt client checks for updates automatically and opens the new build on the next launch.
 
@@ -22,9 +22,9 @@ In GNOME/Wayland, normal launches use Wayland, including after updates. Backgrou
 
 ## Features
 
-- **Messages** — paginated history, search, replies, edits, and reactions. Completed actions survive switching chats. Retrying unchanged text after an error reuses its send identifier within the open window.
+- **Messages** — paginated history, search, replies, edits, and reactions. Completed actions survive switching chats. Message menus include icons and a compact reaction grid. Retrying unchanged text after an error reuses its send identifier within the open window.
 - **Polls** — polls and quizzes, deadlines, hidden results, vote locks, shuffled answers, and subscriber-only participation in channels and supergroups, and country restrictions based on account phone numbers. Add a photo to a new poll or quiz, optionally with a spoiler. Incoming photos and videos attached to the question are displayed. Public polls include a voter list; regular public polls allow participants to add choices.
-- **Media** — albums, streaming video and music, inline voice messages, and separate photo and video viewers. Spoiler media stays hidden until explicitly revealed.
+- **Media** — albums, streaming video and music, inline voice messages, and separate photo and video viewers. Spoiler media stays hidden until explicitly revealed. Timed attachments can be saved manually while the account can still retrieve the file.
 - **Chats** — create groups and channels, enable and manage supergroup topics, folders, archive, GNOME notifications, member and admin management, group and individual restrictions, slow mode, invitations, public addresses, and recent actions. Compact menus with text and icons organize application, profile, and member actions.
 - **Accounts** — separate windows, profile and privacy settings, session management, and SOCKS5.
 - **Stickers** — search by emoji; preview, install, and remove packs by Telegram links; recent and favorite stickers; send to chats or topics, including replies. WebP images render in full; video stickers loop directly in messages, with transparency and no sound. TGS animations play concurrently within messages at the monitor’s scale. Stickers have no captions in history or the picker.
