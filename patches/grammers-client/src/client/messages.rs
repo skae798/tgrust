@@ -171,6 +171,13 @@ fn retain_album_media(medias: &mut Vec<InputMedia>) -> Result<(), InvocationErro
     Ok(())
 }
 
+fn album_random_ids(medias: &[InputMedia]) -> Vec<i64> {
+    medias
+        .iter()
+        .map(|media| media.random_id.unwrap_or_else(generate_random_id))
+        .collect()
+}
+
 /// Flatten a `messages.Messages` response into its messages, users and chats.
 ///
 /// Panics on `NotModified`, which is only returned when a non-zero `hash` was sent.
@@ -802,7 +809,7 @@ impl Client {
         };
 
         let len = medias.len();
-        let random_ids = generate_random_ids(len);
+        let random_ids = album_random_ids(&medias);
 
         let mut multi_media = Vec::with_capacity(len);
         for (input_media, random_id) in medias.into_iter().zip(random_ids.iter()) {
@@ -1460,6 +1467,22 @@ impl Client {
 #[cfg(test)]
 mod pagination_tests {
     use super::*;
+
+    #[test]
+    fn album_retry_ids_follow_their_items_after_filtering() {
+        let media = || InputMedia::new().photo_url("https://example.invalid/sample.jpg");
+        let mut album = vec![
+            media().random_id(10),
+            InputMedia::new().random_id(20),
+            media().random_id(30),
+        ];
+        retain_album_media(&mut album).unwrap();
+        assert_eq!(album_random_ids(&album), [10, 30]);
+        assert_eq!(album_random_ids(&album), [10, 30]);
+        let fresh = album_random_ids(&[media(), media()]);
+        assert_eq!(fresh.len(), 2);
+        assert_ne!(fresh[0], fresh[1]);
+    }
 
     #[test]
     fn a_forum_album_with_a_missing_item_is_never_sent_to_general() {

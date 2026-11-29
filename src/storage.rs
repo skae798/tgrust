@@ -18,12 +18,7 @@ pub struct PlaybackDownload {
 
 impl PlaybackDownload {
     pub fn new(expected: u64) -> Result<Self> {
-        let base = env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-            .context("Укажите XDG_CACHE_HOME или HOME")?;
-        Self::new_in(expected, &base.join("tgrust/preview"))
+        Self::new_in(expected, &temporary_directory("preview")?)
     }
 
     fn new_in(expected: u64, directory: &Path) -> Result<Self> {
@@ -86,6 +81,32 @@ impl PlaybackDownload {
             media,
         })
     }
+}
+
+fn temporary_directory(purpose: &str) -> Result<PathBuf> {
+    let base = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .context("Укажите XDG_CACHE_HOME или HOME")?;
+    Ok(base.join("tgrust").join(purpose))
+}
+
+pub(crate) fn temporary_file(purpose: &str) -> Result<File> {
+    let directory = temporary_directory(purpose)?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let metadata = fs::symlink_metadata(&directory)?;
+    ensure!(
+        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+        "Временный каталог должен быть обычным каталогом с правами 0700"
+    );
+    let file =
+        tempfile::tempfile_in(&directory).context("Не удалось подготовить временный файл")?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 /// Explicitly unlock before closing: a forked child can briefly inherit the

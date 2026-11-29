@@ -18,6 +18,7 @@ pub struct InputMedia {
     pub(crate) entities: Vec<tl::enums::MessageEntity>,
     pub(crate) reply_to: Option<i32>,
     pub(crate) forum_topic: Option<i32>,
+    pub(crate) random_id: Option<i64>,
     pub(crate) caption: String,
     pub(crate) media: Option<tl::enums::InputMedia>,
     media_ttl: Option<i32>,
@@ -132,6 +133,13 @@ impl From<TimeToLive> for Option<i32> {
 }
 
 impl InputMedia {
+    /// Reuse this identifier when retrying the same album item after a lost response.
+    /// Distinct items and intentional new sends must have distinct identifiers.
+    pub fn random_id(mut self, id: i64) -> Self {
+        self.random_id = Some(id);
+        self
+    }
+
     /// Target a forum topic when this media starts an album.
     pub fn forum_topic(mut self, topic: Option<i32>) -> Self {
         self.forum_topic = topic;

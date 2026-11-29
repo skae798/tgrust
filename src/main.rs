@@ -49,6 +49,7 @@ mod tgs;
 mod ui;
 mod update_dialog;
 mod updater;
+mod uploads;
 
 use std::env;
 use std::process::ExitCode;
