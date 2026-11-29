@@ -289,3 +289,18 @@ Runtime matrix for this iteration: 190 regular tests and five grammers tests pas
 Совместная интеграция #111 и #113: 194 обычных теста, шесть тестов grammers, 33 GTK на 4.24.2, отдельные повтор отправки и подготовка вложений в частном Wayland, а также ограниченный Wayland-демопрогон прошли. Новые проверки не подтверждают серверную дедупликацию и не устраняют неизвестную причину #112.
 
 Combined #111/#113 validation passed: 194 regular tests, six grammers tests, 33 GTK tests on 4.24.2, both attachment retry/preparation scenes in private Wayland, and a bounded Wayland demo. This does not verify server deduplication or resolve the unknown cause of #112.
+
+### Собранный Flatpak на Platform
+
+```sh
+./scripts/build-flatpak.sh /tmp/tgrust-check.flatpak
+./scripts/test-flatpak.sh "${XDG_CACHE_HOME:-$HOME/.cache}/tgrust-flatpak/build"
+```
+
+Первая команда собирает пакет из HEAD, включая C++/rlottie и GStreamer. Проверка инструментов выполняется до vendoring; отсутствие flatpak-builder проверено отдельно — понятная ошибка без создания пакета. Вторая команда запускает финализированный каталог через `flatpak build --runtime --readonly`, используя Platform 51. Демо ограничено восемью секундами и должно создать Wayland-поверхность при доступном частном X11, без GDK_BACKEND. Отрицательный контроль с принудительным X11 отклонён.
+
+Используется штатная изоляция test-ui.sh. Только дочерний процесс получает временный HOME и каталоги XDG; существующая установка Flatpak служит для чтения runtime. Внутри явно переданы GTK_A11Y, параметры рендеринга, временные XDG и журнал Wayland; адрес XDG_RUNTIME_DIR назначает сам Flatpak. Шина D-Bus частная, физические GPU скрыты, сеть и аудиосокет отключены для этого демо. Установка приложения и его пользовательские данные не меняются.
+
+Сборка x86-64 из 7ba3b53 прошла; демо на Platform также прошло. Это проверка сборки и запуска. Переустановка bundle, выбор файла через портал, уведомления, звуковое воспроизведение, WebP/TGS/WebM в разных состояниях и AArch64 остаются отдельными сценариями. В манифесте отключено создание каталога AppStream (`appstream-compose: false`); интеграция каталога GNOME Software остаётся отдельным этапом.
+
+English: build with `scripts/build-flatpak.sh`, then pass its finished directory to `scripts/test-flatpak.sh`. This runs the packaged executable on Platform 51 in a bounded private Wayland demo, with X11 also available and no forced GDK backend. An X11-only negative control is rejected. It uses a temporary child HOME/XDG, the private test bus and hidden GPU devices; network/audio are disabled for the demo. Existing Flatpak runtimes are read without installing the app or accessing its app data. Flatpak maps its own runtime socket directory; rendering/accessibility and Wayland logging are passed explicitly into the sandbox. The x86-64 build from 7ba3b53 and Platform startup passed. Bundle installation, portals, notifications, audio, sticker behavior, AArch64 and the currently disabled AppStream catalog remain separate checks.
