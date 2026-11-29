@@ -47,6 +47,10 @@ pub struct ProfileContext {
 struct ProfileDialog {
     context: ProfileContext,
     body: gtk::Box,
+    actions: [gtk::Box; 3],
+    action_separators: [gtk::Separator; 2],
+    menu: gtk::MenuButton,
+    popover: gtk::Popover,
     status: gtk::Label,
     retry: gtk::Button,
     scroll: gtk::ScrolledWindow,
@@ -64,8 +68,28 @@ pub fn open(window: &adw::ApplicationWindow, context: ProfileContext) -> adw::Di
         .content_height(520)
         .build();
     let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    let header = adw::HeaderBar::new();
+    let actions = std::array::from_fn(|_| gtk::Box::new(gtk::Orientation::Vertical, 0));
+    let action_separators =
+        std::array::from_fn(|_| gtk::Separator::new(gtk::Orientation::Horizontal));
+    let menu_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    for (index, section) in actions.iter().enumerate() {
+        if index > 0 {
+            menu_content.append(&action_separators[index - 1]);
+        }
+        menu_content.append(section);
+    }
+    let popover = crate::action_menu::popover(&menu_content);
+    let menu = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Действия профиля")
+        .popover(&popover)
+        .visible(false)
+        .build();
+    menu.update_property(&[gtk::accessible::Property::Label("Действия профиля")]);
+    header.pack_end(&menu);
+    toolbar.add_top_bar(&header);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.set_margin_start(18);
     body.set_margin_end(18);
     body.set_margin_top(12);
@@ -90,6 +114,10 @@ pub fn open(window: &adw::ApplicationWindow, context: ProfileContext) -> adw::Di
     let state = Rc::new(ProfileDialog {
         context,
         body,
+        actions,
+        action_separators,
+        menu,
+        popover,
         status,
         retry,
         scroll,
@@ -126,6 +154,8 @@ impl ProfileDialog {
         if self.closed.get() || self.task.borrow().is_some() {
             return;
         }
+        self.popover.popdown();
+        self.menu.set_sensitive(false);
         self.status.set_text("Загрузка профиля…");
         self.retry.set_visible(false);
         while let Some(child) = self.body.first_child() {
@@ -159,19 +189,26 @@ impl ProfileDialog {
     }
 
     fn show(self: &Rc<Self>, profile: PeerProfile) {
+        for section in &self.actions {
+            while let Some(child) = section.first_child() {
+                section.remove(&child);
+            }
+        }
         while let Some(child) = self.body.first_child() {
             self.body.remove(&child);
         }
-        let avatar = adw::Avatar::new(88, Some(&profile.title), true);
+        let identity = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        self.body.append(&identity);
+        let avatar = adw::Avatar::new(72, Some(&profile.title), true);
         avatar.set_halign(gtk::Align::Center);
         if let Some(photo) = profile.avatar {
             (self.context.avatar)(&avatar, photo);
         }
-        self.body.append(&avatar);
+        identity.append(&avatar);
         let title = text(&profile.title);
         title.add_css_class("title-2");
         title.set_justify(gtk::Justification::Center);
-        self.body.append(&title);
+        identity.append(&title);
         let kind = text(if profile.is_self {
             "Ваш аккаунт"
         } else {
@@ -184,7 +221,7 @@ impl ProfileDialog {
             }
         });
         kind.add_css_class("dim-label");
-        self.body.append(&kind);
+        identity.append(&kind);
         for (enabled, value, css) in [
             (profile.verified, "Проверен Telegram", "success"),
             (profile.scam, "Метка Telegram: SCAM", "error"),
@@ -193,14 +230,10 @@ impl ProfileDialog {
             if enabled {
                 let badge = text(value);
                 badge.add_css_class(css);
-                self.body.append(&badge);
+                identity.append(&badge);
             }
         }
         if !profile.about.trim().is_empty() {
-            let heading = text("Описание");
-            heading.add_css_class("heading");
-            heading.set_xalign(0.0);
-            self.body.append(&heading);
             let about = text(&profile.about);
             about.set_xalign(0.0);
             self.body.append(&about);
@@ -217,33 +250,42 @@ impl ProfileDialog {
             };
             details.add(&copy_row("Телефон", &phone));
         }
-        for (title, value) in [
-            (
-                if profile.kind == ChatKind::Broadcast {
-                    "Подписчики"
-                } else {
-                    "Участники"
-                },
-                profile.members,
-            ),
-            ("В сети", profile.online_members),
-        ] {
-            if let Some(value) = value {
-                let row = adw::ActionRow::builder()
-                    .title(title)
-                    .subtitle(value.to_string())
-                    .build();
-                row.set_subtitle_selectable(true);
-                details.add(&row);
+        let member_row = if profile.members.is_some() || profile.can_view_members {
+            let title = if profile.kind == ChatKind::Broadcast {
+                "Подписчики"
+            } else {
+                "Участники"
+            };
+            let row = adw::ActionRow::builder().title(title).build();
+            let mut summary = profile
+                .members
+                .map(|count| count.to_string())
+                .unwrap_or_default();
+            if let Some(online) = profile.online_members {
+                if !summary.is_empty() {
+                    summary.push_str(" · ");
+                }
+                summary.push_str(&format!("{online} в сети"));
             }
-        }
+            row.set_subtitle(&summary);
+            row.add_prefix(&gtk::Image::from_icon_name("system-users-symbolic"));
+            details.add(&row);
+            Some(row)
+        } else {
+            if let Some(online) = profile.online_members {
+                details.add(
+                    &adw::ActionRow::builder()
+                        .title("В сети")
+                        .subtitle(online.to_string())
+                        .build(),
+                );
+            }
+            None
+        };
         self.body.append(&details);
-        self.add_management(&profile);
+        self.add_management(&profile, member_row.as_ref());
         if profile.is_self {
-            let edit = gtk::Button::builder()
-                .label("Редактировать профиль")
-                .halign(gtk::Align::Center)
-                .build();
+            let edit = self.action(0, "Редактировать профиль", "document-edit-symbolic");
             edit.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
@@ -252,17 +294,45 @@ impl ProfileDialog {
                     dialog.close();
                 }
             ));
-            self.body.append(&edit);
         }
         if let Some(value) = profile.blocked {
-            self.add_block_controls(profile.id, profile.title, value);
+            self.add_block_controls(profile.id, profile.title.clone(), value);
         }
+        let label = match profile.kind {
+            ChatKind::Group => "Действия группы",
+            ChatKind::Broadcast => "Действия канала",
+            _ => "Действия профиля",
+        };
+        self.menu.set_tooltip_text(Some(label));
+        self.menu
+            .update_property(&[gtk::accessible::Property::Label(label)]);
+        let mut preceding = false;
+        for (index, section) in self.actions.iter().enumerate() {
+            let populated = section.first_child().is_some();
+            section.set_visible(populated);
+            if index > 0 {
+                self.action_separators[index - 1].set_visible(preceding && populated);
+            }
+            preceding |= populated;
+        }
+        self.menu.set_visible(preceding);
+        self.menu.set_sensitive(true);
     }
 
-    fn add_management(self: &Rc<Self>, profile: &PeerProfile) {
+    fn action(&self, section: usize, label: &str, icon: &str) -> gtk::Button {
+        let button = crate::action_menu::button(label, icon);
+        button.connect_clicked(glib::clone!(
+            #[weak(rename_to = popover)]
+            self.popover,
+            move |_| popover.popdown()
+        ));
+        self.actions[section].append(&button);
+        button
+    }
+
+    fn add_management(self: &Rc<Self>, profile: &PeerProfile, member_row: Option<&adw::ActionRow>) {
         if let Some(permissions) = profile.group_permissions {
-            let button = gtk::Button::with_label("Разрешения группы");
-            button.set_halign(gtk::Align::Center);
+            let button = self.action(2, "Разрешения группы", "changes-prevent-symbolic");
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
@@ -290,11 +360,9 @@ impl ProfileDialog {
                     );
                 }
             ));
-            self.body.append(&button);
         }
         if let Some(addresses) = profile.addresses.clone() {
-            let button = gtk::Button::with_label("Публичные адреса");
-            button.set_halign(gtk::Align::Center);
+            let button = self.action(0, "Публичные адреса", "web-browser-symbolic");
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
@@ -322,42 +390,41 @@ impl ProfileDialog {
                     );
                 }
             ));
-            self.body.append(&button);
         }
         if let Some(mode) = profile.forum_mode {
             self.forum_mode_row(mode);
         }
         if profile.can_read_admin_log {
-            let button = gtk::Button::with_label("Недавние действия");
-            button.set_halign(gtk::Align::Center);
+            let button = self.action(2, "Недавние действия", "document-open-recent-symbolic");
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
                 move |button| (state.context.admin_log)(button)
             ));
-            self.body.append(&button);
         }
         if profile.can_manage_invites {
-            let button = gtk::Button::with_label("Пригласительные ссылки");
-            button.set_halign(gtk::Align::Center);
+            let button = self.action(1, "Пригласительные ссылки", "insert-link-symbolic");
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
                 move |button| (state.context.invites)(button)
             ));
-            self.body.append(&button);
-            let requests = gtk::Button::with_label("Заявки на вступление");
-            requests.set_halign(gtk::Align::Center);
+
+            let requests = self.action(1, "Заявки на вступление", "contact-new-symbolic");
             requests.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
                 move |button| (state.context.join_requests)(button)
             ));
-            self.body.append(&requests);
         }
         if profile.can_edit_chat {
-            let settings = gtk::Button::with_label("Настройки чата");
-            settings.set_halign(gtk::Align::Center);
+            let label = if profile.kind == ChatKind::Broadcast {
+                "Изменить канал"
+            } else {
+                "Изменить группу"
+            };
+            let settings = self.action(0, label, "document-edit-symbolic");
+            self.actions[0].reorder_child_after(&settings, None::<&gtk::Widget>);
             let info = profile.chat_info();
             settings.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
@@ -391,7 +458,6 @@ impl ProfileDialog {
                     );
                 }
             ));
-            self.body.append(&settings);
         }
         if profile.can_view_members
             || profile.admin_policy.is_some()
@@ -404,13 +470,28 @@ impl ProfileDialog {
             let admins = profile.admin_policy;
             let can_add_members = profile.can_add_members;
             let subscribers = profile.kind == ChatKind::Broadcast;
-            let button = gtk::Button::with_label(match (can_view_members, subscribers) {
+            let label = match (can_view_members, subscribers) {
                 (false, _) if admins.is_some() => "Администраторы",
                 (false, _) => "Заблокированные",
-                (true, true) => "Список подписчиков",
-                (true, false) => "Список участников",
-            });
-            button.set_halign(gtk::Align::Center);
+                (true, true) => "Подписчики",
+                (true, false) => "Участники",
+            };
+            let button = if can_view_members {
+                let button = gtk::Button::builder()
+                    .icon_name("go-next-symbolic")
+                    .tooltip_text(label)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["flat"])
+                    .build();
+                button.update_property(&[gtk::accessible::Property::Label(label)]);
+                if let Some(row) = member_row {
+                    row.add_suffix(&button);
+                    row.set_activatable_widget(Some(&button));
+                }
+                button
+            } else {
+                self.action(1, label, "system-users-symbolic")
+            };
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
@@ -492,11 +573,9 @@ impl ProfileDialog {
                     );
                 }
             ));
-            self.body.append(&button);
         } else if profile.can_add_members {
             let allow_bots = profile.kind != ChatKind::Broadcast;
-            let button = gtk::Button::with_label("Добавить участников");
-            button.set_halign(gtk::Align::Center);
+            let button = self.action(1, "Добавить участников", "contact-new-symbolic");
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
@@ -510,7 +589,6 @@ impl ProfileDialog {
                     ))
                 )
             ));
-            self.body.append(&button);
         }
         if !profile.bot_commands.is_empty() {
             let commands = adw::PreferencesGroup::builder()
@@ -545,8 +623,7 @@ impl ProfileDialog {
     fn add_block_controls(self: &Rc<Self>, id: i64, name: String, initial: bool) {
         let status = text("");
         status.set_visible(false);
-        let button = gtk::Button::new();
-        button.set_halign(gtk::Align::Center);
+        let button = self.action(2, "Заблокировать", "action-unavailable-symbolic");
         let blocked = Rc::new(Cell::new(initial));
         show_block_button(&button, initial);
         button.connect_clicked(glib::clone!(
@@ -602,7 +679,6 @@ impl ProfileDialog {
                 });
             }
         ));
-        self.body.append(&button);
         self.body.append(&status);
     }
 
@@ -619,8 +695,7 @@ impl ProfileDialog {
         if !mode.enabled && mode.linked_discussion {
             row.set_subtitle("Группа обсуждения привязана к каналу");
         } else {
-            let button = gtk::Button::with_label(crate::forum_mode::action(mode));
-            button.set_valign(gtk::Align::Center);
+            let button = self.action(2, crate::forum_mode::action(mode), "view-list-symbolic");
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
                 self,
@@ -655,8 +730,8 @@ impl ProfileDialog {
                     );
                 }
             ));
-            row.add_suffix(&button);
         }
+        row.add_prefix(&gtk::Image::from_icon_name("view-list-symbolic"));
         group.add(&row);
         self.body.append(&group);
     }
@@ -664,10 +739,10 @@ impl ProfileDialog {
 
 fn show_block_button(button: &gtk::Button, blocked: bool) {
     if blocked {
-        button.set_label("Разблокировать");
+        crate::action_menu::set_button(button, "Разблокировать", "changes-allow-symbolic");
         button.remove_css_class("destructive-action");
     } else {
-        button.set_label("Заблокировать");
+        crate::action_menu::set_button(button, "Заблокировать", "action-unavailable-symbolic");
         button.add_css_class("destructive-action");
     }
 }

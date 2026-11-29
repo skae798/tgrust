@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod menu_tests;
 mod poll_answers;
 mod text_send;
 
@@ -446,6 +448,7 @@ fn build_window(
     let list_overlay = gtk::Overlay::new();
     list_overlay.set_child(Some(&list_scroll));
     let chat_menu = gtk::Popover::new();
+    crate::action_menu::navigation(&chat_menu);
     chat_menu.set_has_arrow(false);
     list_overlay.add_overlay(&chat_menu);
     side_body.append(&list_overlay);
@@ -2124,13 +2127,26 @@ impl Ui {
             return;
         };
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let profile = crate::action_menu::button("Открыть профиль", "avatar-default-symbolic");
+        profile.connect_clicked(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_| {
+                ui.chat_menu.popdown();
+                ui.open_profile_from_menu(id);
+            }
+        ));
+        menu.append(&profile);
+        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let folder = folder.map(|folder| folder.id);
-        let pin = gtk::Button::with_label(if pinned {
-            "Открепить чат"
-        } else {
-            "Закрепить чат"
-        });
-        pin.add_css_class("flat");
+        let pin = crate::action_menu::button(
+            if pinned {
+                "Открепить"
+            } else {
+                "Закрепить"
+            },
+            "view-pin-symbolic",
+        );
         pin.connect_clicked(glib::clone!(
             #[weak(rename_to = ui)]
             self,
@@ -2142,12 +2158,18 @@ impl Ui {
         ));
         menu.append(&pin);
         pin.set_sensitive(!self.pinning_chats.borrow().contains(&id));
-        let read = gtk::Button::with_label(if unread {
-            "Отметить прочитанным"
-        } else {
-            "Отметить непрочитанным"
-        });
-        read.add_css_class("flat");
+        let read = crate::action_menu::button(
+            if unread {
+                "Отметить прочитанным"
+            } else {
+                "Отметить непрочитанным"
+            },
+            if unread {
+                "mail-read-symbolic"
+            } else {
+                "mail-unread-symbolic"
+            },
+        );
         read.set_sensitive(!self.reading_chats.borrow().contains(&id));
         read.connect_clicked(glib::clone!(
             #[weak(rename_to = ui)]
@@ -2170,7 +2192,7 @@ impl Ui {
                 1,
             )));
         self.chat_menu.popup();
-        pin.grab_focus();
+        profile.grab_focus();
     }
 
     fn pin_chat(self: &Rc<Self>, id: i64, pinned: bool, folder: Option<i32>) {
@@ -2413,6 +2435,8 @@ impl Ui {
     }
 
     fn chat_dialog_open(&self) -> bool {
+        // GTK's visible flag can remain set on a retained, unparented dialog.
+        // Only a dialog still attached to a presentation root blocks a new one.
         [
             &self.message_search,
             &self.topic_picker,
@@ -2431,7 +2455,11 @@ impl Ui {
             &self.accounts_dialog,
         ]
         .iter()
-        .any(|dialog| dialog.upgrade().is_some_and(|dialog| dialog.is_visible()))
+        .any(|dialog| {
+            dialog
+                .upgrade()
+                .is_some_and(|dialog| dialog.is_visible() && dialog.root().is_some())
+        })
     }
 
     fn open_accounts(self: &Rc<Self>) {
@@ -3127,6 +3155,41 @@ impl Ui {
         let Some(id) = self.selection.get() else {
             return;
         };
+        self.open_profile(id);
+    }
+
+    fn open_profile_from_menu(self: &Rc<Self>, id: i64) {
+        let previous = self.profile_dialog.upgrade();
+        self.open_profile(id);
+        let Some(dialog) = self
+            .profile_dialog
+            .upgrade()
+            .filter(|dialog| Some(dialog) != previous.as_ref())
+        else {
+            return;
+        };
+        let conversation = self.conversation();
+        dialog.connect_unrealize(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_| {
+                let weak = Rc::downgrade(&ui);
+                glib::idle_add_local_once(move || {
+                    if let Some(ui) = weak.upgrade()
+                        && ui.conversation() == conversation
+                        && ui.list.is_mapped()
+                        && !ui.chat_menu.is_mapped()
+                        && !ui.chat_dialog_open()
+                        && !ui.input.is_focus()
+                    {
+                        ui.focus_chat_row(id);
+                    }
+                });
+            }
+        ));
+    }
+
+    fn open_profile(self: &Rc<Self>, id: i64) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -3471,6 +3534,9 @@ impl Ui {
                     #[weak(rename_to = ui)]
                     self,
                     move |command| {
+                        if ui.selection.get() != Some(id) {
+                            ui.select_chat(id);
+                        }
                         if ui.selection.get() == Some(id) && ui.input.is_sensitive() {
                             let buffer = ui.input.buffer();
                             let mut end = buffer.end_iter();

@@ -1,4 +1,5 @@
 mod accounts;
+mod action_menu;
 mod admin_log;
 mod audio;
 mod blocked;
