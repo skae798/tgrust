@@ -304,3 +304,85 @@ fn profile_and_member_menus_keep_actions_readable_and_keyboard_accessible() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires a graphical display"]
+fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
+    gtk::test_synced(|| {
+        let app = crate::application(true);
+        app.set_application_id(Some("io.github.skae798.tgrust.ApplicationMenuTest"));
+        app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window, ui) = build_window(
+            &app,
+            Accounts::new(&app, true),
+            Account::Demo(0),
+            None,
+            runtime,
+        );
+        window.set_default_size(360, 720);
+        ui.split.set_show_content(false);
+        let app_menu = menu(&window, "Меню приложения (F10)").unwrap();
+        settle(|| app_menu.is_mapped() && app_menu.width() > 0);
+        assert!(app_menu.grab_focus());
+        assert!(app_menu.activate());
+        let popover = app_menu.popover().unwrap();
+        settle(|| popover.is_mapped() && popover.width() > 0);
+        assert!(popover.width() <= window.width());
+        let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window));
+        for image in widgets(&popover)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Image>().ok())
+        {
+            assert!(theme.has_icon(&image.icon_name().unwrap()));
+        }
+        let profile = button(&popover, "Мой профиль");
+        assert_eq!(popover.default_widget(), Some(profile.clone().upcast()));
+        press(&popover, gtk::gdk::Key::Home);
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(profile.clone().upcast())
+        );
+        press(&popover, gtk::gdk::Key::End);
+        let logout = button(&popover, "Выйти из аккаунта");
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(logout.clone().upcast())
+        );
+        assert!(logout.has_css_class("destructive-action"));
+        settle(|| {
+            logout.compute_bounds(&popover).is_some_and(|bounds| {
+                bounds.y() >= 0.0 && bounds.y() + bounds.height() <= popover.height() as f32
+            })
+        });
+        snapshot(&popover, "application-menu");
+        press(&popover, gtk::gdk::Key::Home);
+        assert!(profile.activate());
+        settle(|| window.visible_dialog().is_some());
+        assert!(!popover.is_visible());
+        let dialog = window.visible_dialog().unwrap();
+        assert_eq!(dialog.title(), "Мой профиль");
+        dialog.close();
+        settle(|| dialog.root().is_none());
+        app_menu.popup();
+        settle(|| popover.is_mapped());
+        let devices = button(&popover, "Устройства");
+        assert!(devices.grab_focus());
+        assert!(devices.activate());
+        settle(|| {
+            ui.devices_dialog
+                .upgrade()
+                .is_some_and(|dialog| dialog.root().is_some())
+        });
+        assert!(!popover.is_visible());
+        let devices = ui.devices_dialog.upgrade().unwrap();
+        assert_eq!(devices.title(), "Устройства");
+        devices.close();
+        window.close();
+    });
+}
