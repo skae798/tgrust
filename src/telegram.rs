@@ -2479,15 +2479,16 @@ impl Telegram {
         }
     }
 
-    pub async fn send(
-        &self,
-        id: i64,
-        text: FormattedText,
-        uploads: Vec<Upload>,
-        reply_to: Option<i32>,
-        topic: Option<i32>,
-    ) -> Result<Vec<Message>> {
-        let peer = self.peer(id).await?;
+    pub async fn send(&self, request: crate::model::OutgoingMessage) -> Result<Vec<Message>> {
+        let crate::model::OutgoingMessage {
+            target,
+            text,
+            uploads,
+            reply_to,
+            random_id,
+        } = request;
+        let topic = target.topic;
+        let peer = self.peer(target.chat).await?;
         let self_id = self.self_id().await?;
         let profile = self.profile().await;
         let profile = profile.as_deref();
@@ -2531,6 +2532,9 @@ impl Telegram {
             .fmt_entities(entities)
             .reply_to(reply_to)
             .forum_topic(topic);
+        if let Some(random_id) = random_id {
+            message = message.random_id(random_id);
+        }
         if let Some(upload) = uploads.into_iter().next() {
             let kind = upload.kind;
             let uploaded = self.upload_file(upload).await?;

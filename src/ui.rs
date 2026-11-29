@@ -1,4 +1,5 @@
 mod poll_answers;
+mod text_send;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -178,6 +179,7 @@ struct Ui {
     search_anchor: Cell<Option<i32>>,
     scroll_to_search_result: Cell<bool>,
     sending: Cell<bool>,
+    text_attempts: RefCell<text_send::Attempts>,
     downloading: Cell<bool>,
     messages: RefCell<BTreeMap<i32, Message>>,
     revealed_spoilers: RefCell<HashMap<i32, FormattedText>>,
@@ -727,6 +729,7 @@ fn build_window(
         search_anchor: Cell::new(None),
         scroll_to_search_result: Cell::new(false),
         sending: Cell::new(false),
+        text_attempts: RefCell::new(text_send::Attempts::default()),
         downloading: Cell::new(false),
         messages: RefCell::new(BTreeMap::new()),
         revealed_spoilers: RefCell::new(HashMap::new()),
@@ -3991,6 +3994,7 @@ impl Ui {
                 self.drafts.borrow_mut().remove(&target);
                 self.replies.borrow_mut().remove(&target);
                 self.uploads.borrow_mut().remove(&target);
+                self.text_attempts.borrow_mut().forget(target);
                 if self.is_demo.get() {
                     self.demo_read_topics.borrow_mut().remove(&target);
                     let mut histories = self.demo_messages.borrow_mut();
@@ -6739,6 +6743,22 @@ impl Ui {
     }
 
     fn send_message(self: &Rc<Self>) {
+        let client = self.client.borrow().clone();
+        if client.is_none() && !self.is_demo.get() {
+            return;
+        }
+        self.send_message_with(move |request| async move {
+            client
+                .context("Нет подключения к Telegram")?
+                .send(request)
+                .await
+        });
+    }
+
+    fn send_message_with<F>(self: &Rc<Self>, send: impl FnOnce(crate::model::OutgoingMessage) -> F)
+    where
+        F: Future<Output = Result<Vec<Message>>> + Send + 'static,
+    {
         if !self.send.is_sensitive() {
             return;
         }
@@ -6837,78 +6857,89 @@ impl Ui {
             self.start_demo_slow_mode(chat);
             return;
         }
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
         self.sending.set(true);
         self.update_send_button();
         if !uploads.is_empty() {
             self.toast("Отправляем вложения…");
         }
-        let request_uploads = uploads.clone();
-        self.job(
-            async move {
-                client
-                    .send(chat, text, request_uploads, reply_to, target.topic)
-                    .await
-            },
-            move |ui, result| {
-                ui.sending.set(false);
-                match result {
-                    Ok(mut messages) => {
-                        ui.refresh_slow_mode_if_enabled(chat);
-                        for message in &mut messages {
-                            if message.reply_to == reply_to && message.reply_preview.is_none() {
-                                message.reply_preview =
-                                    reply.as_ref().map(|reply| reply.preview.clone());
-                            }
-                        }
-                        if ui.uploads.borrow().get(&target) == Some(&uploads) {
-                            ui.uploads.borrow_mut().remove(&target);
-                        }
-                        if ui.replies.borrow().get(&target) == reply.as_ref() {
-                            ui.replies.borrow_mut().remove(&target);
-                        }
-                        if ui.conversation() == Some(target) {
-                            if editor_text(&ui.input.buffer()) == original {
-                                ui.input.buffer().set_text("");
-                            }
-                            if ui.search_anchor.get().is_some() || !ui.loaded.get() {
-                                ui.history_cache.borrow_mut().remove_conversation(target);
-                                ui.reopen_conversation(None);
-                            } else {
-                                ui.messages.borrow_mut().extend(
-                                    messages.into_iter().map(|message| (message.id, message)),
-                                );
-                                ui.render_history(true);
-                            }
-                        } else {
-                            ui.history_cache.borrow_mut().remove_conversation(target);
-                            if ui.drafts.borrow().get(&target) == Some(&original) {
-                                ui.drafts.borrow_mut().remove(&target);
-                            }
-                        }
-                        ui.refresh_chats();
-                        if ui.conversation() == Some(target)
-                            && ui.search_anchor.get().is_none()
-                            && uploads.len() > 1
-                        {
-                            ui.load_history(None, false);
+        let random_id = if uploads.is_empty() {
+            Some(
+                self.text_attempts
+                    .borrow_mut()
+                    .begin(target, &text, reply_to, || {
+                        (i64::from(glib::random_int()) << 32) | i64::from(glib::random_int()) | 1
+                    }),
+            )
+        } else {
+            // Upload paths can change between attempts. They do not identify
+            // immutable content and must not reuse a previous text-only ID.
+            self.text_attempts.borrow_mut().forget(target);
+            None
+        };
+        let request = crate::model::OutgoingMessage {
+            target,
+            text,
+            uploads: uploads.clone(),
+            reply_to,
+            random_id,
+        };
+        self.job(send(request), move |ui, result| {
+            ui.sending.set(false);
+            match result {
+                Ok(mut messages) => {
+                    ui.text_attempts.borrow_mut().delivered(target, random_id);
+                    ui.refresh_slow_mode_if_enabled(chat);
+                    for message in &mut messages {
+                        if message.reply_to == reply_to && message.reply_preview.is_none() {
+                            message.reply_preview =
+                                reply.as_ref().map(|reply| reply.preview.clone());
                         }
                     }
-                    Err(error) => {
-                        if let Some(wait) = ui.note_slow_mode_error(chat, &error) {
-                            if ui.selection.get() != Some(chat) {
-                                ui.toast(&wait);
-                            }
-                        } else {
-                            ui.toast(&format!("Не удалось отправить сообщение. {error}"));
+                    if ui.uploads.borrow().get(&target) == Some(&uploads) {
+                        ui.uploads.borrow_mut().remove(&target);
+                    }
+                    if ui.replies.borrow().get(&target) == reply.as_ref() {
+                        ui.replies.borrow_mut().remove(&target);
+                    }
+                    if ui.conversation() == Some(target) {
+                        if editor_text(&ui.input.buffer()) == original {
+                            ui.input.buffer().set_text("");
                         }
+                        if ui.search_anchor.get().is_some() || !ui.loaded.get() {
+                            ui.history_cache.borrow_mut().remove_conversation(target);
+                            ui.reopen_conversation(None);
+                        } else {
+                            ui.messages
+                                .borrow_mut()
+                                .extend(messages.into_iter().map(|message| (message.id, message)));
+                            ui.render_history(true);
+                        }
+                    } else {
+                        ui.history_cache.borrow_mut().remove_conversation(target);
+                        if ui.drafts.borrow().get(&target) == Some(&original) {
+                            ui.drafts.borrow_mut().remove(&target);
+                        }
+                    }
+                    ui.refresh_chats();
+                    if ui.conversation() == Some(target)
+                        && ui.search_anchor.get().is_none()
+                        && uploads.len() > 1
+                    {
+                        ui.load_history(None, false);
                     }
                 }
-                ui.update_send_button();
-            },
-        );
+                Err(error) => {
+                    if let Some(wait) = ui.note_slow_mode_error(chat, &error) {
+                        if ui.selection.get() != Some(chat) {
+                            ui.toast(&wait);
+                        }
+                    } else {
+                        ui.toast(&format!("Не удалось отправить сообщение. {error}"));
+                    }
+                }
+            }
+            ui.update_send_button();
+        });
     }
 
     fn edit_message(self: &Rc<Self>, chat: i64, id: i32, initial: FormattedText, retry: bool) {
@@ -8545,6 +8576,115 @@ mod tests {
             ui.show_chat(2, None);
             ui.show_chat(1, None);
             assert!(ui.messages.borrow()[&901].poll.as_ref().unwrap().closed);
+            window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn text_retry_after_lost_acknowledgement_does_not_create_a_second_message() {
+        gtk::test_synced(|| {
+            fn settle(mut ready: impl FnMut() -> bool) {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !ready() && Instant::now() < deadline {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(ready(), "Text send did not settle");
+            }
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.TextRetryTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (window, ui) = build_window(
+                &app,
+                Accounts::new(&app, true),
+                Account::Demo(0),
+                None,
+                runtime,
+            );
+            window.set_default_size(360, 720);
+            ui.show_chat(1, None);
+            settle(|| ui.input.is_mapped() && ui.input.width() > 0);
+            ui.input.buffer().set_text("Синтетическое сообщение");
+            ui.is_demo.set(false);
+            assert!(ui.send.is_sensitive());
+            let accepted = RefCell::new(HashMap::new());
+            let attempts = RefCell::new(Vec::new());
+            for attempt in 0..2 {
+                ui.send_message_with(|request| {
+                    assert_eq!(request.target, Conversation::from(1));
+                    assert!(request.uploads.is_empty());
+                    assert_eq!(request.text.text, "Синтетическое сообщение");
+                    attempts.borrow_mut().push(request.random_id);
+                    // Model Telegram deduplication by random_id; an absent ID is
+                    // generated anew by grammers on every submission.
+                    let key = request.random_id.unwrap_or(attempt + 1);
+                    let mut message = demo::history(1).remove(0);
+                    message.id = 10001;
+                    message.text = request.text.text;
+                    message.self_authored = true;
+                    message.outgoing = true;
+                    accepted
+                        .borrow_mut()
+                        .entry(key)
+                        .or_insert_with(|| message.clone());
+                    async move {
+                        if attempt == 0 {
+                            anyhow::bail!("Synthetic response lost after delivery");
+                        }
+                        Ok(vec![message])
+                    }
+                });
+                settle(|| !ui.sending.get());
+                if attempt == 0 {
+                    assert_eq!(
+                        editor_text(&ui.input.buffer()).text,
+                        "Синтетическое сообщение"
+                    );
+                }
+            }
+            assert_eq!(
+                accepted.borrow().len(),
+                1,
+                "Retry created a duplicate on the server"
+            );
+            assert!(attempts.borrow()[0].is_some());
+            assert_eq!(attempts.borrow()[0], attempts.borrow()[1]);
+            assert!(editor_text(&ui.input.buffer()).text.is_empty());
+            assert!(ui.messages.borrow().contains_key(&10001));
+            // An intentional identical message after acknowledgement is a new send.
+            // Its late result must preserve a draft typed while it was in flight.
+            ui.input.buffer().set_text("Синтетическое сообщение");
+            let (acknowledge, acknowledgement) = oneshot::channel();
+            ui.send_message_with(|request| {
+                assert_ne!(request.random_id, attempts.borrow()[0]);
+                assert!(request.random_id.is_some());
+                async move { acknowledgement.await.context("Synthetic sender dropped") }
+            });
+            assert!(ui.sending.get());
+            ui.input.buffer().set_text("Следующий черновик");
+            ui.show_chat(2, None);
+            ui.input.buffer().set_text("Черновик другого чата");
+            let mut message = demo::history(1).remove(0);
+            message.id = 10002;
+            acknowledge
+                .send(vec![message])
+                .unwrap_or_else(|_| panic!("Send was cancelled"));
+            settle(|| !ui.sending.get());
+            assert_eq!(ui.conversation(), Some(Conversation::from(2)));
+            assert_eq!(
+                editor_text(&ui.input.buffer()).text,
+                "Черновик другого чата"
+            );
+            assert!(!ui.messages.borrow().contains_key(&10002));
+            ui.show_chat(1, None);
+            assert_eq!(editor_text(&ui.input.buffer()).text, "Следующий черновик");
             window.close();
         });
     }

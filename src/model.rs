@@ -2871,6 +2871,16 @@ pub enum UploadKind {
     Photo,
 }
 
+/// A snapshot of one composer submission, safe to move to the network worker.
+pub struct OutgoingMessage {
+    pub target: Conversation,
+    pub text: FormattedText,
+    pub uploads: Vec<Upload>,
+    pub reply_to: Option<i32>,
+    /// Stable for a manual retry of unchanged text in this window.
+    pub random_id: Option<i64>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Upload {
     pub path: PathBuf,
