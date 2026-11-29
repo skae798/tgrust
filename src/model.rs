@@ -2451,8 +2451,70 @@ pub struct PollDraft {
     pub public: bool,
     pub subscribers_only: bool,
     pub countries: Vec<String>,
-    pub attached_photo: Option<crate::poll_photo::Photo>,
+    pub attached_media: Option<PollAttachment>,
     pub quiz: Option<PollQuizDraft>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum PollAttachment {
+    Photo(crate::poll_photo::Photo),
+    Video(crate::poll_video::Video),
+}
+
+impl PollAttachment {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Photo(photo) => photo.name(),
+            Self::Video(video) => &video.upload().name,
+        }
+    }
+
+    pub fn preview(&self) -> Option<&[u8]> {
+        match self {
+            Self::Photo(photo) => Some(photo.preview()),
+            Self::Video(video) => video.preview(),
+        }
+    }
+
+    pub fn spoiler(&self) -> bool {
+        match self {
+            Self::Photo(photo) => photo.spoiler(),
+            Self::Video(video) => video.spoiler(),
+        }
+    }
+
+    pub fn with_spoiler(self, spoiler: bool) -> Self {
+        match self {
+            Self::Photo(photo) => Self::Photo(photo.with_spoiler(spoiler)),
+            Self::Video(video) => Self::Video(video.with_spoiler(spoiler)),
+        }
+    }
+
+    pub fn as_photo(&self) -> Option<&crate::poll_photo::Photo> {
+        match self {
+            Self::Photo(photo) => Some(photo),
+            Self::Video(_) => None,
+        }
+    }
+
+    pub fn as_video(&self) -> Option<&crate::poll_video::Video> {
+        match self {
+            Self::Video(video) => Some(video),
+            Self::Photo(_) => None,
+        }
+    }
+}
+
+impl From<crate::poll_photo::Photo> for PollAttachment {
+    fn from(photo: crate::poll_photo::Photo) -> Self {
+        Self::Photo(photo)
+    }
+}
+
+impl From<crate::poll_video::Video> for PollAttachment {
+    fn from(video: crate::poll_video::Video) -> Self {
+        Self::Video(video)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
