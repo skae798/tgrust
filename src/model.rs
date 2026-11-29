@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MAX_ALBUM_ITEMS: usize = 10;
@@ -2878,15 +2879,15 @@ pub struct OutgoingMessage {
     pub text: FormattedText,
     pub uploads: Vec<Upload>,
     pub reply_to: Option<i32>,
-    /// Stable for a manual retry of unchanged text in this window.
-    pub random_id: Option<i64>,
+    /// Stable per message for a manual retry of unchanged content in this window.
+    pub random_ids: Vec<i64>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Upload {
-    pub path: PathBuf,
     pub name: String,
     pub kind: UploadKind,
+    pub(crate) data: Arc<crate::uploads::Snapshot>,
 }
 /// Replace the refreshed range. Retain older pages only when the ranges meet,
 /// and preserve messages delivered by a send that completed during the request.
