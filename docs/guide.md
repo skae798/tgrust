@@ -40,7 +40,7 @@ install -Dm755 ./tgrust-fedora45-x86_64 ~/.local/bin/tgrust
 
 ### Установка и обновление Flatpak
 
-На Fedora установите `flatpak`, `flatpak-builder`, `appstream`, `appstream-compose`, Git и Cargo. Для сборки нужны GNOME SDK 51 и его расширение LLVM. Добавьте Flathub в пользовательскую установку и соберите пакет из коммита, который открыт в рабочей копии.
+На Fedora установите `flatpak`, `flatpak-builder`, `appstream`, `appstream-compose`, `python3-gobject`, `gdk-pixbuf2`, Git и Cargo. Для сборки нужны GNOME SDK 51 и его расширение LLVM. Добавьте Flathub в пользовательскую установку и соберите пакет из коммита, который открыт в рабочей копии.
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -50,7 +50,15 @@ flatpak install --user ./tgrust.flatpak
 flatpak run io.github.skae798.tgrust --demo
 ```
 
-Перед подготовкой исходников скрипт проверяет наличие инструментов, включая модуль AppStream Compose, и сообщает недостающую команду. Flatpak Builder формирует каталог AppStream из MetaInfo, .desktop и значка приложения. Перед созданием bundle скрипт проверяет XML без сети и наличие компонента tgrust. На Fedora модуль устанавливается пакетом `appstream-compose`. После сборки можно проверить готовый каталог на Platform, без SDK и переустановки приложения:
+Перед подготовкой исходников скрипт проверяет наличие инструментов, включая модуль AppStream Compose, и сообщает недостающую команду. Flatpak Builder формирует каталог AppStream из MetaInfo, .desktop и значка приложения. Перед созданием bundle скрипт проверяет XML без сети и наличие компонента tgrust. На Fedora модуль устанавливается пакетом `appstream-compose`. После упаковки скрипт открывает сам bundle через Flatpak BundleRef: сверяет приложение, архитектуру runtime GNOME Platform, AppStream/desktop-id и декодирует встроенные PNG 64/128 пикселей. При ошибке команда завершается с ненулевым кодом; сообщение об успешной сборке не выводится. При успехе выводятся ref, runtime и SHA-256. Проверку можно повторить без установки, SDK и запуска приложения:
+
+```sh
+python3 scripts/verify-flatpak-bundle.py ./tgrust.flatpak
+```
+
+English: Flatpak builds also need Python 3, PyGObject, Flatpak and GdkPixbuf introspection (Fedora: `python3-gobject`, `flatpak`, `gdk-pixbuf2`). After bundling, `verify-flatpak-bundle.py` reads the bundle itself: app/runtime architecture, AppStream component/desktop launchable, and decoded embedded 64/128 px PNG icons. Failure stops the build; success prints ref/runtime/SHA-256. The standalone command above does not install or launch the app and needs no SDK. This validates bundle metadata, not publisher authenticity or GNOME Software behavior.
+
+После сборки можно проверить готовый каталог на Platform, без SDK и переустановки приложения:
 
 ```sh
 ./scripts/test-flatpak.sh "${XDG_CACHE_HOME:-$HOME/.cache}/tgrust-flatpak/build"
