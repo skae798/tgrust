@@ -273,3 +273,19 @@ GDK_SCALE=2 ./scripts/test-ui.sh inline_sticker::tests
 ### Нестабильность полного прогона на GTK 4.24.1
 
 В локальном полном Xvfb-прогоне на GTK 4.24.1 зафиксированы два SIGSEGV при разрушении окна, до запуска новых тестов отправки вложений. Стек указывает на GTK event controllers; причина повреждения пока не установлена и отслеживается в [#112](https://github.com/skae798/tgrust/issues/112). Отдельный редактор опроса прошёл Valgrind 3.28 без ошибок памяти; сокращённые последовательности также проходят. Три полных прогона того же кода на GTK 4.24.2 из отдельного SDK-каталога прошли (30 GTK каждый); CI использует эту версию и также проходит. Это сравнение среды, а не доказанное исправление. Системные библиотеки GNOME не менялись; все прогоны сохранили изоляцию GPU и дисплеев. Одна успешная попытка на 4.24.1 не считается устранением дефекта.
+
+### Закрытие редактора во время запроса
+
+`./scripts/test-ui.sh closed_` проверяет освобождение окна/Ui и двух редакторов: нового опроса и добавления ответа. Синтетический ответ удерживается каналом до закрытия и освобождения диалога, затем завершается успехом либо ошибкой. Уже отправленный запрос продолжает выполняться; закрытый редактор не получает позднюю ошибку или повторное закрытие. До исправления обе сцены удерживали диалог до ответа, а успешное завершение давало `Trying to close AdwDialog ... that's not presented`. Слабые ссылки теперь восстанавливаются только после ожидания.
+
+Это отдельный воспроизводимый дефект владения объектами, а не установленная причина SIGSEGV из [#112](https://github.com/skae798/tgrust/issues/112). Одна успешная полная проверка GTK 4.24.1 до изменения также не доказывает устранения нестабильности. Дампы памяти и watchpoint в этой итерации не использовались. Сетевой обмен с Telegram не проверялся; личная сессия владельца не использовалась.
+
+English: `./scripts/test-ui.sh closed_` checks release of the application window/UI, poll composer and answer editor while a synthetic delivery result is pending. Closing the editor releases its widgets without cancelling an already submitted request. A late success or failure does not update or close the dismissed editor. Both editor cases failed before the fix; weak widget references are now upgraded after awaiting delivery. This fixes a reproducible ownership defect, but the cause of the intermittent GTK 4.24.1 SIGSEGV in #112 remains unknown. No memory dumps, watchpoints, owner sessions or live Telegram requests were used.
+
+Матрица этой итерации: 190 обычных тестов и пять тестов grammers прошли; `closed_` прошёл на GTK 4.24.1 (четыре сцены). Полный набор на 4.24.1 получил SIGSEGV на поиске стикеров. С тем же кодом GTK 4.24.2 прошла 31 сцена полного набора и четыре целевые сцены в частном Wayland. Системные библиотеки не заменялись: использовался отдельный каталог runtime.
+
+Runtime matrix for this iteration: 190 regular tests and five grammers tests passed; four `closed_` scenes passed on GTK 4.24.1, but its full suite received SIGSEGV during sticker search. The same application code passed all 31 GTK scenes and four targeted private Wayland scenes on GTK 4.24.2. System libraries were not replaced; the comparison used a separate runtime directory.
+
+Совместная интеграция #111 и #113: 194 обычных теста, шесть тестов grammers, 33 GTK на 4.24.2, отдельные повтор отправки и подготовка вложений в частном Wayland, а также ограниченный Wayland-демопрогон прошли. Новые проверки не подтверждают серверную дедупликацию и не устраняют неизвестную причину #112.
+
+Combined #111/#113 validation passed: 194 regular tests, six grammers tests, 33 GTK tests on 4.24.2, both attachment retry/preparation scenes in private Wayland, and a bounded Wayland demo. This does not verify server deduplication or resolve the unknown cause of #112.

@@ -8162,6 +8162,48 @@ mod tests {
 
     #[test]
     #[ignore = "requires a graphical display"]
+    fn closed_window_releases_its_ui() {
+        gtk::test_synced(|| {
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.WindowLifecycleTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (window, ui) = build_window(
+                &app,
+                Accounts::new(&app, true),
+                Account::Demo(0),
+                None,
+                runtime,
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !window.is_mapped() && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+            }
+            assert!(window.is_mapped());
+            let weak_ui = Rc::downgrade(&ui);
+            let weak_window = window.downgrade();
+            window.close();
+            drop(ui);
+            drop(window);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (weak_ui.upgrade().is_some() || weak_window.upgrade().is_some())
+                && Instant::now() < deadline
+            {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(weak_window.upgrade().is_none(), "Closed window retained");
+            assert!(weak_ui.upgrade().is_none(), "Closed UI retained");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
     fn message_menu_copies_selected_characters_or_the_visible_label() {
         gtk::test_synced(|| {
             let bubble = gtk::Box::new(gtk::Orientation::Vertical, 0);
