@@ -11,6 +11,13 @@ if (( $# > 1 )); then
     exit 2
 fi
 
+for tool in flatpak-builder flatpak git cargo tar flock realpath mktemp; do
+    if ! command -v "$tool" >/dev/null; then
+        printf 'Требуется %s. См. сборку Flatpak в docs/guide.md.\n' "$tool" >&2
+        exit 1
+    fi
+done
+
 app_id=io.github.skae798.tgrust
 root=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 revision=$(git -C "$root" rev-parse HEAD)
