@@ -9,6 +9,7 @@ usage() {
         'All modes require Xvfb; Wayland also requires Mutter and checks its preference.'
 }
 
+original_args=("$@")
 backend=x11
 mode=tests
 binary=
@@ -41,6 +42,27 @@ if [[ $backend == wayland ]]; then
     command -v mutter >/dev/null || { printf '%s\n' 'Required: mutter' >&2; exit 1; }
 fi
 
+# A private display does not isolate the physical GPU. Do not let GTK,
+# activated portals or the headless compositor open the desktop's devices.
+# Check devices rather than an environment marker, so a failed sandbox can
+# never silently fall back to running with the host GPU.
+if [[ -e /dev/dri ]] || compgen -G '/dev/nvidia*' >/dev/null; then
+    command -v bwrap >/dev/null || {
+        printf '%s\n' 'Required with GPU devices present: bubblewrap. No UI was launched.' >&2
+        exit 1
+    }
+    exec bwrap --bind / / --dev /dev --proc /proc --unshare-pid --unshare-ipc \
+        --die-with-parent --new-session -- "$BASH" "${BASH_SOURCE[0]}" "${original_args[@]}"
+fi
+
+# Do not enumerate the host NVIDIA EGL driver, even with its devices hidden.
+# Mesa supplies the software renderer required by headless Mutter.
+mesa_egl=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+if [[ ! -r $mesa_egl ]]; then
+    printf '%s\n' 'Required: Mesa EGL vendor configuration. No UI was launched.' >&2
+    exit 1
+fi
+
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 runtime=$(mktemp -d /tmp/tgrust-ui.XXXXXXXX)
 cleanup() {
@@ -60,6 +82,8 @@ env -u DISPLAY -u XAUTHORITY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND
     XDG_RUNTIME_DIR="$runtime" XDG_DATA_HOME="$runtime/data" \
     XDG_CONFIG_HOME="$runtime/config" XDG_CACHE_HOME="$runtime/cache" XDG_STATE_HOME="$runtime/state" \
     GTK_A11Y=none GSETTINGS_BACKEND=memory GIO_USE_VFS=local \
+    GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+    __GLX_VENDOR_LIBRARY_NAME=mesa __EGL_VENDOR_LIBRARY_FILENAMES="$mesa_egl" \
     dbus-run-session -- bash -s -- "$backend" "$mode" "$binary" "${filters[@]}" <<'SESSION'
 set -euo pipefail
 backend=$1
@@ -92,7 +116,7 @@ else
 fi
 # X11 is deliberately available in both modes, as in a GNOME/Wayland session.
 # The Wayland demo must still create a Wayland surface to pass.
-display_command=(xvfb-run -a -s '-screen 0 1920x1440x24' bash -c '
+display_command=(xvfb-run -a -e "$XDG_RUNTIME_DIR/xvfb.log" -s '-screen 0 1920x1440x24 -extension GLX' bash -c '
     set -e
     dbus-update-activation-environment DISPLAY XAUTHORITY
     if [[ -n ${GDK_BACKEND:-} ]]; then
@@ -101,7 +125,8 @@ display_command=(xvfb-run -a -s '-screen 0 1920x1440x24' bash -c '
     exec "$@"
 ' --)
 if [[ $mode == tests ]]; then
-    "${display_command[@]}" cargo test --locked "$@" -- --ignored --nocapture --test-threads=1
+    "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
+        cargo test --locked "$@" -- --ignored --nocapture --test-threads=1
 else
     if [[ -z $binary ]]; then
         # Compile before the bounded run, so a slow build cannot count as a demo.
