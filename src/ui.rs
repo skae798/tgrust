@@ -532,13 +532,26 @@ fn build_window(
     let attach = gtk::MenuButton::builder()
         .icon_name("mail-attachment-symbolic")
         .tooltip_text("Добавить вложение")
+        .direction(gtk::ArrowType::Up)
         .build();
-    let attach_menu = gtk::gio::Menu::new();
-    attach_menu.append(Some("Файлы"), Some("win.attach-file"));
-    attach_menu.append(Some("Фотографии"), Some("win.attach-photo"));
-    attach_menu.append(Some("Опрос"), Some("win.create-poll"));
-    attach_menu.append(Some("Стикеры"), Some("win.stickers"));
-    attach.set_menu_model(Some(&attach_menu));
+    let attach_body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let attach_popup = crate::action_menu::popover(&attach_body);
+    for (label, icon, action) in [
+        ("Файлы", "mail-attachment-symbolic", "win.attach-file"),
+        ("Фотографии", "insert-image-symbolic", "win.attach-photo"),
+        ("Опрос", "view-list-symbolic", "win.create-poll"),
+        ("Стикеры", "face-smile-symbolic", "win.stickers"),
+    ] {
+        let button = crate::action_menu::button(label, icon);
+        button.set_action_name(Some(action));
+        button.connect_clicked(glib::clone!(
+            #[weak]
+            attach_popup,
+            move |_| attach_popup.popdown()
+        ));
+        attach_body.append(&button);
+    }
+    attach.set_popover(Some(&attach_popup));
     let upload_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     upload_bar.add_css_class("composer");
     upload_bar.set_visible(false);
