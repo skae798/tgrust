@@ -2485,8 +2485,12 @@ impl Telegram {
             text,
             uploads,
             reply_to,
-            random_id,
+            random_ids,
         } = request;
+        ensure!(
+            random_ids.len() == uploads.len().max(1),
+            "Не совпадают идентификаторы отправляемых сообщений"
+        );
         let topic = target.topic;
         let peer = self.peer(target.chat).await?;
         let self_id = self.self_id().await?;
@@ -2506,7 +2510,7 @@ impl Telegram {
             let mut album = Vec::with_capacity(uploads.len());
             for (index, upload) in uploads.into_iter().enumerate() {
                 let uploaded = self.upload_file(upload).await?;
-                let mut media = InputMedia::new();
+                let mut media = InputMedia::new().random_id(random_ids[index]);
                 if index == 0 {
                     media = media
                         .caption(&text.text)
@@ -2531,10 +2535,8 @@ impl Telegram {
             .text(text.text)
             .fmt_entities(entities)
             .reply_to(reply_to)
-            .forum_topic(topic);
-        if let Some(random_id) = random_id {
-            message = message.random_id(random_id);
-        }
+            .forum_topic(topic)
+            .random_id(random_ids[0]);
         if let Some(upload) = uploads.into_iter().next() {
             let kind = upload.kind;
             let uploaded = self.upload_file(upload).await?;
@@ -2696,17 +2698,8 @@ impl Telegram {
     async fn upload_file(&self, upload: Upload) -> Result<Uploaded> {
         use tokio::io::AsyncReadExt;
 
-        let metadata = tokio::fs::metadata(&upload.path)
-            .await
-            .context("Не удалось прочитать выбранный файл")?;
-        ensure!(metadata.is_file(), "Выберите обычный файл");
-        let file = tokio::fs::File::open(&upload.path).await?;
-        let metadata = file.metadata().await?;
-        ensure!(metadata.is_file(), "Выберите обычный файл");
-        ensure!(metadata.len() <= 4 * 1024_u64.pow(3), "Файл больше 4 ГиБ");
-        let size = usize::try_from(metadata.len()).context("Файл слишком большой")?;
-        ensure!(size > 0, "Нельзя отправить пустой файл");
-        let mut stream = file.take(metadata.len());
+        let size = upload.size();
+        let mut stream = upload.stream().await?.take(size as u64);
         let uploaded = self
             .client
             .upload_stream(&mut stream, size, upload.name)

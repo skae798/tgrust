@@ -1,13 +1,14 @@
 #[cfg(test)]
 mod menu_tests;
 mod poll_answers;
-mod text_send;
+mod send_attempts;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -32,10 +33,21 @@ use crate::model::{
     GroupPermissions, PlayableMedia, slow_mode_change,
 };
 use crate::poll_dialog;
-use crate::storage::{PendingSave, SessionRemoval, attachment_name};
+use crate::storage::{PendingSave, SessionRemoval};
 use crate::telegram::{LoginStep, Telegram};
 
 type ImageTarget = Box<dyn FnOnce(&gtk::gdk::Texture)>;
+
+struct UploadPreparation {
+    request: Rc<()>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for UploadPreparation {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
 
 enum ImageCacheEntry {
     Loading(Vec<ImageTarget>),
@@ -181,7 +193,7 @@ struct Ui {
     search_anchor: Cell<Option<i32>>,
     scroll_to_search_result: Cell<bool>,
     sending: Cell<bool>,
-    text_attempts: RefCell<text_send::Attempts>,
+    send_attempts: RefCell<send_attempts::Attempts>,
     downloading: Cell<bool>,
     messages: RefCell<BTreeMap<i32, Message>>,
     revealed_spoilers: RefCell<HashMap<i32, FormattedText>>,
@@ -196,6 +208,7 @@ struct Ui {
     demo_next_message: Cell<i32>,
     drafts: RefCell<HashMap<Conversation, FormattedText>>,
     uploads: RefCell<HashMap<Conversation, Vec<Upload>>>,
+    upload_preparations: RefCell<HashMap<Conversation, UploadPreparation>>,
     replies: RefCell<HashMap<Conversation, Reply>>,
     reacting: RefCell<HashSet<(i64, i32)>>,
     poll_actions: RefCell<HashSet<(i64, i32)>>,
@@ -724,7 +737,7 @@ fn build_window(
         search_anchor: Cell::new(None),
         scroll_to_search_result: Cell::new(false),
         sending: Cell::new(false),
-        text_attempts: RefCell::new(text_send::Attempts::default()),
+        send_attempts: RefCell::new(send_attempts::Attempts::default()),
         downloading: Cell::new(false),
         messages: RefCell::new(BTreeMap::new()),
         revealed_spoilers: RefCell::new(HashMap::new()),
@@ -739,6 +752,7 @@ fn build_window(
         demo_next_message: Cell::new(200),
         drafts: RefCell::new(HashMap::new()),
         uploads: RefCell::new(HashMap::new()),
+        upload_preparations: RefCell::new(HashMap::new()),
         replies: RefCell::new(HashMap::new()),
         reacting: RefCell::new(HashSet::new()),
         poll_actions: RefCell::new(HashSet::new()),
@@ -1134,8 +1148,7 @@ fn build_window(
         ui,
         move |_| {
             if let Some(target) = ui.conversation() {
-                ui.uploads.borrow_mut().remove(&target);
-                ui.update_send_button();
+                ui.remove_uploads(target);
             }
         }
     ));
@@ -1241,6 +1254,8 @@ fn build_window(
                 viewer.close();
             }
             ui.inline_audio.take();
+            ui.upload_preparations.borrow_mut().clear();
+            ui.uploads.borrow_mut().clear();
             ui.cancel_poll_deadline();
             ui.window.set(None);
             if let Some(cancel) = ui.qr_cancel.take() {
@@ -4052,7 +4067,8 @@ impl Ui {
                 self.drafts.borrow_mut().remove(&target);
                 self.replies.borrow_mut().remove(&target);
                 self.uploads.borrow_mut().remove(&target);
-                self.text_attempts.borrow_mut().forget(target);
+                self.upload_preparations.borrow_mut().remove(&target);
+                self.send_attempts.borrow_mut().forget(target);
                 if self.is_demo.get() {
                     self.demo_read_topics.borrow_mut().remove(&target);
                     let mut histories = self.demo_messages.borrow_mut();
@@ -5893,8 +5909,13 @@ impl Ui {
         self.input_placeholder.set_visible(text.is_empty());
         let uploads = self.uploads.borrow();
         let pending = self.conversation().and_then(|target| uploads.get(&target));
-        self.upload_bar.set_visible(pending.is_some());
-        if let Some(pending) = pending {
+        let preparing = self
+            .conversation()
+            .is_some_and(|target| self.upload_preparations.borrow().contains_key(&target));
+        self.upload_bar.set_visible(pending.is_some() || preparing);
+        if preparing {
+            self.upload_name.set_text("Подготавливаем вложения…");
+        } else if let Some(pending) = pending {
             self.upload_name.set_text(
                 &pending
                     .iter()
@@ -5916,7 +5937,7 @@ impl Ui {
             self.reply_label.set_text(&reply.preview.text);
         }
         self.attach
-            .set_sensitive(self.input.is_sensitive() && !self.sending.get());
+            .set_sensitive(self.input.is_sensitive() && !self.sending.get() && !preparing);
         let wait = self
             .selection
             .get()
@@ -5930,6 +5951,7 @@ impl Ui {
                 && (!text.trim().is_empty() || pending.is_some())
                 && text.trim().chars().count() <= 4096
                 && !self.sending.get()
+                && !preparing
                 && wait.is_none(),
         );
     }
@@ -6081,17 +6103,62 @@ impl Ui {
                     ui.toast("Выберите локальные файлы");
                     return;
                 };
-                let name = attachment_name(
-                    &path.file_name().unwrap_or_default().to_string_lossy(),
-                    "Вложение",
-                );
-                selected.push(Upload { path, name, kind });
+                selected.push(path);
             }
             if !selected.is_empty() {
-                ui.uploads.borrow_mut().insert(target, selected);
+                ui.prepare_uploads(target, move |cancelled| async move {
+                    let mut uploads = Vec::with_capacity(selected.len());
+                    for path in selected {
+                        uploads.push(Upload::load(path, kind, cancelled.clone()).await?);
+                    }
+                    Ok(uploads)
+                });
+            }
+        });
+    }
+
+    fn prepare_uploads<F>(
+        self: &Rc<Self>,
+        target: Conversation,
+        prepare: impl FnOnce(Arc<AtomicBool>) -> F,
+    ) where
+        F: Future<Output = Result<Vec<Upload>>> + Send + 'static,
+    {
+        let request = Rc::new(());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.upload_preparations.borrow_mut().insert(
+            target,
+            UploadPreparation {
+                request: request.clone(),
+                cancelled: cancelled.clone(),
+            },
+        );
+        self.update_send_button();
+        self.job(prepare(cancelled), move |ui, result| {
+            let current = ui
+                .upload_preparations
+                .borrow()
+                .get(&target)
+                .map(|entry| entry.request.clone());
+            if !current.is_some_and(|current| Rc::ptr_eq(&current, &request)) {
+                return;
+            }
+            ui.upload_preparations.borrow_mut().remove(&target);
+            match result {
+                Ok(uploads) => {
+                    ui.uploads.borrow_mut().insert(target, uploads);
+                }
+                Err(error) => ui.toast(&format!("Не удалось подготовить вложения. {error}")),
             }
             ui.update_send_button();
         });
+    }
+
+    fn remove_uploads(&self, target: Conversation) {
+        self.uploads.borrow_mut().remove(&target);
+        self.upload_preparations.borrow_mut().remove(&target);
+        self.send_attempts.borrow_mut().forget(target);
+        self.update_send_button();
     }
 
     fn sticker_card(
@@ -6971,32 +7038,24 @@ impl Ui {
         if !uploads.is_empty() {
             self.toast("Отправляем вложения…");
         }
-        let random_id = if uploads.is_empty() {
-            Some(
-                self.text_attempts
-                    .borrow_mut()
-                    .begin(target, &text, reply_to, || {
-                        (i64::from(glib::random_int()) << 32) | i64::from(glib::random_int()) | 1
-                    }),
-            )
-        } else {
-            // Upload paths can change between attempts. They do not identify
-            // immutable content and must not reuse a previous text-only ID.
-            self.text_attempts.borrow_mut().forget(target);
-            None
-        };
+        let random_ids =
+            self.send_attempts
+                .borrow_mut()
+                .begin(target, &text, reply_to, &uploads, || {
+                    (i64::from(glib::random_int()) << 32) | i64::from(glib::random_int()) | 1
+                });
         let request = crate::model::OutgoingMessage {
             target,
             text,
             uploads: uploads.clone(),
             reply_to,
-            random_id,
+            random_ids: random_ids.clone(),
         };
         self.job(send(request), move |ui, result| {
             ui.sending.set(false);
             match result {
                 Ok(mut messages) => {
-                    ui.text_attempts.borrow_mut().delivered(target, random_id);
+                    ui.send_attempts.borrow_mut().delivered(target, &random_ids);
                     ui.refresh_slow_mode_if_enabled(chat);
                     for message in &mut messages {
                         if message.reply_to == reply_to && message.reply_preview.is_none() {
@@ -8778,10 +8837,10 @@ mod tests {
                     assert_eq!(request.target, Conversation::from(1));
                     assert!(request.uploads.is_empty());
                     assert_eq!(request.text.text, "Синтетическое сообщение");
-                    attempts.borrow_mut().push(request.random_id);
+                    attempts.borrow_mut().push(request.random_ids[0]);
                     // Model Telegram deduplication by random_id; an absent ID is
                     // generated anew by grammers on every submission.
-                    let key = request.random_id.unwrap_or(attempt + 1);
+                    let key = request.random_ids[0];
                     let mut message = demo::history(1).remove(0);
                     message.id = 10001;
                     message.text = request.text.text;
@@ -8811,7 +8870,7 @@ mod tests {
                 1,
                 "Retry created a duplicate on the server"
             );
-            assert!(attempts.borrow()[0].is_some());
+            assert_ne!(attempts.borrow()[0], 0);
             assert_eq!(attempts.borrow()[0], attempts.borrow()[1]);
             assert!(editor_text(&ui.input.buffer()).text.is_empty());
             assert!(ui.messages.borrow().contains_key(&10001));
@@ -8820,8 +8879,8 @@ mod tests {
             ui.input.buffer().set_text("Синтетическое сообщение");
             let (acknowledge, acknowledgement) = oneshot::channel();
             ui.send_message_with(|request| {
-                assert_ne!(request.random_id, attempts.borrow()[0]);
-                assert!(request.random_id.is_some());
+                assert_ne!(request.random_ids[0], attempts.borrow()[0]);
+                assert_ne!(request.random_ids[0], 0);
                 async move { acknowledgement.await.context("Synthetic sender dropped") }
             });
             assert!(ui.sending.get());
@@ -8843,6 +8902,257 @@ mod tests {
             ui.show_chat(1, None);
             assert_eq!(editor_text(&ui.input.buffer()).text, "Следующий черновик");
             window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn attachment_retry_after_lost_acknowledgement_does_not_duplicate_delivery() {
+        gtk::test_synced(|| {
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.UploadRetryTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (window, ui) = build_window(
+                &app,
+                Accounts::new(&app, true),
+                Account::Demo(0),
+                None,
+                runtime,
+            );
+            window.set_default_size(360, 720);
+            ui.show_chat(1, None);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ui.input.is_mapped() && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ui.is_demo.set(false);
+            let accepted = RefCell::new(HashSet::new());
+            for count in [1, 2] {
+                ui.input.buffer().set_text("Синтетическая подпись");
+                let files = (0..count)
+                    .map(|index| {
+                        crate::uploads::fixture(
+                            &format!("file-{index}.txt"),
+                            UploadKind::File,
+                            b"Synthetic bytes",
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                ui.uploads.borrow_mut().insert(1.into(), files.clone());
+                ui.update_send_button();
+                accepted.borrow_mut().clear();
+                for attempt in 0..2 {
+                    ui.send_message_with(|request| {
+                        assert!(request.uploads == files);
+                        assert_eq!(request.random_ids.len(), count);
+                        for &key in &request.random_ids {
+                            accepted.borrow_mut().insert(key);
+                        }
+                        let messages = request
+                            .uploads
+                            .iter()
+                            .enumerate()
+                            .map(|(index, upload)| {
+                                let mut message = demo::history(1).remove(0);
+                                message.id = 11000 + (count * 10 + index) as i32;
+                                message.text.clone_from(&request.text.text);
+                                message.attachment = Some(upload.name.clone());
+                                message.album = (count > 1).then_some(11000);
+                                message
+                            })
+                            .collect();
+                        async move {
+                            if attempt == 0 {
+                                anyhow::bail!("Synthetic acknowledgement lost");
+                            }
+                            Ok(messages)
+                        }
+                    });
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while ui.sending.get() && Instant::now() < deadline {
+                        glib::MainContext::default().iteration(false);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(!ui.sending.get());
+                    if attempt == 0 {
+                        assert!(ui.uploads.borrow()[&1.into()] == files);
+                        assert_eq!(
+                            editor_text(&ui.input.buffer()).text,
+                            "Синтетическая подпись"
+                        );
+                    }
+                }
+                assert_eq!(
+                    accepted.borrow().len(),
+                    count,
+                    "Attachment retry duplicated delivery"
+                );
+                assert!(!ui.uploads.borrow().contains_key(&1.into()));
+            }
+            let original = crate::uploads::fixture("first.txt", UploadKind::File, b"First");
+            let other = crate::uploads::fixture("other.txt", UploadKind::File, b"Other");
+            ui.uploads.borrow_mut().insert(1.into(), vec![original]);
+            ui.uploads
+                .borrow_mut()
+                .insert(2.into(), vec![other.clone()]);
+            ui.input.buffer().set_text("Ещё одна подпись");
+            ui.update_send_button();
+            let (acknowledge, acknowledgement) = oneshot::channel();
+            ui.send_message_with(|request| {
+                assert_eq!(request.target, 1.into());
+                assert_eq!(request.uploads.len(), 1);
+                async move { acknowledgement.await.context("Synthetic sender dropped") }
+            });
+            assert!(ui.sending.get());
+            ui.remove_uploads(1.into());
+            ui.input.buffer().set_text("Следующий черновик");
+            ui.show_chat(2, None);
+            ui.input.buffer().set_text("Другая подпись");
+            let mut message = demo::history(1).remove(0);
+            message.id = 12000;
+            acknowledge
+                .send(vec![message])
+                .unwrap_or_else(|_| panic!("Upload sender cancelled"));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ui.sending.get() && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!ui.sending.get());
+            assert_eq!(ui.conversation(), Some(2.into()));
+            assert!(ui.uploads.borrow()[&2.into()] == [other]);
+            assert_eq!(editor_text(&ui.input.buffer()).text, "Другая подпись");
+            assert!(!ui.messages.borrow().contains_key(&12000));
+            ui.show_chat(1, None);
+            assert_eq!(editor_text(&ui.input.buffer()).text, "Следующий черновик");
+            window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn upload_preparation_preserves_drafts_and_ignores_cancelled_or_stale_results() {
+        gtk::test_synced(|| {
+            #[track_caller]
+            fn settle(mut ready: impl FnMut() -> bool) {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !ready() && Instant::now() < deadline {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(ready(), "Upload preparation did not settle");
+            }
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.UploadPreparationTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (window, ui) = build_window(
+                &app,
+                Accounts::new(&app, true),
+                Account::Demo(0),
+                None,
+                runtime,
+            );
+            window.set_default_size(360, 720);
+            ui.show_chat(1, None);
+            settle(|| ui.input.is_mapped() && ui.input.width() > 0 && window.width() <= 360);
+            ui.input.buffer().set_text("Черновик первого чата");
+            let target = Conversation::from(1);
+            let old = crate::uploads::fixture("old.txt", UploadKind::File, b"Old content");
+            ui.uploads.borrow_mut().insert(target, vec![old.clone()]);
+            let (finish, pending) = oneshot::channel();
+            ui.prepare_uploads(target, move |_| async move {
+                pending.await.context("Synthetic cancellation")
+            });
+            let cancelled = Rc::downgrade(&ui.upload_preparations.borrow()[&target].request);
+            let cancellation = ui.upload_preparations.borrow()[&target].cancelled.clone();
+            assert!(!ui.send.is_sensitive() && !ui.attach.is_sensitive());
+            assert!(ui.input.is_sensitive());
+            assert_eq!(ui.upload_name.text(), "Подготавливаем вложения…");
+            let remove = super::menu_tests::find_button(&ui.upload_bar, "Убрать вложения").unwrap();
+            settle(|| remove.is_mapped() && remove.width() > 0);
+            assert!(remove.is_sensitive());
+            assert!(remove.grab_focus());
+            assert!(remove.activate());
+            settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            finish
+                .send(vec![old.clone()])
+                .unwrap_or_else(|_| panic!("Preparation cancelled too early"));
+            settle(|| cancelled.upgrade().is_none());
+            assert!(cancellation.load(Ordering::Relaxed));
+            assert!(!ui.uploads.borrow().contains_key(&target));
+            assert!(!ui.upload_bar.is_visible());
+            assert!(ui.send.is_sensitive());
+            ui.uploads.borrow_mut().insert(target, vec![old.clone()]);
+            // A failed replacement keeps the previous selection.
+            ui.prepare_uploads(target, |_| async {
+                anyhow::bail!("Synthetic disk failure")
+            });
+            settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            assert!(ui.uploads.borrow()[&target] == [old.clone()]);
+            let (late, pending) = oneshot::channel();
+            ui.prepare_uploads(target, move |_| async move {
+                pending.await.context("Synthetic cancellation")
+            });
+            let stale = Rc::downgrade(&ui.upload_preparations.borrow()[&target].request);
+            let fresh = crate::uploads::fixture("fresh.txt", UploadKind::File, b"Fresh content");
+            let loaded = fresh.clone();
+            ui.prepare_uploads(target, move |_| async move { Ok(vec![loaded]) });
+            settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            late.send(vec![old])
+                .unwrap_or_else(|_| panic!("Old preparation cancelled too early"));
+            settle(|| stale.upgrade().is_none());
+            assert!(ui.uploads.borrow()[&target] == [fresh]);
+            let (finish, pending) = oneshot::channel();
+            ui.prepare_uploads(target, move |_| async move {
+                pending.await.context("Synthetic cancellation")
+            });
+            ui.show_chat(2, None);
+            ui.input.buffer().set_text("Черновик второго чата");
+            assert!(!ui.upload_bar.is_visible());
+            assert!(ui.send.is_sensitive());
+            let routed = crate::uploads::fixture("routed.txt", UploadKind::File, b"Routed content");
+            finish
+                .send(vec![routed.clone()])
+                .unwrap_or_else(|_| panic!("Preparation cancelled after switching"));
+            settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            assert_eq!(ui.conversation(), Some(2.into()));
+            assert_eq!(
+                editor_text(&ui.input.buffer()).text,
+                "Черновик второго чата"
+            );
+            assert!(!ui.upload_bar.is_visible());
+            assert!(ui.uploads.borrow()[&target] == [routed]);
+            ui.show_chat(1, None);
+            assert_eq!(
+                editor_text(&ui.input.buffer()).text,
+                "Черновик первого чата"
+            );
+            assert_eq!(ui.upload_name.text(), "routed.txt");
+            let (finish, pending) = oneshot::channel();
+            ui.prepare_uploads(target, move |_| async move {
+                pending.await.context("Synthetic cancellation")
+            });
+            let request = Rc::downgrade(&ui.upload_preparations.borrow()[&target].request);
+            let cancellation = ui.upload_preparations.borrow()[&target].cancelled.clone();
+            window.close();
+            assert!(cancellation.load(Ordering::Relaxed));
+            assert!(ui.uploads.borrow().is_empty());
+            // Account shutdown may already have cancelled the receiving task.
+            let _ = finish.send(Vec::new());
+            settle(|| request.upgrade().is_none());
         });
     }
 
@@ -8957,11 +9267,7 @@ mod tests {
             ui.input
                 .buffer()
                 .set_text("Текст вместе с подготовленным файлом");
-            let upload = Upload {
-                path: "/synthetic/notes.txt".into(),
-                name: "notes.txt".into(),
-                kind: UploadKind::File,
-            };
+            let upload = crate::uploads::fixture("notes.txt", UploadKind::File, b"Synthetic notes");
             ui.uploads
                 .borrow_mut()
                 .insert(1.into(), vec![upload.clone()]);
@@ -8978,7 +9284,7 @@ mod tests {
             ui.complete_sticker_send(1.into(), message, Some(reply));
             assert!(!ui.messages.borrow().contains_key(&1000));
             assert_eq!(editor_text(&ui.input.buffer()).text, "Другой черновик");
-            assert_eq!(ui.uploads.borrow()[&1.into()][0].path, upload.path);
+            assert!(ui.uploads.borrow()[&1.into()][0] == upload);
             assert!(!ui.replies.borrow().contains_key(&1.into()));
             ui.show_chat(1, None);
             assert_eq!(ui.messages.borrow()[&1000].reply_to, Some(84));
