@@ -345,44 +345,35 @@ fn build_window(
 
     let sidebar = adw::ToolbarView::new();
     let side_header = adw::HeaderBar::new();
-    let devices_button = gtk::Button::with_label("Устройства");
-    devices_button.add_css_class("flat");
-    let menu_body = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    menu_body.set_margin_start(6);
-    menu_body.set_margin_end(6);
-    menu_body.set_margin_top(6);
-    menu_body.set_margin_bottom(6);
-    let my_profile = gtk::Button::with_label("Мой профиль");
-    my_profile.add_css_class("flat");
+    let devices_button = crate::action_menu::button("Устройства", "computer-symbolic");
+    let menu_body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let my_profile = crate::action_menu::button("Мой профиль", "avatar-default-symbolic");
+    let account_button = crate::action_menu::button("Аккаунты", "system-users-symbolic");
+    let create_chat = crate::action_menu::button("Создать чат", "list-add-symbolic");
     menu_body.append(&my_profile);
-    let create_chat = gtk::Button::with_label("Создать чат");
-    create_chat.add_css_class("flat");
-    menu_body.prepend(&create_chat);
-    menu_body.append(&devices_button);
-    let privacy_button = gtk::Button::with_label("Конфиденциальность");
-    privacy_button.add_css_class("flat");
-    menu_body.append(&privacy_button);
-    let blocked_button = gtk::Button::with_label("Заблокированные");
-    blocked_button.add_css_class("flat");
-    menu_body.append(&blocked_button);
-    let proxy_button = gtk::Button::with_label("Прокси");
-    proxy_button.add_css_class("flat");
-    menu_body.append(&proxy_button);
-    let updates_button = gtk::Button::builder()
-        .label("Обновления клиента")
-        .action_name("app.updates")
-        .css_classes(["flat"])
-        .build();
-    menu_body.append(&updates_button);
-    let logout = gtk::Button::with_label("Выйти из аккаунта");
-    logout.add_css_class("flat");
-    logout.add_css_class("destructive-action");
-    let account_button = gtk::Button::with_label("Аккаунты");
-    account_button.add_css_class("flat");
     menu_body.append(&account_button);
+    menu_body.append(&create_chat);
+    menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    menu_body.append(&devices_button);
+    let privacy_button =
+        crate::action_menu::button("Конфиденциальность", "changes-prevent-symbolic");
+    menu_body.append(&privacy_button);
+    let blocked_button =
+        crate::action_menu::button("Заблокированные", "action-unavailable-symbolic");
+    menu_body.append(&blocked_button);
+    let proxy_button = crate::action_menu::button("Прокси", "network-wired-symbolic");
+    menu_body.append(&proxy_button);
+    menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let updates_button =
+        crate::action_menu::button("Обновления клиента", "software-update-available-symbolic");
+    updates_button.set_action_name(Some("app.updates"));
+    menu_body.append(&updates_button);
+    menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let logout = crate::action_menu::button("Выйти из аккаунта", "system-log-out-symbolic");
+    logout.add_css_class("destructive-action");
     menu_body.append(&logout);
-    let menu_popup = gtk::Popover::builder().child(&menu_body).build();
-    menu_popup.set_default_widget(Some(&devices_button));
+    let menu_popup = crate::action_menu::popover(&menu_body);
+    menu_popup.set_default_widget(Some(&my_profile));
     updates_button.connect_clicked(glib::clone!(
         #[weak]
         menu_popup,
