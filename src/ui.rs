@@ -1254,6 +1254,8 @@ fn build_window(
                 viewer.close();
             }
             ui.inline_audio.take();
+            ui.upload_preparations.borrow_mut().clear();
+            ui.uploads.borrow_mut().clear();
             ui.cancel_poll_deadline();
             ui.window.set(None);
             if let Some(cancel) = ui.qr_cancel.take() {
@@ -9097,7 +9099,18 @@ mod tests {
                 "Черновик первого чата"
             );
             assert_eq!(ui.upload_name.text(), "routed.txt");
+            let (finish, pending) = oneshot::channel();
+            ui.prepare_uploads(target, move |_| async move {
+                pending.await.context("Synthetic cancellation")
+            });
+            let request = Rc::downgrade(&ui.upload_preparations.borrow()[&target].request);
+            let cancellation = ui.upload_preparations.borrow()[&target].cancelled.clone();
             window.close();
+            assert!(cancellation.load(Ordering::Relaxed));
+            assert!(ui.uploads.borrow().is_empty());
+            // Account shutdown may already have cancelled the receiving task.
+            let _ = finish.send(Vec::new());
+            settle(|| request.upgrade().is_none());
         });
     }
 
