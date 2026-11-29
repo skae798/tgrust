@@ -74,11 +74,16 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-mkdir -- "$runtime/data" "$runtime/config" "$runtime/cache" "$runtime/state"
+mkdir -- "$runtime/home" "$runtime/data" "$runtime/config" "$runtime/cache" "$runtime/state"
+# GTK file choosers and activated portal helpers also consult HOME directly.
+# Preserve Rust's tool locations before giving the child a private home.
+tool_cargo_home=${CARGO_HOME:-$HOME/.cargo}
+tool_rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 # These changes apply only to the child session, never to GNOME or the launcher.
 env -u DISPLAY -u XAUTHORITY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u GDK_BACKEND \
     -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SESSION_BUS_PID -u DBUS_STARTER_ADDRESS \
     -u DBUS_STARTER_BUS_TYPE -u AT_SPI_BUS_ADDRESS \
+    HOME="$runtime/home" CARGO_HOME="$tool_cargo_home" RUSTUP_HOME="$tool_rustup_home" \
     XDG_RUNTIME_DIR="$runtime" XDG_DATA_HOME="$runtime/data" \
     XDG_CONFIG_HOME="$runtime/config" XDG_CACHE_HOME="$runtime/cache" XDG_STATE_HOME="$runtime/state" \
     GTK_A11Y=none GSETTINGS_BACKEND=memory GIO_USE_VFS=local \

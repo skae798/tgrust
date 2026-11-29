@@ -20,6 +20,8 @@ The prebuilt client checks for updates automatically and opens the new build on 
 
 In GNOME/Wayland, normal launches use Wayland, including after updates. Background UI checks use a private display and D-Bus through `scripts/test-ui.sh`, including activated portal services. They use software rendering; when GPU devices are present, Bubblewrap hides those devices from the tests. Before publishing an update, CI checks that the finished executable selects Wayland even when X11 is available. Smoke-test a finished Flatpak build on the Platform runtime with `scripts/test-flatpak.sh DIRECTORY`, without installing the app. Flatpak builds require `appstream-compose`; the generated catalog is validated before bundling. Intermittent window teardown failures in the complete GTK test suite are tracked in [#112](https://github.com/skae798/tgrust/issues/112); the cause remains unknown.
 
+UI checks also give the application and activated portals a temporary HOME. Existing Cargo/Rustup locations are preserved so compilation and caches work with the private test profile.
+
 ## Features
 
 - **Messages** — paginated history, search, replies, edits, and reactions. Completed actions survive switching chats. Message menus include icons and a compact reaction grid. Retrying unchanged text, files, or albums after an error reuses their send identifiers within the open window. Selected files are prepared in the background and stay unchanged if the originals change.
