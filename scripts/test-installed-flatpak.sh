@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage='Usage: scripts/test-installed-flatpak.sh PACKAGE.flatpak'
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    printf '%s\n' "$usage"
+    exit 0
+fi
+if (( $# != 1 )); then
+    printf '%s\n' "$usage" >&2
+    exit 2
+fi
+for tool in bwrap flatpak python3 realpath desktop-file-validate; do
+    command -v "$tool" >/dev/null || { printf 'Required: %s\n' "$tool" >&2; exit 1; }
+done
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+bundle=$(realpath -e -- "$1")
+# Only reuse runtime files. Never install into or modify this installation.
+runtime_installation=$(realpath -e -- "${TGRUST_FLATPAK_RUNTIME_DIR:-${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}}")
+if [[ ! -f $bundle || ! -d $runtime_installation/runtime ]]; then
+    printf '%s\n' 'Expected a bundle and an existing Flatpak runtime installation.' >&2
+    exit 1
+fi
+profile=$(mktemp -d /tmp/tgrust-installed-flatpak.XXXXXXXX)
+printf 'Isolated installation and logs: %s\n' "$profile"
+mkdir -- "$profile/home" "$profile/runtime" "$profile/data" "$profile/config" \
+    "$profile/cache" "$profile/state" "$profile/installation" "$profile/etc"
+chmod 700 "$profile/runtime"
+# Keep artifacts for inspection. No existing installation or profile is cleared.
+# Hide physical GPU devices before any GI decoding or Flatpak/portal activation.
+# Runtime lookup is read-only, and installation cannot fetch remote dependencies.
+exec bwrap --bind / / --ro-bind "$runtime_installation" "$runtime_installation" \
+    --dev /dev --proc /proc --unshare-pid --unshare-ipc --unshare-net \
+    --die-with-parent --new-session -- \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY \
+    -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SESSION_BUS_PID -u DBUS_STARTER_ADDRESS \
+    -u DBUS_STARTER_BUS_TYPE -u AT_SPI_BUS_ADDRESS -u TG_API_ID -u TG_API_HASH \
+    -u GH_TOKEN -u GITHUB_TOKEN -u SSH_AUTH_SOCK -u GPG_AGENT_INFO \
+    HOME="$profile/home" XDG_RUNTIME_DIR="$profile/runtime" \
+    XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config" \
+    XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state" \
+    FLATPAK_USER_DIR="$profile/installation" FLATPAK_SYSTEM_DIR="$runtime_installation" \
+    FLATPAK_CONFIG_DIR="$profile/etc" GIO_USE_VFS=local GSETTINGS_BACKEND=memory \
+    bash -s -- "$root" "$bundle" "$profile" <<'CHECK'
+set -euo pipefail
+ulimit -c 0
+root=$1
+bundle=$2
+profile=$3
+python3 "$root/scripts/verify-flatpak-bundle.py" "$bundle" > "$profile/bundle.json"
+flatpak --user install --bundle --noninteractive --no-deps --no-related "$bundle" \
+    > "$profile/install.log" 2>&1
+app_id=io.github.skae798.tgrust
+flatpak --user info --show-ref --show-runtime "$app_id" > "$profile/installed.txt"
+desktop="$FLATPAK_USER_DIR/exports/share/applications/$app_id.desktop"
+desktop-file-validate "$desktop"
+test -s "$FLATPAK_USER_DIR/exports/share/metainfo/$app_id.metainfo.xml"
+cat > "$profile/demo" <<'DEMO'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 1 && $1 == --demo ]] || exit 2
+# test-ui.sh supplies the private HOME, displays, bus and GPU isolation.
+test_home=$XDG_RUNTIME_DIR/home
+mkdir -p -- "$test_home"
+exec env HOME="$test_home" flatpak --user run --die-with-parent --unshare=network --nodevice=all \
+    --nofilesystem=host --nofilesystem=home --socket=wayland --socket=x11 \
+    --socket=session-bus --nosocket=pulseaudio --no-a11y-bus \
+    --filesystem="$XDG_RUNTIME_DIR" --env=HOME="$test_home" \
+    --env=XDG_DATA_HOME="$XDG_DATA_HOME" --env=XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+    --env=XDG_CACHE_HOME="$XDG_CACHE_HOME" --env=XDG_STATE_HOME="$XDG_STATE_HOME" \
+    --env=GSK_RENDERER=cairo --env=LIBGL_ALWAYS_SOFTWARE=1 --env=GTK_A11Y=none \
+    --env=GIO_USE_VFS=local --env=GSETTINGS_BACKEND=memory --env=WAYLAND_DEBUG=client \
+    io.github.skae798.tgrust --demo
+DEMO
+chmod 700 "$profile/demo"
+"$root/scripts/test-ui.sh" --wayland --demo --binary "$profile/demo" > "$profile/wayland.log" 2>&1
+cat "$profile/bundle.json" "$profile/installed.txt"
+printf '%s\n' 'Installed bundle preferred Wayland with X11 available.'
+CHECK

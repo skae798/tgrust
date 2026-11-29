@@ -68,6 +68,16 @@ English: Flatpak builds also need Python 3, PyGObject, Flatpak and GdkPixbuf int
 
 Скрипт принимает путь к выходному пакету. Он берёт исходники из `HEAD` и скачивает зависимости по `Cargo.lock`. Компиляция выполняется без сети. Для обновления перейдите на новый коммит, пересоберите пакет и установите его командой `flatpak install --user --reinstall ./tgrust.flatpak`. Ярлык доступен в меню GNOME.
 
+Для проверки именно установки готового bundle используйте:
+
+```sh
+./scripts/test-installed-flatpak.sh ./tgrust.flatpak
+```
+
+Дополнительно нужны `python3`, GI-зависимости проверки bundle, `desktop-file-utils` и Bubblewrap (всегда). Скрипт создаёт новую временную установку, проверяет экспортированные .desktop/MetaInfo и запускает демо через защищённый частный Wayland. Сеть и GPU скрыты, зависимости не скачиваются. Runtime берётся только для чтения из исходной пользовательской установки; для другого каталога задайте абсолютный `TGRUST_FLATPAK_RUNTIME_DIR`. Артефакты/логи сохраняются в напечатанном каталоге `/tmp/tgrust-installed-flatpak.*`. Установка владельца не меняется. Нужный GNOME Platform уже должен быть установлен; SDK для этого прогона не нужен. Выбор файла через портал, звук, аппаратный рендеринг и GNOME Software этим запуском не проверяются.
+
+English: Run `scripts/test-installed-flatpak.sh ./tgrust.flatpak` to validate and install the actual bundle into a new temporary profile, validate its exported desktop entry/MetaInfo, and launch its demo through the protected private Wayland harness. It additionally needs Python/GI bundle-check dependencies, `desktop-file-utils` and Bubblewrap on every host. Network/GPU devices are isolated; no dependencies are downloaded. The original user runtime installation is mounted read-only (override with absolute `TGRUST_FLATPAK_RUNTIME_DIR`); the required GNOME Platform must already exist, with no SDK needed for this run. The owner's installation stays unchanged. Logs/artifacts remain in the printed temporary directory. File portals, sound, hardware rendering and GNOME Software still require separate checks.
+
 Для первого входа в Flatpak откройте «Аккаунты» → «Ключи приложения Telegram» и сохраните собственную пару. Конфигурация песочницы отделена от обычной установки.
 
 Flatpak хранит свою сессию в `~/.var/app/io.github.skae798.tgrust/data/tgrust`. Для загрузки и отправки файлов используются разрешения, выданные системным диалогом. Воспроизведение использует кодеки платформы GNOME и аудиосокет PulseAudio, в том числе при работе через PipeWire.
