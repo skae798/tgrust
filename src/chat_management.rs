@@ -195,9 +195,11 @@ pub fn members(
         "Участники"
     });
     let add = context.invite.as_ref().map(|_| {
-        let button = gtk::Button::with_label("Добавить участников");
-        button.set_halign(gtk::Align::Start);
-        body.append(&button);
+        let button = gtk::Button::builder()
+            .icon_name("contact-new-symbolic")
+            .tooltip_text("Добавить участников")
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label("Добавить участников")]);
         button
     });
     let mut choices = Vec::new();
@@ -226,6 +228,9 @@ pub fn members(
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     controls.append(&filters);
     controls.append(&refresh);
+    if let Some(add) = &add {
+        controls.append(add);
+    }
     body.append(&controls);
     let status = status_label();
     body.append(&status);
@@ -429,14 +434,16 @@ impl Members {
                 (self.context.avatar)(&avatar, photo);
             }
             row.add_prefix(&avatar);
+            let action_label = format!("Действия — {}", member.name);
+            let actions = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let popover = crate::action_menu::popover(&actions);
+            let mut moderation_action = None;
             if self.context.restrictions.is_some()
                 && member.can_update
                 && member.id > 0
                 && (member.role == MemberRole::Member || member.role.restricted())
             {
-                let button = gtk::Button::from_icon_name("changes-prevent-symbolic");
-                button.set_valign(gtk::Align::Center);
-                button.set_tooltip_text(Some("Ограничения участника"));
+                let button = crate::action_menu::button("Ограничения", "changes-prevent-symbolic");
                 button.update_property(&[gtk::accessible::Property::Label(&format!(
                     "Ограничения — {}",
                     member.name
@@ -448,15 +455,27 @@ impl Members {
                     self,
                     move |button| state.edit_restriction(button, id, name.clone())
                 ));
-                row.add_suffix(&button);
+                button.connect_clicked(glib::clone!(
+                    #[weak]
+                    popover,
+                    move |_| popover.popdown()
+                ));
+                actions.append(&button);
             }
             if member.can_update
                 && let Some(action) = self.moderation.and_then(|mode| mode.action(member.role))
             {
-                let button = gtk::Button::builder()
-                    .label(change_label(action))
-                    .valign(gtk::Align::Center)
-                    .build();
+                let button = crate::action_menu::button(
+                    change_label(action),
+                    match action {
+                        MemberChange::Unban => "changes-allow-symbolic",
+                        MemberChange::Ban => "action-unavailable-symbolic",
+                        _ => "list-remove-symbolic",
+                    },
+                );
+                if matches!(action, MemberChange::Remove | MemberChange::Ban) {
+                    button.add_css_class("destructive-action");
+                }
                 let name = member.name.clone();
                 button.update_property(&[gtk::accessible::Property::Label(&format!(
                     "{} — {name}",
@@ -468,7 +487,12 @@ impl Members {
                     self,
                     move |button| state.confirm(button, id, &name, action)
                 ));
-                row.add_suffix(&button);
+                button.connect_clicked(glib::clone!(
+                    #[weak]
+                    popover,
+                    move |_| popover.popdown()
+                ));
+                moderation_action = Some(button);
             }
             if let Some((policy, original)) = self.admin_policy.zip(member.admin) {
                 let (icon, label) = match (policy, original) {
@@ -480,9 +504,7 @@ impl Members {
                         ("document-edit-symbolic", "Права администратора")
                     }
                 };
-                let button = gtk::Button::from_icon_name(icon);
-                button.set_valign(gtk::Align::Center);
-                button.set_tooltip_text(Some(label));
+                let button = crate::action_menu::button(label, icon);
                 button.update_property(&[gtk::accessible::Property::Label(&format!(
                     "{label} — {}",
                     member.name
@@ -513,7 +535,29 @@ impl Members {
                             state.edit_admin(button, id, &name, original, allowed),
                     }
                 ));
-                row.add_suffix(&button);
+                button.connect_clicked(glib::clone!(
+                    #[weak]
+                    popover,
+                    move |_| popover.popdown()
+                ));
+                actions.append(&button);
+            }
+            if let Some(button) = moderation_action {
+                if actions.first_child().is_some() {
+                    actions.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                }
+                actions.append(&button);
+            }
+            if actions.first_child().is_some() {
+                let menu = gtk::MenuButton::builder()
+                    .icon_name("view-more-symbolic")
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(&action_label)
+                    .popover(&popover)
+                    .build();
+                menu.add_css_class("flat");
+                menu.update_property(&[gtk::accessible::Property::Label(&action_label)]);
+                row.add_suffix(&menu);
             }
             self.rows.add(&row);
             self.rendered.borrow_mut().push(row);
@@ -788,7 +832,7 @@ struct AdminEditor {
 fn moderation_prompt(name: &str, change: MemberChange) -> adw::AlertDialog {
     let (heading, body) = match change {
         MemberChange::Remove => (
-            "Удалить участника?",
+            "Исключить участника?",
             format!("{name} будет удалён из группы. Его сообщения сохранятся."),
         ),
         MemberChange::Ban => (
@@ -836,7 +880,7 @@ fn moderation_prompt(name: &str, change: MemberChange) -> adw::AlertDialog {
 
 fn change_label(change: MemberChange) -> &'static str {
     match change {
-        MemberChange::Remove => "Удалить",
+        MemberChange::Remove => "Исключить",
         MemberChange::Ban => "Заблокировать",
         MemberChange::Unban => "Разблокировать",
         MemberChange::SetAdmin {
