@@ -18,7 +18,7 @@ Demo mode works without an account; built-in media and stickers can be saved. To
 
 The prebuilt client checks for updates automatically and opens the new build on the next launch.
 
-In GNOME/Wayland, normal launches use Wayland, including after updates. Background UI checks use a private display and D-Bus through `scripts/test-ui.sh`, including activated portal services. They use software rendering; when GPU devices are present, Bubblewrap hides those devices from the tests. Before publishing an update, CI checks that the finished executable selects Wayland even when X11 is available. Smoke-test a finished Flatpak build on the Platform runtime with `scripts/test-flatpak.sh DIRECTORY`, without installing the app.
+In GNOME/Wayland, normal launches use Wayland, including after updates. Background UI checks use a private display and D-Bus through `scripts/test-ui.sh`, including activated portal services. They use software rendering; when GPU devices are present, Bubblewrap hides those devices from the tests. Before publishing an update, CI checks that the finished executable selects Wayland even when X11 is available. Smoke-test a finished Flatpak build on the Platform runtime with `scripts/test-flatpak.sh DIRECTORY`, without installing the app. Flatpak builds require `appstream-compose`; the generated catalog is validated before bundling.
 
 ## Features
 

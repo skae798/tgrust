@@ -5,7 +5,7 @@ sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.llvm22
 command: tgrust
-appstream-compose: false
+appstream-compose: true
 finish-args:
   - --share=network
   - --socket=wayland
