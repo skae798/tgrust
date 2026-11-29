@@ -1,3 +1,5 @@
+mod quicktime;
+
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -195,12 +197,15 @@ fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Vid
         .as_ref()
         .and_then(|tags| tags.get::<gst::tags::ImageOrientation>())
         .map(|value| value.get().to_owned());
-    let (width, height) = display_dimensions(
-        video.width(),
-        video.height(),
-        video.par(),
-        orientation.as_deref(),
-    )?;
+    let par = if mime == "video/quicktime" && video.par() == gst::Fraction::new(1, 1) {
+        quicktime::pixel_aspect_ratio(&file, video.width(), video.height(), cancelled)
+            .unwrap_or_else(|| video.par())
+    } else {
+        video.par()
+    };
+    check_cancelled(cancelled)?;
+    let (width, height) =
+        display_dimensions(video.width(), video.height(), par, orientation.as_deref())?;
     let duration = info
         .duration()
         .filter(|time| *time > gst::ClockTime::ZERO)
@@ -558,15 +563,20 @@ mod tests {
         gst::init().unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let directory = tempfile::tempdir().unwrap();
-            for faststart in [false, true] {
+            for (par, expected_width, faststart) in [
+                ("1/1", 160, false),
+                ("1/1", 160, true),
+                ("6/5", 192, false),
+                ("6/5", 192, true),
+            ] {
                 let path = directory.path().join("synthetic.mov");
                 // Plugins are installed by the existing UI CI; this creates a real
                 // MOV with an orientation matrix and a raw audio track.
                 let pipeline = gst::parse::launch(
-                    "qtmux name=mux ! filesink name=output \
-                     videotestsrc num-buffers=5 ! video/x-raw,format=RGB,width=160,height=96,framerate=5/1,pixel-aspect-ratio=1/1 \
+                    &format!("qtmux name=mux ! filesink name=output \
+                     videotestsrc num-buffers=5 ! video/x-raw,format=RGB,width=160,height=96,framerate=5/1,pixel-aspect-ratio={par} \
                      ! taginject tags=\"image-orientation=rotate-90\" ! mux. \
-                     audiotestsrc num-buffers=8 samplesperbuffer=1000 ! audio/x-raw,format=S16LE,channels=1,rate=8000 ! mux."
+                     audiotestsrc num-buffers=8 samplesperbuffer=1000 ! audio/x-raw,format=S16LE,channels=1,rate=8000 ! mux.")
                 ).unwrap().downcast::<gst::Pipeline>().unwrap();
                 let stop = Stop(pipeline.clone());
                 pipeline.by_name("mux").unwrap().set_property("faststart", faststart);
@@ -577,13 +587,17 @@ mod tests {
                 ).expect("Synthetic movie did not finish");
                 assert!(matches!(message.view(), gst::MessageView::Eos(_)), "{message:?}");
                 drop(stop);
+                let original = std::fs::read(&path).unwrap();
                 let video = load(path).await.unwrap();
-                assert_eq!(video.dimensions(), (96, 160));
+                let mut uploaded = Vec::new();
+                video.upload().stream().await.unwrap().read_to_end(&mut uploaded).await.unwrap();
+                assert_eq!(uploaded, original);
+                assert_eq!(video.dimensions(), (96, expected_width));
                 assert!(video.has_audio());
                 assert!((video.duration().unwrap() - 1.0).abs() < 0.1);
                 assert_eq!(video.supports_streaming(), faststart);
                 let cover = image::load_from_memory(video.preview().unwrap()).unwrap();
-                assert_eq!((cover.width(), cover.height()), (96, 160));
+                assert_eq!((cover.width(), cover.height()), (96, expected_width as u32));
             }
         });
     }
