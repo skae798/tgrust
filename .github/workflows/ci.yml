@@ -44,9 +44,21 @@ jobs:
       - name: Validate desktop entry
         run: desktop-file-validate data/io.github.skae798.tgrust.desktop
 
+  bundle-checks:
+    runs-on: ubuntu-24.04
+    container: fedora:45
+    steps:
+      - name: Install metadata test dependencies
+        run: dnf install -y ca-certificates flatpak git python3 python3-gobject gdk-pixbuf2
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test exported bundle validation without an SDK
+        run: python3 -m unittest discover -s tests -p test_flatpak_bundle.py -v
+
   native-release:
     if: github.event_name == 'push' && github.repository == 'skae798/tgrust'
-    needs: checks
+    needs: [checks, bundle-checks]
     runs-on: ubuntu-24.04
     container: fedora:45
     permissions:
