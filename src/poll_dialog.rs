@@ -494,6 +494,11 @@ fn build(
         }
     ));
     let attempt = RefCell::new(None::<(PollDraft, i64)>);
+    let closed = Rc::new(Cell::new(false));
+    dialog.connect_closed({
+        let closed = closed.clone();
+        move |_| closed.set(true)
+    });
     submit.connect_clicked(glib::clone!(
         #[weak]
         dialog,
@@ -583,7 +588,7 @@ fn build(
                 }
             };
             let result = send(draft, random_id);
-            glib::MainContext::default().spawn_local(glib::clone!(
+            let complete = glib::clone!(
                 #[weak]
                 dialog,
                 #[weak]
@@ -592,8 +597,13 @@ fn build(
                 status,
                 #[weak]
                 submit,
-                async move {
-                    match result.await {
+                #[strong]
+                closed,
+                move |result| {
+                    if closed.get() {
+                        return;
+                    }
+                    match result {
                         Ok(()) => {
                             dialog.close();
                         }
@@ -604,7 +614,11 @@ fn build(
                         }
                     }
                 }
-            ));
+            );
+            // Upgrade widget references only after the delivery future completes.
+            glib::MainContext::default().spawn_local(async move {
+                complete(result.await);
+            });
         }
     ));
     let scroll = gtk::ScrolledWindow::builder()
@@ -745,6 +759,89 @@ mod tests {
             child = widget.next_sibling();
         }
         None
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn closed_poll_editor_is_released_while_delivery_is_pending() {
+        gtk::test_synced(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let app = adw::Application::builder()
+                .application_id("io.github.skae798.tgrust.PendingPollTest")
+                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let window = adw::ApplicationWindow::builder()
+                .application(&app)
+                .default_width(360)
+                .default_height(720)
+                .build();
+            window.set_content(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+            window.present();
+            let (reply, pending) = tokio::sync::oneshot::channel();
+            let pending = RefCell::new(Some(pending));
+            let started = Rc::new(Cell::new(false));
+            let completed = Rc::new(Cell::new(false));
+            let (begin, end) = (started.clone(), completed.clone());
+            let dialog = create(
+                &window,
+                PollCreateOptions {
+                    open_answers: true,
+                    public_voters: true,
+                    subscribers_only: false,
+                },
+                runtime.handle().clone(),
+                move |_, _| {
+                    let pending = pending.borrow_mut().take().unwrap();
+                    let (begin, end) = (begin.clone(), end.clone());
+                    Box::pin(async move {
+                        begin.set(true);
+                        let result = pending.await.unwrap();
+                        end.set(true);
+                        result
+                    })
+                },
+            );
+            settle(|| dialog.is_mapped());
+            for (title, text) in [
+                ("Вопрос", "Когда?"),
+                ("Вариант 1", "Сейчас"),
+                ("Вариант 2", "Завтра"),
+            ] {
+                find(&dialog, &|row: &adw::EntryRow| row.title() == title)
+                    .unwrap()
+                    .set_text(text);
+            }
+            let submit = find(&dialog, &|button: &gtk::Button| {
+                button.label().as_deref() == Some("Создать опрос")
+            })
+            .unwrap();
+            submit.emit_clicked();
+            drop(submit);
+            settle(|| started.get());
+            let weak = dialog.downgrade();
+            dialog.force_close();
+            drop(dialog);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while weak.upgrade().is_some() && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let released = weak.upgrade().is_none();
+            // Closing the editor must not cancel a request already sent to Telegram.
+            assert!(!completed.get());
+            reply.send(Ok(())).unwrap();
+            settle(|| completed.get());
+            window.close();
+            assert!(
+                released,
+                "Closed poll editor retained until delivery completed"
+            );
+        });
     }
 
     #[test]

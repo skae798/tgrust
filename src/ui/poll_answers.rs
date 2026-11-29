@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
 use std::time::Duration;
@@ -408,6 +409,11 @@ where
     let status = label("", "dim-label");
     status.set_wrap(true);
     body.append(&status);
+    let closed = Rc::new(Cell::new(false));
+    dialog.connect_closed({
+        let closed = closed.clone();
+        move |_| closed.set(true)
+    });
     confirm.connect_clicked(glib::clone!(
         #[weak]
         dialog,
@@ -423,7 +429,7 @@ where
             body.set_sensitive(false);
             status.set_text("Сохранение…");
             let request = submit(change);
-            glib::spawn_future_local(glib::clone!(
+            let complete = glib::clone!(
                 #[weak]
                 dialog,
                 #[weak]
@@ -434,8 +440,13 @@ where
                 confirm,
                 #[weak]
                 editor,
-                async move {
-                    match request.await {
+                #[strong]
+                closed,
+                move |result| {
+                    if closed.get() {
+                        return;
+                    }
+                    match result {
                         Ok(()) => {
                             dialog.close();
                         }
@@ -447,7 +458,10 @@ where
                         }
                     }
                 }
-            ));
+            );
+            glib::spawn_future_local(async move {
+                complete(request.await);
+            });
         }
     ));
     dialog
@@ -458,7 +472,9 @@ mod tests {
     use super::*;
     use crate::model::PollDraft;
     use crate::ui::{Account, Accounts, build_window, editor_text};
+    use std::cell::RefCell;
     use std::time::Instant;
+    use tokio::sync::oneshot;
 
     #[track_caller]
     fn settle(mut ready: impl FnMut() -> bool) {
@@ -498,6 +514,69 @@ mod tests {
         assert!(button.grab_focus());
         assert!(gtk::prelude::WidgetExt::activate(&button));
         button
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn closed_answer_editor_releases_widgets_while_delivery_is_pending() {
+        gtk::test_synced(|| {
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.PendingAnswerTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let window = adw::ApplicationWindow::builder()
+                .application(&app)
+                .default_width(360)
+                .default_height(720)
+                .build();
+            window.set_content(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+            window.present();
+            let (reply, pending) = oneshot::channel();
+            let pending = RefCell::new(Some(pending));
+            let started = Rc::new(Cell::new(false));
+            let completed = Rc::new(Cell::new(false));
+            let (begin, end) = (started.clone(), completed.clone());
+            let dialog = answer_dialog(AnswerEditor::Add, move |_| {
+                let pending = pending.borrow_mut().take().unwrap();
+                let (begin, end) = (begin.clone(), end.clone());
+                async move {
+                    begin.set(true);
+                    let result = pending.await.unwrap();
+                    end.set(true);
+                    result
+                }
+            });
+            dialog.present(Some(&window));
+            settle(|| dialog.is_mapped());
+            find(&dialog, &|row: &adw::EntryRow| {
+                row.title() == "Новый вариант"
+            })
+            .unwrap()
+            .set_text("Позже");
+            let button = confirm(&dialog, "Добавить");
+            settle(|| started.get());
+            let weak_dialog = dialog.downgrade();
+            let weak_button = button.downgrade();
+            drop(button);
+            dialog.force_close();
+            drop(dialog);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while weak_dialog.upgrade().is_some() && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let released = weak_dialog.upgrade().is_none() && weak_button.upgrade().is_none();
+            assert!(!completed.get());
+            reply
+                .send(Err(anyhow::anyhow!("Synthetic lost response")))
+                .unwrap();
+            settle(|| completed.get());
+            window.close();
+            assert!(
+                released,
+                "Closed answer editor retained until delivery completed"
+            );
+        });
     }
 
     #[test]
