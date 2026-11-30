@@ -2811,11 +2811,19 @@ impl Telegram {
         if !whole && kind != PlayableMedia::Voice {
             let telegram = self.clone();
             let cached = Arc::new(Mutex::new(media));
-            let stream = crate::media_stream::StreamSource::new(expected, move |index| {
-                let telegram = telegram.clone();
-                let cached = cached.clone();
-                Box::pin(async move { telegram.playback_chunk(peer, id, index, &cached).await })
-            })?;
+            let stream = crate::media_stream::StreamSource::new(
+                expected,
+                kind,
+                move |index, block_size| {
+                    let telegram = telegram.clone();
+                    let cached = cached.clone();
+                    Box::pin(async move {
+                        telegram
+                            .playback_chunk(peer, id, index, block_size, &cached)
+                            .await
+                    })
+                },
+            )?;
             return Ok(PlaybackSource::Stream(kind, stream));
         }
 
@@ -2865,6 +2873,7 @@ impl Telegram {
         peer: PeerRef,
         id: i32,
         index: i32,
+        block_size: i32,
         cached: &Mutex<Media>,
     ) -> Result<bytes::Bytes> {
         let mut media = cached.lock().await;
@@ -2872,7 +2881,7 @@ impl Telegram {
             let mut chunk = self
                 .client
                 .iter_download(&*media)
-                .chunk_size(crate::media_stream::BLOCK_SIZE)
+                .chunk_size(block_size)
                 .skip_chunks(index);
             match chunk.next().await {
                 Ok(Some(bytes)) => return Ok(bytes.into()),

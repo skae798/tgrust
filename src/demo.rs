@@ -1639,13 +1639,17 @@ async fn playback_bytes(
     bytes: &'static [u8],
 ) -> anyhow::Result<PlaybackSource> {
     if !whole && media != PlayableMedia::Voice {
-        let stream = crate::media_stream::StreamSource::new(bytes.len() as u64, move |index| {
-            Box::pin(async move {
-                let offset = index as usize * crate::media_stream::BLOCK_SIZE as usize;
-                let end = (offset + crate::media_stream::BLOCK_SIZE as usize).min(bytes.len());
-                Ok(bytes::Bytes::from_static(&bytes[offset..end]))
-            })
-        })?;
+        let stream = crate::media_stream::StreamSource::new(
+            bytes.len() as u64,
+            media,
+            move |index, block_size| {
+                Box::pin(async move {
+                    let offset = index as usize * block_size as usize;
+                    let end = (offset + block_size as usize).min(bytes.len());
+                    Ok(bytes::Bytes::from_static(&bytes[offset..end]))
+                })
+            },
+        )?;
         return Ok(PlaybackSource::Stream(media, stream));
     }
     let mut output = crate::storage::PlaybackDownload::new(bytes.len() as u64)?;
