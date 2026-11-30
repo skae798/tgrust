@@ -10,7 +10,8 @@ use gtk::{gio, glib};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, watch};
 
-pub const BLOCK_SIZE: i32 = 128 * 1024;
+// Amortize each request round trip with grammers' maximum download part size.
+pub const BLOCK_SIZE: i32 = 512 * 1024;
 const CACHE_BLOCKS: usize = 16;
 type Chunk = Pin<Box<dyn Future<Output = Result<Bytes>> + Send>>;
 
