@@ -276,3 +276,10 @@ English: The viewer reads ahead up to eight nearby video fragments from the curr
 Каждый элемент открывается отдельно; меню правой кнопкой и Shift+F10 относится к выбранному вложению. Tab переводит фокус между элементами. Все подписи сохраняются. Медиа со спойлером раскрывается только явным нажатием, без изменения геометрии коллажа. Документы и аудио остаются отдельными карточками.
 
 English: Photo/video albums render as cohesive collages, reserving geometry from message metadata before thumbnails arrive. Images crop within their cells; the viewer opens the complete attachment. A three-item album with a portrait first image can span the left column, with the other two on the right; larger albums use filled rows. Missing dimensions fall back to a square ratio. Each cell opens its own attachment, right-click/Shift+F10 target that item, and Tab moves between items. All captions remain visible. Spoilers require explicit reveal without changing collage geometry; documents and audio remain separate cards.
+
+
+## Параллельные потоковые запросы / Concurrent stream requests
+
+Запросы потоковых фрагментов используют отдельные снимки метаданных медиа; ожидание сети не блокирует получение снимка для следующего фрагмента. При устаревшей ссылке на файл обновляется тот же файл, с проверкой идентификатора, размера и вида медиа. Запоздавший ответ обновления не заменяет более свежую ссылку другого работника. Число активных ожиданий, размеры фрагментов, окно загрузки вперёд и предел кеша остаются прежними.
+
+English: Stream fragment requests use separate media-metadata snapshots, so a network wait does not block the next snapshot. Expired references refresh the same file, verifying its ID, size and media kind. A late refresh cannot overwrite a newer worker's reference. Fetch admission, fragment sizes, read-ahead window and payload-cache limits are unchanged.
