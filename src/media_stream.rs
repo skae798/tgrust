@@ -10,8 +10,11 @@ use gtk::{gio, glib};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, watch};
 
-// Amortize each request round trip with grammers' maximum download part size.
-pub const BLOCK_SIZE: i32 = 512 * 1024;
+use crate::model::PlayableMedia;
+
+const AUDIO_BLOCK_SIZE: i32 = 128 * 1024;
+// Amortize video request latency with grammers' maximum download part size.
+const VIDEO_BLOCK_SIZE: i32 = 512 * 1024;
 const CACHE_BLOCKS: usize = 16;
 type Chunk = Pin<Box<dyn Future<Output = Result<Bytes>> + Send>>;
 
@@ -22,19 +25,30 @@ pub struct StreamSource {
 
 struct Source {
     size: u64,
-    fetch: Box<dyn Fn(i32) -> Chunk + Send + Sync>,
+    block_size: i32,
+    fetch: Box<dyn Fn(i32, i32) -> Chunk + Send + Sync>,
     cache: Mutex<VecDeque<(i32, Bytes)>>,
 }
 
 impl StreamSource {
-    pub fn new(size: u64, fetch: impl Fn(i32) -> Chunk + Send + Sync + 'static) -> Result<Self> {
+    // Give the fetcher the same part size used by seek offsets and the cache.
+    pub fn new(
+        size: u64,
+        media: PlayableMedia,
+        fetch: impl Fn(i32, i32) -> Chunk + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let block_size = match media {
+            PlayableMedia::Video { .. } => VIDEO_BLOCK_SIZE,
+            PlayableMedia::Audio | PlayableMedia::Voice => AUDIO_BLOCK_SIZE,
+        };
         ensure!(
-            size > 0 && size.div_ceil(BLOCK_SIZE as u64) <= i32::MAX as u64,
+            size > 0 && size.div_ceil(block_size as u64) <= i32::MAX as u64,
             "Неверный размер медиа"
         );
         Ok(Self {
             data: Arc::new(Source {
                 size,
+                block_size,
                 fetch: Box::new(fetch),
                 cache: Mutex::new(VecDeque::new()),
             }),
@@ -78,11 +92,14 @@ impl Source {
             cache.push_back(entry);
             return Ok(bytes);
         }
-        let offset = index as u64 * BLOCK_SIZE as u64;
-        let length = (self.size - offset).min(BLOCK_SIZE as u64);
-        let bytes = tokio::time::timeout(Duration::from_secs(20), (self.fetch)(index))
-            .await
-            .context("Не удалось получить фрагмент медиа вовремя")??;
+        let offset = index as u64 * self.block_size as u64;
+        let length = (self.size - offset).min(self.block_size as u64);
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(20),
+            (self.fetch)(index, self.block_size),
+        )
+        .await
+        .context("Не удалось получить фрагмент медиа вовремя")??;
         ensure!(
             bytes.len() as u64 == length,
             "Telegram вернул неполный фрагмент медиа"
@@ -139,8 +156,8 @@ mod input {
             if let Some(cancellable) = cancellable {
                 cancellable.set_error_if_cancelled()?;
             }
-            let index = (offset / BLOCK_SIZE as u64) as i32;
-            let start = (offset % BLOCK_SIZE as u64) as usize;
+            let index = (offset / source.data.block_size as u64) as i32;
+            let start = (offset % source.data.block_size as u64) as usize;
             let mut lifetime = source.lifetime.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
             let handler = cancellable.and_then(|cancel| {
@@ -243,59 +260,81 @@ mod tests {
 
     #[test]
     fn fetches_only_requested_blocks_and_reuses_them_for_seeks() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
+        for (media, block_size) in [
+            (PlayableMedia::Audio, 128 * 1024),
+            (PlayableMedia::Voice, 128 * 1024),
+            (
+                PlayableMedia::Video {
+                    width: 1,
+                    height: 1,
+                    duration: None,
+                    size: 3 * 512 * 1024 + 17,
+                },
+                512 * 1024,
+            ),
+        ] {
+            let size = block_size as u64 * 3 + 17;
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let fetches = calls.clone();
+            let source = StreamSource::new(size, media, move |index, requested_size| {
+                assert_eq!(requested_size, block_size);
+                fetches.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move {
+                    Ok(Bytes::from(vec![
+                        index as u8;
+                        (size - index as u64 * block_size as u64).min(block_size as u64)
+                            as usize
+                    ]))
+                })
+            })
             .unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let fetches = calls.clone();
-        let source = StreamSource::new(BLOCK_SIZE as u64 * 4, move |index| {
-            fetches.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async move { Ok(Bytes::from(vec![index as u8; BLOCK_SIZE as usize])) })
-        })
-        .unwrap();
-        let stream = source.input(runtime.handle().clone());
-        let seek = stream.dynamic_cast_ref::<gio::Seekable>().unwrap();
-        let mut data = [0; 2];
-        for _ in 0..2 {
-            seek.seek(
-                i64::from(BLOCK_SIZE) * 2 + 7,
-                glib::SeekType::Set,
-                None::<&gio::Cancellable>,
-            )
-            .unwrap();
+            let stream = source.input(runtime.handle().clone());
+            let seek = stream.dynamic_cast_ref::<gio::Seekable>().unwrap();
+            let mut data = [0; 2];
+            for _ in 0..2 {
+                seek.seek(
+                    i64::from(block_size) * 2 + 7,
+                    glib::SeekType::Set,
+                    None::<&gio::Cancellable>,
+                )
+                .unwrap();
+                assert_eq!(
+                    stream.read(&mut data, None::<&gio::Cancellable>).unwrap(),
+                    2
+                );
+                assert_eq!(data, [2, 2]);
+            }
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert!(
+                seek.seek(1, glib::SeekType::End, None::<&gio::Cancellable>)
+                    .is_err()
+            );
+            seek.seek(-2, glib::SeekType::End, None::<&gio::Cancellable>)
+                .unwrap();
             assert_eq!(
                 stream.read(&mut data, None::<&gio::Cancellable>).unwrap(),
                 2
             );
-            assert_eq!(data, [2, 2]);
+            assert_eq!(data, [3, 3]);
+            assert_eq!(
+                stream.read(&mut data, None::<&gio::Cancellable>).unwrap(),
+                0
+            );
+            seek.seek(0, glib::SeekType::Set, None::<&gio::Cancellable>)
+                .unwrap();
+            drop(source);
+            assert!(
+                stream
+                    .read(&mut data, None::<&gio::Cancellable>)
+                    .unwrap_err()
+                    .matches(gio::IOErrorEnum::Cancelled)
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 2);
         }
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(
-            seek.seek(1, glib::SeekType::End, None::<&gio::Cancellable>)
-                .is_err()
-        );
-        seek.seek(-2, glib::SeekType::End, None::<&gio::Cancellable>)
-            .unwrap();
-        assert_eq!(
-            stream.read(&mut data, None::<&gio::Cancellable>).unwrap(),
-            2
-        );
-        assert_eq!(data, [3, 3]);
-        assert_eq!(
-            stream.read(&mut data, None::<&gio::Cancellable>).unwrap(),
-            0
-        );
-        seek.seek(0, glib::SeekType::Set, None::<&gio::Cancellable>)
-            .unwrap();
-        drop(source);
-        assert!(
-            stream
-                .read(&mut data, None::<&gio::Cancellable>)
-                .unwrap_err()
-                .matches(gio::IOErrorEnum::Cancelled)
-        );
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 }
