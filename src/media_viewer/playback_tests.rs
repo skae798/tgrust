@@ -82,7 +82,7 @@ impl Drop for CloseWindows {
     }
 }
 
-fn viewer_frames(streaming: bool, rotated: bool, software: bool) {
+fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay: Duration) {
     gtk::test_synced(move || {
         adw::init().unwrap();
         assert_eq!(
@@ -171,12 +171,22 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool) {
         let source = if streaming {
             PlaybackSource::Stream(
                 media_kind,
-                crate::media_stream::StreamSource::new(payload.len() as u64, move |index| {
-                    let start = index as usize * crate::media_stream::BLOCK_SIZE as usize;
-                    let end = (start + crate::media_stream::BLOCK_SIZE as usize).min(payload.len());
-                    let block = payload.slice(start..end);
-                    Box::pin(async move { Ok(block) })
-                })
+                crate::media_stream::StreamSource::new(
+                    payload.len() as u64,
+                    media_kind,
+                    move |index, block_size| {
+                        let start = index as usize * block_size as usize;
+                        let end = (start + block_size as usize).min(payload.len());
+                        let block = payload.slice(start..end);
+                        Box::pin(async move {
+                            // Model a request round trip on each uncached fragment.
+                            if !fragment_delay.is_zero() {
+                                tokio::time::sleep(fragment_delay).await;
+                            }
+                            Ok(block)
+                        })
+                    },
+                )
                 .unwrap(),
             )
         } else {
@@ -267,6 +277,14 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool) {
             frames.get() > late_frames,
             "Video stopped publishing frames while the clock advanced"
         );
+        if !fragment_delay.is_zero() {
+            // At 15 fps, allow scheduling jitter but reject nearly frozen video.
+            assert!(
+                frames.get() - late_frames >= 5,
+                "Fragment latency left only {} video updates in one playback second",
+                frames.get() - late_frames
+            );
+        }
         assert!(
             later != latest,
             "Video pixels froze while the audio/video clock continued beyond five seconds"
@@ -276,30 +294,30 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool) {
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
-fn viewer_stream_frames_keep_changing_after_clock_advances() {
-    viewer_frames(true, false, false);
+fn viewer_stream_frames_survive_fragment_round_trip_latency() {
+    viewer_frames(true, false, false, Duration::from_millis(100));
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn viewer_file_frames_keep_changing_after_clock_advances() {
-    viewer_frames(false, false, false);
+    viewer_frames(false, false, false, Duration::ZERO);
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn viewer_rotated_stream_frames_keep_changing_after_clock_advances() {
-    viewer_frames(true, true, false);
+    viewer_frames(true, true, false, Duration::ZERO);
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn software_viewer_stream_frames_keep_changing_after_clock_advances() {
-    viewer_frames(true, false, true);
+    viewer_frames(true, false, true, Duration::ZERO);
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn software_viewer_file_frames_keep_changing_after_clock_advances() {
-    viewer_frames(false, false, true);
+    viewer_frames(false, false, true, Duration::ZERO);
 }
