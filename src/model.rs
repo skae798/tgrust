@@ -25,6 +25,7 @@ pub struct Chat {
     pub supergroup: bool,
     pub forum: bool,
     pub unread: i32,
+    pub read_inbox_max_id: i32,
     pub unread_mark: bool,
     pub last_message_id: i32,
     pub broadcast: bool,
@@ -102,6 +103,7 @@ impl Contact {
             supergroup: false,
             forum: false,
             unread: 0,
+            read_inbox_max_id: 0,
             unread_mark: false,
             last_message_id: 0,
             broadcast: false,
@@ -137,6 +139,7 @@ impl Chat {
 
     pub fn read_through(&mut self, max_id: i32) {
         self.unread_mark = false;
+        self.read_inbox_max_id = self.read_inbox_max_id.max(max_id);
         if max_id > 0 && self.last_message_id <= max_id {
             self.unread = 0;
         }
@@ -430,6 +433,7 @@ pub struct ForumTopic {
     pub id: i32,
     pub title: String,
     pub unread: i32,
+    pub read_inbox_max_id: i32,
     pub closed: bool,
     pub hidden: bool,
     pub pinned: bool,
@@ -1235,6 +1239,7 @@ impl NewChatDraft {
             supergroup: self.kind == NewChatKind::Group,
             forum: self.forum,
             unread: 0,
+            read_inbox_max_id: 0,
             unread_mark: false,
             last_message_id: 0,
             broadcast: self.kind == NewChatKind::Channel,
@@ -2815,12 +2820,31 @@ impl HistoryRevision {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub enum HistoryScroll {
+    #[default]
+    Bottom,
+    Message {
+        id: i32,
+        offset: f64,
+    },
+    Value(f64),
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct HistoryView {
+    pub position: HistoryScroll,
+    pub has_newer: bool,
+    pub unread_boundary: Option<i32>,
+}
+
 #[derive(Default)]
 pub struct HistoryCache {
     chats: HashMap<Conversation, CachedHistory>,
 }
 
 pub struct CachedHistory {
+    pub view: HistoryView,
     pub messages: BTreeMap<i32, Message>,
     pub has_older: bool,
     pub revision: HistoryRevision,
@@ -2906,6 +2930,7 @@ impl HistoryCache {
         self.chats.insert(
             chat.into(),
             CachedHistory {
+                view: HistoryView::default(),
                 messages,
                 has_older: has_older || uncached > 0,
                 revision,
@@ -2913,6 +2938,12 @@ impl HistoryCache {
                 used: now,
             },
         );
+    }
+
+    pub fn set_view(&mut self, target: Conversation, view: HistoryView) {
+        if let Some(cached) = self.chats.get_mut(&target) {
+            cached.view = view;
+        }
     }
 
     fn expire(&mut self, now: Instant) {
@@ -3487,14 +3518,19 @@ mod tests {
     fn reading_an_older_snapshot_does_not_clear_a_newer_message_count() {
         let mut chat = crate::demo::chats().remove(0);
         chat.last_message_id = 100;
+        chat.read_inbox_max_id = 80;
         chat.unread = 4;
         chat.unread_mark = true;
         chat.read_through(90);
+        assert_eq!(chat.read_inbox_max_id, 90);
         assert!(!chat.unread_mark);
         assert_eq!(chat.unread, 4);
         chat.read_through(0);
+        assert_eq!(chat.read_inbox_max_id, 90);
         assert_eq!(chat.unread, 4);
         chat.read_through(100);
+        chat.read_through(95);
+        assert_eq!(chat.read_inbox_max_id, 100);
         assert_eq!(chat.unread, 0);
         assert!(!chat.is_unread());
     }
@@ -3661,6 +3697,7 @@ mod tests {
             supergroup: false,
             forum: false,
             unread: 0,
+            read_inbox_max_id: 0,
             unread_mark: false,
             last_message_id: 0,
             broadcast: false,
@@ -3770,6 +3807,7 @@ mod tests {
             id: 100,
             title: "Тема".into(),
             unread: 0,
+            read_inbox_max_id: 0,
             closed: false,
             hidden: false,
             pinned: false,
@@ -3834,6 +3872,7 @@ mod tests {
             id: 200,
             title: "Прежнее".into(),
             unread: 2,
+            read_inbox_max_id: 0,
             closed: false,
             hidden: false,
             pinned: false,

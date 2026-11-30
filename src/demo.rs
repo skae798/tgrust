@@ -84,6 +84,12 @@ pub fn chats() -> Vec<Chat> {
         supergroup: matches!(id, 1 | 6 | SLOW_MODE_GROUP | MODERATION_GROUP | FORUM_CHAT),
         forum: id == FORUM_CHAT,
         unread,
+        read_inbox_max_id: history(id)
+            .iter()
+            .filter(|message| !message.outgoing)
+            .rev()
+            .nth(unread.max(0) as usize)
+            .map_or(0, |message| message.id),
         unread_mark: false,
         last_message_id: history(id).last().map_or(0, |message| message.id),
         broadcast,
@@ -1040,6 +1046,7 @@ fn forum_topic(id: i32) -> Option<ForumTopic> {
             200 => 1,
             _ => 0,
         },
+        read_inbox_max_id: 0,
         closed: id == 300,
         hidden: false,
         pinned: id == GENERAL_TOPIC,
@@ -1128,6 +1135,7 @@ impl ForumTopics {
                     id,
                     title,
                     unread: 0,
+                    read_inbox_max_id: 0,
                     closed: false,
                     hidden: false,
                     pinned: false,

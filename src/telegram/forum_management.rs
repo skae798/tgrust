@@ -76,6 +76,7 @@ impl Telegram {
             id,
             title,
             unread: 0,
+            read_inbox_max_id: 0,
             closed: false,
             hidden: false,
             pinned: false,
