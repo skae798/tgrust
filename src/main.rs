@@ -52,6 +52,7 @@ mod ui;
 mod update_dialog;
 mod updater;
 mod uploads;
+mod video_decoding;
 
 use std::env;
 use std::process::ExitCode;
@@ -60,26 +61,69 @@ use adw::prelude::*;
 use gtk::glib;
 
 const APP_ID: &str = "io.github.skae798.tgrust";
+const USAGE: &str =
+    "Использование / Usage: tgrust [--demo] [--software-video] | --version | --help";
+
+#[derive(Debug, Default, PartialEq)]
+struct LaunchOptions {
+    demo: bool,
+    software_video: bool,
+}
+
+impl LaunchOptions {
+    fn parse(args: &[String]) -> Option<Self> {
+        let mut options = Self::default();
+        for arg in args {
+            match arg.as_str() {
+                "--demo" if !options.demo => options.demo = true,
+                "--software-video" if !options.software_video => options.software_video = true,
+                _ => return None,
+            }
+        }
+        Some(options)
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
-    let demo = match args.as_slice() {
-        [] => false,
-        [flag] if flag == "--demo" => true,
+    match args.as_slice() {
         [flag] if flag == "--version" || flag == "-V" => {
             println!("tgrust {}", updater::version());
             return ExitCode::SUCCESS;
         }
         [flag] if flag == "--help" || flag == "-h" => {
-            println!("Использование: tgrust [--demo | --version]");
+            println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        _ => {
-            eprintln!("Использование: tgrust [--demo | --version]");
-            return ExitCode::from(2);
-        }
+        _ => {}
+    }
+    let Some(options) = LaunchOptions::parse(&args) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
     };
-    ExitCode::from(application(demo).run_with_args(&["tgrust"]))
+    if options.software_video
+        && let Err(error) = video_decoding::software_only()
+    {
+        eprintln!("Не удалось настроить декодер / Cannot configure video decoding: {error}");
+        return ExitCode::FAILURE;
+    }
+    let app = application(options.demo);
+    if options.software_video {
+        if let Err(error) = app.register(None::<&gtk::gio::Cancellable>) {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+        // A remote activation cannot change the primary process's decoder ranks.
+        // Do not report a successful diagnostic launch that used the old mode.
+        if app.is_remote() {
+            eprintln!(
+                "Сначала закройте все окна tgrust / Close all tgrust windows before using --software-video"
+            );
+            return ExitCode::FAILURE;
+        }
+        eprintln!("Программное декодирование видео / Software video decoding enabled");
+    }
+    ExitCode::from(app.run_with_args(&["tgrust"]))
 }
 
 fn application(demo: bool) -> adw::Application {
@@ -121,6 +165,35 @@ fn application(demo: bool) -> adw::Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_video_launch_options_are_explicit_and_composable() {
+        let parse = |args: &[&str]| {
+            LaunchOptions::parse(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(parse(&[]), Some(LaunchOptions::default()));
+        let both = Some(LaunchOptions {
+            demo: true,
+            software_video: true,
+        });
+        assert_eq!(parse(&["--demo", "--software-video"]), both);
+        assert_eq!(parse(&["--software-video", "--demo"]), both);
+        assert_eq!(
+            parse(&["--software-video"]),
+            Some(LaunchOptions {
+                demo: false,
+                software_video: true
+            })
+        );
+        for invalid in [
+            vec!["--demo", "--demo"],
+            vec!["--software-video", "--software-video"],
+            vec!["--software-video", "--version"],
+            vec!["--unknown"],
+        ] {
+            assert_eq!(parse(&invalid), None);
+        }
+    }
 
     #[test]
     #[ignore = "requires a graphical display"]

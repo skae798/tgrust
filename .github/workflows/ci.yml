@@ -35,6 +35,9 @@ jobs:
         run: cargo test --locked
       - name: Test GTK and media playback
         run: ./scripts/test-ui.sh
+      - name: Test video viewer frames on Wayland
+        if: ${{ !cancelled() }}
+        run: ./scripts/test-ui.sh --wayland media_viewer::playback_tests
       - name: Test inline stickers at HiDPI
         run: env GDK_SCALE=2 ./scripts/test-ui.sh inline_sticker::tests
       - name: Test GNOME Wayland startup
