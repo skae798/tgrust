@@ -82,7 +82,13 @@ impl Drop for CloseWindows {
     }
 }
 
-fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay: Duration) {
+fn viewer_frames(
+    streaming: bool,
+    rotated: bool,
+    software: bool,
+    fragment_delay: Duration,
+    first_play: bool,
+) {
     gtk::test_synced(move || {
         adw::init().unwrap();
         assert_eq!(
@@ -135,9 +141,14 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay:
                 "audiotestsrc num-buffers=80 samplesperbuffer=800 ! audio/x-raw,format=S16LE,channels=1,rate=8000 !",
             )
         };
+        let (width, height, rate, buffers) = if first_play {
+            (160, 90, 60, 480)
+        } else {
+            (320, 180, 15, 120)
+        };
         let pipeline = gst::parse::launch(
             &format!("{mux} name=mux ! filesink name=output \
-             videotestsrc pattern=ball num-buffers=120 ! video/x-raw,format=RGB,width=320,height=180,framerate=15/1 ! {encoder} {rotation} mux. \
+             videotestsrc pattern=ball num-buffers={buffers} ! video/x-raw,format=RGB,width={width},height={height},framerate={rate}/1 ! {encoder} {rotation} mux. \
              {audio} mux."),
         )
         .unwrap()
@@ -163,8 +174,8 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay:
         );
         let payload = bytes::Bytes::from(std::fs::read(&path).unwrap());
         let media_kind = PlayableMedia::Video {
-            width: 320,
-            height: 180,
+            width,
+            height,
             duration: Some(8),
             size: payload.len() as u64,
         };
@@ -181,7 +192,12 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay:
                         Box::pin(async move {
                             // Model a request round trip on each uncached fragment.
                             if !fragment_delay.is_zero() {
-                                tokio::time::sleep(fragment_delay).await;
+                                let delay = if first_play && index % 16 == 8 {
+                                    fragment_delay * 15
+                                } else {
+                                    fragment_delay
+                                };
+                                tokio::time::sleep(delay).await;
                             }
                             Ok(block)
                         })
@@ -205,7 +221,7 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay:
             let decoded = runtime
                 .block_on(crate::poll_video::load(path.clone()))
                 .unwrap();
-            assert_eq!(decoded.dimensions(), (320, 180));
+            assert_eq!(decoded.dimensions(), (width, height));
             assert!(decoded.has_audio());
             assert!(
                 decoded.preview().is_some(),
@@ -214,7 +230,7 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay:
         }
         let app = adw::Application::builder()
             .application_id(format!(
-                "io.github.skae798.tgrust.FramesS{streaming}R{rotated}W{software}"
+                "io.github.skae798.tgrust.FramesS{streaming}R{rotated}W{software}E{first_play}"
             ))
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
             .build();
@@ -257,6 +273,48 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay:
         assert!(media.error().is_none(), "{:?}", media.error());
         assert!(media.has_audio() && media.has_video());
         let startup = capture(&picture, &paintable, &media);
+        if first_play {
+            let mut previous = startup;
+            let mut changed_at = media.timestamp();
+            let mut changed_wall = Instant::now();
+            let mut worst_wall = Duration::ZERO;
+            let mut worst_gap = 0;
+            let mut changes = 0;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut next_sample = Instant::now();
+            while media.timestamp() < 6_500_000 && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                if Instant::now() >= next_sample {
+                    let pixels = capture(&picture, &paintable, &media);
+                    let timestamp = media.timestamp();
+                    worst_gap = worst_gap.max(timestamp - changed_at);
+                    if timestamp > changed_at {
+                        worst_wall = worst_wall.max(changed_wall.elapsed());
+                    }
+                    if pixels != previous {
+                        changed_at = timestamp;
+                        changed_wall = Instant::now();
+                        previous = pixels;
+                        changes += 1;
+                    }
+                    next_sample = Instant::now() + Duration::from_millis(40);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                media.timestamp() >= 6_500_000,
+                "First-play clock did not advance"
+            );
+            assert!(media.error().is_none(), "{:?}", media.error());
+            eprintln!(
+                "first-play synthetic video: {changes} pixel changes, maximum unchanged-clock interval {worst_gap} us, wall interval {worst_wall:?}"
+            );
+            assert!(
+                changes >= 30 && worst_gap <= 250_000 && worst_wall <= Duration::from_millis(250),
+                "First playback stuttered while its clock advanced: pixel changes={changes}, maximum interval={worst_gap} us, wall interval={worst_wall:?}"
+            );
+            return;
+        }
         settle("initial clock progress", || media.timestamp() >= 1_200_000);
         let playing = capture(&picture, &paintable, &media);
         assert!(
@@ -295,29 +353,41 @@ fn viewer_frames(streaming: bool, rotated: bool, software: bool, fragment_delay:
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn viewer_stream_frames_survive_fragment_round_trip_latency() {
-    viewer_frames(true, false, false, Duration::from_millis(100));
+    viewer_frames(true, false, false, Duration::from_millis(100), false);
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn viewer_file_frames_keep_changing_after_clock_advances() {
-    viewer_frames(false, false, false, Duration::ZERO);
+    viewer_frames(false, false, false, Duration::ZERO, false);
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn viewer_rotated_stream_frames_keep_changing_after_clock_advances() {
-    viewer_frames(true, true, false, Duration::ZERO);
+    viewer_frames(true, true, false, Duration::ZERO, false);
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn software_viewer_stream_frames_keep_changing_after_clock_advances() {
-    viewer_frames(true, false, true, Duration::ZERO);
+    viewer_frames(true, false, true, Duration::ZERO, false);
 }
 
 #[test]
 #[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
 fn software_viewer_file_frames_keep_changing_after_clock_advances() {
-    viewer_frames(false, false, true, Duration::ZERO);
+    viewer_frames(false, false, true, Duration::ZERO, false);
+}
+
+#[test]
+#[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
+fn viewer_stream_first_play_frames_survive_bursty_fragment_latency() {
+    viewer_frames(true, false, false, Duration::from_millis(100), true);
+}
+
+#[test]
+#[ignore = "requires isolated Wayland video/audio runtime; scripts/test-ui.sh --wayland"]
+fn viewer_file_first_play_frames_are_smooth() {
+    viewer_frames(false, false, false, Duration::ZERO, true);
 }
