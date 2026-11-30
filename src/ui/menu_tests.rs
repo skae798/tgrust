@@ -63,7 +63,7 @@ fn press(popover: &gtk::Popover, key: gtk::gdk::Key) {
 }
 
 #[track_caller]
-fn snapshot(widget: &impl IsA<gtk::Widget>, name: &str) {
+pub(super) fn snapshot(widget: &impl IsA<gtk::Widget>, name: &str) {
     let Ok(directory) = std::env::var("TGRUST_UI_SCREENSHOT_DIR") else {
         return;
     };

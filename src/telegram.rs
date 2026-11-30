@@ -4115,6 +4115,9 @@ fn message_view(
         outgoing,
         attachment: save_attachment(message).map(|(_, name)| name),
         photo_preview,
+        media_dimensions: attachment
+            .as_ref()
+            .and_then(|(media, _)| media_dimensions(media)),
         media_spoiler,
         playback,
         audio,
@@ -4570,6 +4573,28 @@ fn can_edit_text(message: &TelegramMessage) -> bool {
             raw.media,
             None | Some(enums::MessageMedia::Empty | enums::MessageMedia::WebPage(_))
         )
+}
+
+fn media_dimensions(media: &Media) -> Option<(i32, i32)> {
+    if let Some(PlayableMedia::Video { width, height, .. }) = playable_media(media) {
+        return (width > 0 && height > 0).then_some((width, height));
+    }
+    let Media::Photo(photo) = media else {
+        return None;
+    };
+    photo
+        .thumbs()
+        .into_iter()
+        .filter_map(|size| {
+            let (width, height) = match size {
+                PhotoSize::Size(size) => (size.width, size.height),
+                PhotoSize::Progressive(size) => (size.width, size.height),
+                PhotoSize::Cached(size) => (size.width, size.height),
+                _ => return None,
+            };
+            (width > 0 && height > 0).then_some((width, height))
+        })
+        .max_by_key(|(width, height)| i64::from(*width) * i64::from(*height))
 }
 
 fn thumbnail(media: &Media) -> Option<AttachmentThumbnail> {
@@ -6391,6 +6416,7 @@ mod tests {
         );
         let selected = pick_thumbnail(photo.thumbs()).unwrap();
         assert_eq!(selected.photo_type(), "m");
+        assert_eq!(media_dimensions(&Media::Photo(photo)), Some((800, 800)));
     }
 
     #[test]
