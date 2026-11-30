@@ -1,5 +1,8 @@
 #[cfg(test)]
 mod history_queue_tests;
+mod history_read;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod menu_tests;
 mod poll_answers;
@@ -25,9 +28,9 @@ use crate::formatting::{SPOILER_LINK, editor_text, render_message, set_editor_te
 use crate::media_viewer::fit_viewport as photo_viewport;
 use crate::model::{
     AttachmentThumbnail, Avatar, COMMON_REACTIONS, Chat, ChatFolder, ChatImage, Contact,
-    FormattedText, HISTORY_PAGE_SIZE, HistoryCache, HistoryRevision, IncomingMessage,
-    MAX_ALBUM_ITEMS, Message, Poll, PollQuizDraft, PollUpdate, PollVoteCount, Reaction,
-    ReadRequest, Reply, SearchHit, TextStyle, UpdateStatus, Upload, UploadKind,
+    FormattedText, HISTORY_PAGE_SIZE, HistoryCache, HistoryRevision, HistoryScroll, HistoryView,
+    IncomingMessage, MAX_ALBUM_ITEMS, Message, Poll, PollQuizDraft, PollUpdate, PollVoteCount,
+    Reaction, ReadRequest, Reply, SearchHit, TextStyle, UpdateStatus, Upload, UploadKind,
     merge_latest_history, order_chats, prepend_history_page, redact_spoilers,
 };
 use crate::model::{
@@ -62,13 +65,6 @@ struct InlineAudio {
     id: i32,
     media: PlayableMedia,
     player: Rc<crate::audio::InlinePlayer>,
-}
-
-#[derive(Clone, Copy)]
-enum HistoryScroll {
-    Bottom,
-    Message { id: i32, offset: f64 },
-    Value(f64),
 }
 
 struct HistoryRequest {
@@ -166,6 +162,12 @@ struct Ui {
     older: gtk::Button,
     history_scroll: Cell<Option<HistoryScroll>>,
     prepend_scroll: Cell<Option<(f64, f64)>>,
+    has_newer: Cell<bool>,
+    force_latest: Cell<bool>,
+    unread_boundary: Cell<Option<i32>>,
+    unread_position_pending: Cell<bool>,
+    read_timer: RefCell<Option<glib::SourceId>>,
+    read_receipts: RefCell<HashMap<Conversation, (u64, i32)>>,
     latest: gtk::Button,
     input: gtk::TextView,
     input_placeholder: gtk::Label,
@@ -207,7 +209,7 @@ struct Ui {
     history_request: RefCell<Option<HistoryRequest>>,
     #[cfg(test)]
     history_response_gate: RefCell<Option<oneshot::Receiver<()>>>,
-    latest_history_pending: Cell<Option<bool>>,
+    latest_history_pending: Cell<bool>,
     older_history_pending: Cell<bool>,
     search_anchor: Cell<Option<i32>>,
     scroll_to_search_result: Cell<bool>,
@@ -726,6 +728,12 @@ fn build_window(
         older,
         history_scroll: Cell::new(None),
         prepend_scroll: Cell::new(None),
+        has_newer: Cell::new(false),
+        force_latest: Cell::new(false),
+        unread_boundary: Cell::new(None),
+        unread_position_pending: Cell::new(false),
+        read_timer: RefCell::new(None),
+        read_receipts: RefCell::new(HashMap::new()),
         latest,
         input,
         input_placeholder,
@@ -767,7 +775,7 @@ fn build_window(
         history_request: RefCell::new(None),
         #[cfg(test)]
         history_response_gate: RefCell::new(None),
-        latest_history_pending: Cell::new(None),
+        latest_history_pending: Cell::new(false),
         older_history_pending: Cell::new(false),
         search_anchor: Cell::new(None),
         scroll_to_search_result: Cell::new(false),
@@ -867,7 +875,7 @@ fn build_window(
         move |_| {
             ui.refresh_chats();
             ui.refresh_folders();
-            ui.load_history(None, false);
+            ui.load_history(None);
         }
     ));
     ui.archive.connect_toggled(glib::clone!(
@@ -1036,7 +1044,7 @@ fn build_window(
         #[weak]
         ui,
         move |_| {
-            ui.reopen_conversation(None);
+            ui.jump_to_latest();
         }
     ));
     for button in [&ui.topics_button, &ui.open_topics_button] {
@@ -1066,14 +1074,18 @@ fn build_window(
         move |_| {
             let before = ui.messages.borrow().first_key_value().map(|(&id, _)| id);
             if before.is_some() {
-                ui.load_history(before, false);
+                ui.load_history(before);
             }
         }
     ));
     ui.scroll.vadjustment().connect_value_changed(glib::clone!(
         #[weak]
         ui,
-        move |_| ui.load_older_near_top()
+        move |_| {
+            ui.load_older_near_top();
+            ui.load_newer_near_bottom();
+            ui.schedule_visible_read();
+        }
     ));
     ui.scroll.vadjustment().connect_changed(glib::clone!(
         #[weak]
@@ -1082,10 +1094,11 @@ fn build_window(
             // Keep the viewport in place during GTK's first allocation of an older page.
             // The message anchor corrects changes in individual row heights afterwards.
             if let Some((upper, value)) = ui.prepend_scroll.take()
-                && adjustment.upper() > upper
+                && adjustment.upper() != upper
             {
                 adjustment.set_value(value + adjustment.upper() - upper);
             }
+            ui.schedule_visible_read();
         }
     ));
     let history_scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -1257,6 +1270,7 @@ fn build_window(
                 && ui.chat_in_foreground(id)
             {
                 ui.withdraw_chat_notification(id);
+                ui.schedule_visible_read();
             }
         }
     ));
@@ -1292,6 +1306,7 @@ fn build_window(
             ui.upload_preparations.borrow_mut().clear();
             ui.uploads.borrow_mut().clear();
             ui.cancel_poll_deadline();
+            ui.cancel_visible_read();
             ui.history_request.take();
             ui.window.set(None);
             if let Some(cancel) = ui.qr_cancel.take() {
@@ -1593,6 +1608,8 @@ impl Ui {
     }
 
     fn start_demo(self: &Rc<Self>) {
+        self.cancel_visible_read();
+        self.read_receipts.borrow_mut().clear();
         self.is_demo.set(true);
         if let Some(quiz) = demo::sample_quiz().quiz {
             self.demo_quizzes
@@ -1611,6 +1628,8 @@ impl Ui {
     }
 
     fn start_client(self: &Rc<Self>) {
+        self.cancel_visible_read();
+        self.read_receipts.borrow_mut().clear();
         self.root.set_visible_child_name("chats");
         self.refresh_chats();
         self.refresh_folders();
@@ -1670,7 +1689,7 @@ impl Ui {
                 match update {
                     Ok(update) => ui.apply_poll_update(update),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        ui.load_history(None, false);
+                        ui.load_history(None);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -1755,7 +1774,7 @@ impl Ui {
                                 || ui.history_revision.get() != client.history_revision(chat)
                         })
                     {
-                        ui.load_history(None, true);
+                        ui.load_history(None);
                     }
                 }
                 if status.folders_revision != previous.folders_revision {
@@ -4213,19 +4232,6 @@ impl Ui {
         let overview = chat.forum && topic.is_none();
         let visible = reveal || !self.split.is_collapsed();
         let previous = self.conversation();
-        if visible
-            && self.is_demo.get()
-            && anchor.is_none()
-            && let Some(topic) = &topic
-            && self.demo_read_topics.borrow_mut().insert(target)
-            && let Some(chat) = self
-                .chats
-                .borrow_mut()
-                .iter_mut()
-                .find(|chat| chat.id == id)
-        {
-            chat.unread = (chat.unread - topic.unread).max(0);
-        }
         if visible {
             self.withdraw_chat_notification(id);
         }
@@ -4263,7 +4269,7 @@ impl Ui {
         }
         let client = self.client.borrow().clone();
         if visible
-            && !chat.forum
+            && !overview
             && self.unread_overrides.borrow_mut().remove(&id)
             && let Some(client) = &client
         {
@@ -4295,10 +4301,10 @@ impl Ui {
                 })
             {
                 if visible {
-                    self.mark_cached_conversation_read(&chat, target);
+                    self.schedule_visible_read();
                 }
             } else {
-                self.load_history(None, visible);
+                self.load_history(None);
             }
             return;
         }
@@ -4309,6 +4315,14 @@ impl Ui {
             if self.search_anchor.get().is_none()
                 && let Some(refreshed) = self.history_refreshed.get()
             {
+                let view = HistoryView {
+                    position: self
+                        .history_scroll
+                        .get()
+                        .unwrap_or_else(|| self.history_position()),
+                    has_newer: self.has_newer.get(),
+                    unread_boundary: self.unread_boundary.get(),
+                };
                 self.history_cache.borrow_mut().store(
                     previous,
                     self.messages.take(),
@@ -4317,6 +4331,7 @@ impl Ui {
                     refreshed,
                     now,
                 );
+                self.history_cache.borrow_mut().set_view(previous, view);
             }
         }
         if previous != Some(target)
@@ -4324,6 +4339,17 @@ impl Ui {
         {
             dialog.force_close();
         }
+        self.cancel_visible_read();
+        let unread = topic.as_ref().map_or(chat.unread, |topic| topic.unread);
+        let read_max = topic
+            .as_ref()
+            .map_or(chat.read_inbox_max_id, |topic| topic.read_inbox_max_id);
+        self.unread_boundary
+            .set((anchor.is_none() && unread > 0).then_some(read_max));
+        self.unread_position_pending
+            .set(self.unread_boundary.get().is_some());
+        self.has_newer.set(false);
+        self.force_latest.set(false);
         self.selection.set(Some(id));
         self.selected_topic.replace(topic);
         self.update_archive_button();
@@ -4337,7 +4363,7 @@ impl Ui {
         self.latest.set_visible(anchor.is_some());
         self.history_request.take();
         self.history_refresh.set(false);
-        self.latest_history_pending.set(None);
+        self.latest_history_pending.set(false);
         self.older_history_pending.set(false);
         self.history_scroll.set(None);
         self.prepend_scroll.set(None);
@@ -4376,43 +4402,48 @@ impl Ui {
             self.history_refreshed.set(Some(cached.refreshed));
             self.has_older.set(cached.has_older);
             self.messages.replace(cached.messages);
+            self.has_newer.set(cached.view.has_newer);
+            self.unread_boundary.set(cached.view.unread_boundary);
+            self.unread_position_pending.set(false);
             self.loaded.set(true);
-            self.render_history(true);
+            self.render_history(false);
+            self.history_scroll.set(Some(cached.view.position));
             if self.is_demo.get() && chat.forum {
                 self.render_chats();
             }
             if fresh {
                 if visible {
-                    self.mark_cached_conversation_read(&chat, target);
+                    self.schedule_visible_read();
                 }
             } else {
-                self.load_history(None, visible);
+                self.load_history(None);
             }
         } else if self.is_demo.get() {
             let (messages, has_older, _) = self.demo_history(target, None, anchor);
+            self.has_newer
+                .set(self.unread_boundary.get().is_some_and(|_| {
+                    let newest = messages.last().map_or(0, |message| message.id);
+                    self.demo_messages.borrow().get(&id).is_some_and(|history| {
+                        history.iter().any(|message| {
+                            message.id > newest
+                                && target.topic.is_none_or(|topic| {
+                                    message.topic.unwrap_or(GENERAL_TOPIC) == topic
+                                })
+                        })
+                    })
+                }));
             self.messages
                 .borrow_mut()
                 .extend(messages.into_iter().map(|message| (message.id, message)));
-            if visible
-                && !chat.forum
-                && let Some(chat) = self
-                    .chats
-                    .borrow_mut()
-                    .iter_mut()
-                    .find(|chat| chat.id == id)
-            {
-                chat.unread = 0;
-                chat.unread_mark = false;
-            }
             self.loaded.set(true);
             self.has_older.set(has_older);
             self.history_revision.set(revision);
             self.history_refreshed.set(Some(now));
             self.render_chats();
-            self.render_history(anchor.is_none());
+            self.render_history(anchor.is_none() && self.unread_boundary.get().is_none());
         } else {
             self.render_history(true);
-            self.load_history(None, visible);
+            self.load_history(None);
         }
         if visible && anchor.is_none() {
             self.focus_composer();
@@ -4434,66 +4465,14 @@ impl Ui {
         })
     }
 
-    fn mark_cached_conversation_read(self: &Rc<Self>, chat: &Chat, target: Conversation) {
-        let Some(topic) = target.topic else {
-            self.mark_cached_read(chat);
-            return;
-        };
-        if self.unread_overrides.borrow().contains(&chat.id) {
-            return;
-        }
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        let Some((&max_id, _)) = self.messages.borrow().last_key_value() else {
-            return;
-        };
-        self.job(
-            async move { client.read_forum_topic(target.chat, topic, max_id).await },
-            move |ui, result| {
-                if result.is_ok_and(|read| read) {
-                    ui.refresh_chats();
-                }
-            },
-        );
-    }
-
-    fn mark_cached_read(self: &Rc<Self>, chat: &Chat) {
-        if (!chat.is_unread() && !self.reading_chats.borrow().contains(&chat.id))
-            || self.unread_overrides.borrow().contains(&chat.id)
-        {
-            return;
-        }
-        if self.is_demo.get() {
-            self.apply_dialog_read(chat.id, false, chat.last_message_id);
-            return;
-        }
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        let Some(read) = self.read_request(chat.id) else {
-            return;
-        };
-        let max_id = self
-            .messages
-            .borrow()
-            .last_key_value()
-            .map_or(0, |(&id, _)| id);
-        let id = chat.id;
-        self.job(
-            async move { client.mark_read_through(id, max_id, read).await },
-            |ui, result| {
-                if matches!(result, Ok(true)) {
-                    ui.refresh_chats();
-                }
-            },
-        );
-    }
-
     fn change_dialog_unread(self: &Rc<Self>, id: i64, unread: bool, through: i32) {
         if self.reading_chats.borrow().contains(&id) {
             return;
         }
+        self.cancel_visible_read();
+        self.read_receipts
+            .borrow_mut()
+            .retain(|target, _| target.chat != id);
         self.unread_overrides.borrow_mut().insert(id);
         if self.is_demo.get() {
             self.apply_dialog_read(id, unread, through);
@@ -4587,6 +4566,10 @@ impl Ui {
             .collect();
         let end = if let Some(before) = before {
             messages.partition_point(|message| message.id < before)
+        } else if anchor.is_none() && self.unread_position_pending.get() {
+            let boundary = self.unread_boundary.get().unwrap_or_default();
+            (messages.partition_point(|message| message.id <= boundary) + HISTORY_PAGE_SIZE - 8)
+                .min(messages.len())
         } else if let Some(anchor) = anchor {
             (messages.partition_point(|message| message.id <= anchor) + HISTORY_PAGE_SIZE / 2)
                 .min(messages.len())
@@ -4610,13 +4593,14 @@ impl Ui {
             return;
         }
         let adjustment = self.scroll.vadjustment();
-        if adjustment.value() - adjustment.lower() <= 180.0 {
+        let prefetch_distance = (adjustment.page_size() * 1.5).clamp(360.0, 2_400.0);
+        if adjustment.value() - adjustment.lower() <= prefetch_distance {
             if self.history_refresh.get() {
                 self.older_history_pending.set(true);
             } else {
                 let before = self.messages.borrow().first_key_value().map(|(&id, _)| id);
                 if before.is_some() {
-                    self.load_history(before, false);
+                    self.load_history(before);
                 }
             }
         }
@@ -4626,11 +4610,8 @@ impl Ui {
         if self.history_refresh.get() || self.history_scroll.get().is_some() {
             return;
         }
-        if let Some(mark_read) = self.latest_history_pending.take() {
-            self.load_history(
-                None,
-                mark_read && (!self.split.is_collapsed() || self.split.shows_content()),
-            );
+        if self.latest_history_pending.replace(false) {
+            self.load_history(None);
             return;
         }
         if self.older_history_pending.replace(false) {
@@ -4710,7 +4691,7 @@ impl Ui {
         );
     }
 
-    fn load_history(self: &Rc<Self>, before: Option<i32>, mark_read: bool) {
+    fn load_history(self: &Rc<Self>, before: Option<i32>) {
         let Some(target) = self.conversation() else {
             return;
         };
@@ -4728,9 +4709,7 @@ impl Ui {
                 .is_some_and(|request| request.older);
         if self.history_refresh.get() && !preempt_older {
             if before.is_none() {
-                self.latest_history_pending.set(Some(
-                    mark_read || self.latest_history_pending.get() == Some(true),
-                ));
+                self.latest_history_pending.set(true);
             }
             return;
         }
@@ -4746,6 +4725,7 @@ impl Ui {
             token: token.clone(),
             cancel: Some(cancel),
         }));
+        let force_latest = before.is_none() && self.force_latest.replace(false);
         let generation = self.generation.get();
         let anchor = self.search_anchor.get();
         let poll_revision = self.poll_revision.get();
@@ -4754,13 +4734,55 @@ impl Ui {
             .map_or_else(HistoryRevision::default, |client| {
                 client.history_revision(id)
             });
-        let demo_page = demo.then(|| self.demo_history(target, before, anchor));
+        let partial = (self.loaded.get()
+            && self.has_newer.get()
+            && before.is_none()
+            && anchor.is_none()
+            && !force_latest)
+            .then(|| {
+                let messages = self.messages.borrow();
+                Some((
+                    messages.first_key_value()?.0.saturating_sub(1),
+                    *messages.last_key_value()?.0,
+                    self.has_older.get(),
+                ))
+            })
+            .flatten();
+        let demo_page = demo.then(|| {
+            if let Some((after, through, older)) = partial {
+                let history = self.demo_messages.borrow();
+                let all: Vec<_> = history
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|message| {
+                        message.id > after
+                            && target
+                                .topic
+                                .is_none_or(|topic| message.topic.unwrap_or(GENERAL_TOPIC) == topic)
+                    })
+                    .collect();
+                let covered = all.partition_point(|message| message.id <= through).max(1);
+                let end = (covered.div_ceil(HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE).min(all.len());
+                (
+                    all[..end]
+                        .iter()
+                        .map(|message| (*message).clone())
+                        .collect(),
+                    older,
+                    end < all.len(),
+                )
+            } else {
+                self.demo_history(target, before, anchor)
+            }
+        });
         #[cfg(test)]
         let response_gate = self.history_response_gate.take();
-        let visible = if before.is_none()
+        let visible = if !force_latest
+            && before.is_none()
             && anchor.is_none()
             && self.loaded.get()
-            && !self.history_at_bottom()
+            && (self.has_newer.get() || !self.history_at_bottom())
         {
             match self
                 .history_scroll
@@ -4773,15 +4795,13 @@ impl Ui {
         } else {
             None
         };
-        let keep_older = revision.can_keep_older(self.history_revision.get());
+        let keep_older = !force_latest && revision.can_keep_older(self.history_revision.get());
         let requested_through = self.messages.borrow().last_key_value().map(|(&id, _)| id);
         self.older.set_sensitive(false);
-        let has_unread = self
-            .chats
-            .borrow()
-            .iter()
-            .any(|chat| chat.id == id && chat.is_unread());
-        let read = mark_read.then(|| self.read_request(id)).flatten();
+        let initial_unread =
+            (!force_latest && !self.loaded.get() && before.is_none() && anchor.is_none())
+                .then(|| self.unread_boundary.get())
+                .flatten();
         self.job(
             async move {
                 let fetch = async move {
@@ -4797,6 +4817,17 @@ impl Ui {
                     }
                     let client = client.expect("Telegram history requires a client");
                     tokio::time::timeout(Duration::from_secs(25), async {
+                        if let Some((after, through, older)) = partial {
+                            let (messages, newer) = client
+                                .refresh_history_window(target, after, through)
+                                .await?;
+                            return Ok((messages, older, newer));
+                        }
+                        if let Some(boundary) = initial_unread {
+                            let (messages, older, newer) =
+                                client.unread_history(target, boundary).await?;
+                            return Ok((messages, older, newer));
+                        }
                         if target.topic.is_none()
                             && before.is_none()
                             && let Some(anchor) = anchor
@@ -4804,18 +4835,17 @@ impl Ui {
                             let (messages, older) = client.history_around(id, anchor).await?;
                             return Ok((messages, older, false));
                         }
-                        let (messages, mut older, marked) = if let Some(topic) = target.topic {
+                        let (messages, mut older) = if let Some(topic) = target.topic {
                             client
                                 .forum_history(
                                     id,
                                     topic,
                                     before,
                                     anchor.filter(|_| before.is_none()),
-                                    read.is_some(),
                                 )
                                 .await?
                         } else {
-                            client.history(id, before, read).await?
+                            client.history(id, before).await?
                         };
                         let needs_more = visible.filter(|visible| {
                             messages.first().is_some_and(|first| {
@@ -4825,7 +4855,7 @@ impl Ui {
                             })
                         });
                         let Some(visible) = needs_more else {
-                            return Ok((messages, older, marked));
+                            return Ok((messages, older, false));
                         };
                         // A burst of updates can move the latest page past the loaded range.
                         // Refill the gap before replacing the part of history being read.
@@ -4834,17 +4864,17 @@ impl Ui {
                             && older
                             && oldest.id > visible
                         {
-                            let (page, has_older, _) = if let Some(topic) = target.topic {
+                            let (page, has_older) = if let Some(topic) = target.topic {
                                 client
-                                    .forum_history(id, topic, Some(oldest.id), None, false)
+                                    .forum_history(id, topic, Some(oldest.id), None)
                                     .await?
                             } else {
-                                client.history(id, Some(oldest.id), None).await?
+                                client.history(id, Some(oldest.id)).await?
                             };
                             older = has_older && !page.is_empty();
                             pages.push(page);
                         }
-                        Ok((pages.into_iter().rev().flatten().collect(), older, marked))
+                        Ok((pages.into_iter().rev().flatten().collect(), older, false))
                     })
                     .await
                     .context("Telegram не прислал историю вовремя")?
@@ -4867,7 +4897,12 @@ impl Ui {
                 ui.history_refresh.set(false);
                 ui.older.set_sensitive(true);
                 match result {
-                    Ok((mut messages, has_older, marked)) => {
+                    Ok((mut messages, has_older, newer)) => {
+                        let was_partial = ui.has_newer.get();
+                        if before.is_none() {
+                            ui.has_newer
+                                .set((initial_unread.is_some() || partial.is_some()) && newer);
+                        }
                         // A result pushed while the history request was in flight can be newer than the page.
                         let recent = ui.recent_polls.borrow();
                         for message in &mut messages {
@@ -4881,9 +4916,19 @@ impl Ui {
                         }
                         drop(recent);
                         let was_loaded = ui.loaded.replace(true);
-                        let at_bottom = ui.history_at_bottom();
+                        if !was_loaded && initial_unread.is_some() {
+                            ui.unread_position_pending.set(true);
+                        }
+                        let at_bottom = ui.history_at_bottom() && !was_partial;
                         let mut current = ui.messages.borrow_mut();
-                        if let Some(before) = before {
+                        if let Some((_, through, older)) = partial {
+                            // A window refresh also reconciles deletions; keep only sends
+                            // that completed after this request's snapshot.
+                            current.retain(|id, _| *id > through);
+                            current
+                                .extend(messages.into_iter().map(|message| (message.id, message)));
+                            ui.has_older.set(older);
+                        } else if let Some(before) = before {
                             if ui.history_scroll.get().is_none() {
                                 let adjustment = ui.scroll.vadjustment();
                                 ui.prepend_scroll
@@ -4912,11 +4957,12 @@ impl Ui {
                         }
                         drop(current);
                         ui.render_history(
-                            anchor.is_none() && before.is_none() && (!was_loaded || at_bottom),
+                            force_latest
+                                || (anchor.is_none()
+                                    && before.is_none()
+                                    && initial_unread.is_none()
+                                    && (!was_loaded || at_bottom)),
                         );
-                        if marked && has_unread {
-                            ui.refresh_chats();
-                        }
                     }
                     Err(error) => {
                         ui.older_history_pending.set(false);
@@ -4932,7 +4978,7 @@ impl Ui {
                             retry.connect_clicked(glib::clone!(
                                 #[weak]
                                 ui,
-                                move |_| ui.load_history(None, true)
+                                move |_| ui.load_history(None)
                             ));
                             ui.history.append(&retry);
                         }
@@ -4945,6 +4991,12 @@ impl Ui {
     }
 
     fn render_history(self: &Rc<Self>, bottom: bool) {
+        if bottom && self.has_newer.get() && self.loaded.get() {
+            // A send from an unread window must fetch the intervening latest page,
+            // rather than appending a far-away outgoing message across a gap.
+            self.jump_to_latest();
+            return;
+        }
         self.arm_poll_deadline();
         let position = if bottom {
             HistoryScroll::Bottom
@@ -4962,12 +5014,39 @@ impl Ui {
         }) {
             self.inline_audio.take();
         }
-        self.audio_cards.borrow_mut().clear();
-        while let Some(child) = self.history.first_child() {
-            self.history.remove(&child);
+        let prepending = self.prepend_scroll.get().is_some();
+        let mut retained = BTreeMap::new();
+        let mut child = self.history.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let id = widget
+                .widget_name()
+                .strip_prefix("message-")
+                .and_then(|id| id.parse::<i32>().ok());
+            if prepending && let Some(id) = id {
+                retained.insert(id, widget);
+            } else if !prepending
+                || widget != self.older.clone().upcast::<gtk::Widget>()
+                || !self.has_older.get()
+            {
+                self.history.remove(&widget);
+            }
         }
+        if !prepending {
+            self.audio_cards.borrow_mut().clear();
+        }
+        let first_retained = retained.first_key_value().map(|(&id, _)| id);
+        let mut previous = None::<gtk::Widget>;
+        let mut place = |widget: &gtk::Widget| {
+            if widget.parent().is_some() {
+                self.history.reorder_child_after(widget, previous.as_ref());
+            } else {
+                self.history.insert_child_after(widget, previous.as_ref());
+            }
+            previous = Some(widget.clone());
+        };
         if self.has_older.get() {
-            self.history.append(&self.older);
+            place(self.older.upcast_ref());
         }
         let messages = self.messages.borrow();
         let own_name = self.own_name.borrow();
@@ -4989,8 +5068,9 @@ impl Ui {
             };
             let status = label(text, "dim-label");
             status.set_halign(gtk::Align::Center);
-            self.history.append(&status);
+            place(status.upcast_ref());
         }
+        let mut unread_placed = false;
         let mut previous_day = None;
         let mut remaining = messages.values().peekable();
         while let Some(message) = remaining.next() {
@@ -5008,8 +5088,42 @@ impl Ui {
             if day != previous_day {
                 let separator = label(day.as_deref().unwrap_or(""), "dim-label");
                 separator.set_halign(gtk::Align::Center);
-                self.history.append(&separator);
+                place(separator.upcast_ref());
                 previous_day = day;
+            }
+            if !unread_placed
+                && self.unread_boundary.get().is_some_and(|boundary| {
+                    group
+                        .iter()
+                        .any(|message| !message.outgoing && message.id > boundary)
+                })
+            {
+                let divider = label("Непрочитанные сообщения", "dim-label");
+                divider.set_widget_name("unread-divider");
+                divider.set_halign(gtk::Align::Center);
+                place(divider.upcast_ref());
+                unread_placed = true;
+                if self.unread_position_pending.replace(false) {
+                    self.history_scroll.set(Some(HistoryScroll::Message {
+                        id: message.id,
+                        offset: 40.0,
+                    }));
+                }
+            }
+            // Older-page merging never edits existing models. Retain their rows,
+            // unless a newly loaded reply or an album boundary changes the row.
+            let reply_loaded = group.iter().any(|item| {
+                item.reply_to.is_some_and(|reply| {
+                    first_retained.is_some_and(|first| reply < first)
+                        && messages.contains_key(&reply)
+                })
+            });
+            if let Some(row) = retained.remove(&message.id) {
+                if !reply_loaded {
+                    place(&row);
+                    continue;
+                }
+                self.history.remove(&row);
             }
             let bubble = gtk::Box::new(gtk::Orientation::Vertical, 4);
             bubble.set_vexpand(false);
@@ -5161,12 +5275,34 @@ impl Ui {
             }
             footer.append(&time);
             bubble.append(&footer);
-            self.history.append(&bubble);
+            place(bubble.upcast_ref());
             if selected && self.scroll_to_search_result.replace(false) {
                 self.history_scroll.set(Some(HistoryScroll::Message {
                     id: message.id,
                     offset: self.scroll.vadjustment().page_size() / 3.0,
                 }));
+            }
+        }
+        self.unread_position_pending.set(false);
+        self.latest
+            .set_visible(self.has_newer.get() || self.search_anchor.get().is_some());
+        for row in retained.into_values() {
+            self.history.remove(&row);
+        }
+        if let Some((upper, _)) = self.prepend_scroll.get()
+            && let Some(viewport) = self.history.parent().and_downcast::<gtk::Viewport>()
+        {
+            let adjustment = self.scroll.vadjustment();
+            let (minimum_width, _, _, _) = self.history.measure(gtk::Orientation::Horizontal, -1);
+            let (minimum_height, _, _, _) = self.history.measure(
+                gtk::Orientation::Vertical,
+                viewport.width().max(minimum_width),
+            );
+            let expected_upper = f64::from(minimum_height).max(adjustment.page_size());
+            // GtkViewport allocates from minimum requests. Set its extent before
+            // allocation: a bounds-change callback during allocation is one paint late.
+            if expected_upper != upper {
+                adjustment.set_upper(expected_upper);
             }
         }
     }
@@ -5203,6 +5339,7 @@ impl Ui {
                             ui.older_history_pending.set(true);
                         }
                         ui.continue_history();
+                        ui.schedule_visible_read();
                     }
                 }
             ),
@@ -6558,7 +6695,7 @@ impl Ui {
                             ui.messages.borrow_mut().insert(message.id, message);
                             ui.render_history(true);
                         } else {
-                            ui.load_history(None, false);
+                            ui.load_history(None);
                         }
                     }
                     ui.refresh_chats();
@@ -6852,7 +6989,7 @@ impl Ui {
                             "Telegram принял голос. Результаты обновятся после синхронизации.",
                         );
                         if ui.selection.get() == Some(chat) {
-                            ui.load_history(None, false);
+                            ui.load_history(None);
                         }
                     }
                     Err(error) => ui.toast(&format!("Не удалось отправить голос. {error}")),
@@ -7193,7 +7330,7 @@ impl Ui {
                         && ui.search_anchor.get().is_none()
                         && uploads.len() > 1
                     {
-                        ui.load_history(None, false);
+                        ui.load_history(None);
                     }
                 }
                 Err(error) => {
@@ -7293,7 +7430,7 @@ impl Ui {
                         ui.apply_text_edit(chat, id, text);
                         ui.refresh_chats();
                         if ui.selection.get() == Some(chat) {
-                            ui.load_history(None, false);
+                            ui.load_history(None);
                         }
                     }
                     Err(error) => {
@@ -7590,7 +7727,7 @@ impl Ui {
                         ui.apply_deletion(chat, id);
                         ui.refresh_chats();
                         if ui.selection.get() == Some(chat) {
-                            ui.load_history(None, false);
+                            ui.load_history(None);
                         }
                     }
                     Err(error) => ui.toast(&format!("Не удалось удалить сообщение. {error}")),
@@ -7655,7 +7792,7 @@ impl Ui {
                     ui.apply_message_pin(chat, id, pinned);
                     ui.refresh_chats();
                     if ui.selection.get() == Some(chat) {
-                        ui.load_history(None, false);
+                        ui.load_history(None);
                     }
                 }
                 Err(error) => ui.toast(&format!("Не удалось изменить закрепление. {error}")),
@@ -7715,7 +7852,7 @@ impl Ui {
                     Ok(reactions) => {
                         ui.apply_reactions(chat, id, reactions);
                         if ui.selection.get() == Some(chat) {
-                            ui.load_history(None, false);
+                            ui.load_history(None);
                         }
                     }
                     Err(error) => ui.toast(&format!("Не удалось изменить реакцию. {error}")),
@@ -9512,6 +9649,21 @@ mod tests {
                 demo::ForumTopics::for_chat(demo::FORUM_CHAT).topic(100),
                 None,
             );
+            // Returning to an unread topic keeps its read boundary, even when a
+            // background send completed at the far end of the topic.
+            assert!(ui.has_newer.get());
+            assert!(
+                ui.demo_messages.borrow()[&first.chat]
+                    .iter()
+                    .any(|message| { message.id == 1001 && message.topic == Some(100) })
+            );
+            ui.jump_to_latest();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ui.history_refresh.get() && Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!ui.history_refresh.get());
             assert_eq!(ui.messages.borrow()[&1001].topic, Some(100));
             assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик темы 100");
             window.close();

@@ -2,6 +2,7 @@ mod admin_log;
 mod chat_addresses;
 mod create_chat;
 mod desktop_notifications;
+mod history_window;
 mod poll_voters;
 pub(crate) use desktop_notifications::NotificationFilter;
 use desktop_notifications::{PendingNotification, notification_for};
@@ -742,6 +743,7 @@ impl Telegram {
                 supergroup: matches!(peer, Peer::Community(_)),
                 forum: forum_topics::is_forum(peer),
                 unread: raw.unread_count.max(0),
+                read_inbox_max_id: raw.read_inbox_max_id.max(0),
                 unread_mark: raw.unread_mark,
                 last_message_id: raw.top_message.max(0),
                 broadcast: matches!(peer, Peer::Channel(_)),
@@ -2103,6 +2105,7 @@ impl Telegram {
                     supergroup: matches!(peer, Peer::Community(_)),
                     forum: forum_topics::is_forum(peer),
                     unread: 0,
+                    read_inbox_max_id: 0,
                     unread_mark: false,
                     last_message_id: 0,
                     broadcast: matches!(peer, Peer::Channel(_)),
@@ -2122,12 +2125,7 @@ impl Telegram {
         Ok(buffer.take_page())
     }
 
-    pub async fn history(
-        &self,
-        id: i64,
-        before: Option<i32>,
-        read: Option<ReadRequest>,
-    ) -> Result<(Vec<Message>, bool, bool)> {
+    pub async fn history(&self, id: i64, before: Option<i32>) -> Result<(Vec<Message>, bool)> {
         let peer = self.peer(id).await?;
         let self_id = self.self_id().await?;
         let profile = self.profile().await;
@@ -2158,13 +2156,6 @@ impl Telegram {
             }
             page.push(message);
         }
-        let marked = if let Some(read) = read {
-            self.mark_read_through(id, page.first().map_or(0, TelegramMessage::id), read)
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
         self.resolve_chat_authors(peer, page.iter()).await;
         let mut result: Vec<_> = page
             .iter()
@@ -2173,7 +2164,7 @@ impl Telegram {
             .collect();
         self.load_reply_previews(peer, &mut result, self_id, profile)
             .await;
-        Ok((result, has_older, marked))
+        Ok((result, has_older))
     }
 
     fn message_author(
@@ -2411,7 +2402,7 @@ impl Telegram {
             .message_by_id(peer, anchor)
             .await?
             .context("Сообщение больше недоступно")?;
-        let (mut messages, older, _) = self.history(chat, Some(anchor), None).await?;
+        let (mut messages, older) = self.history(chat, Some(anchor)).await?;
         let mut additional = vec![original];
         let mut newer = self
             .client

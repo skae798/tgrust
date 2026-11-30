@@ -87,10 +87,10 @@ fn fresh_messages_are_not_blocked_by_a_slow_older_history_response() {
         let before = *ui.messages.borrow().first_key_value().unwrap().0;
         let (release, gate) = oneshot::channel();
         ui.history_response_gate.replace(Some(gate));
-        ui.load_history(Some(before), false);
+        ui.load_history(Some(before));
         assert!(ui.history_refresh.get());
         add_incoming(&ui, 121);
-        ui.load_history(None, false);
+        ui.load_history(None);
         let deadline = Instant::now() + Duration::from_secs(2);
         while !ui.messages.borrow().contains_key(&121) && Instant::now() < deadline {
             glib::MainContext::default().iteration(false);
@@ -115,11 +115,11 @@ fn a_cancelled_older_callback_cannot_release_the_current_refresh() {
         let before = *ui.messages.borrow().first_key_value().unwrap().0;
         let (old_release, old_gate) = oneshot::channel();
         ui.history_response_gate.replace(Some(old_gate));
-        ui.load_history(Some(before), false);
+        ui.load_history(Some(before));
         let (latest_release, latest_gate) = oneshot::channel();
         ui.history_response_gate.replace(Some(latest_gate));
         add_incoming(&ui, 121);
-        ui.load_history(None, false);
+        ui.load_history(None);
         let deadline = Instant::now() + Duration::from_millis(200);
         while Instant::now() < deadline {
             glib::MainContext::default().iteration(false);
@@ -150,7 +150,7 @@ fn switching_chats_cancels_held_history_without_replacing_the_new_chat() {
         let before = *ui.messages.borrow().first_key_value().unwrap().0;
         let (release, gate) = oneshot::channel();
         ui.history_response_gate.replace(Some(gate));
-        ui.load_history(Some(before), false);
+        ui.load_history(Some(before));
         ui.show_chat(2, None);
         let messages: Vec<_> = ui
             .messages

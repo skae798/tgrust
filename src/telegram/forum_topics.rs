@@ -8,7 +8,7 @@ use grammers_client::tl::functions::messages::{
 };
 
 use super::forum_management::topic_permissions;
-use super::{PeerKind, PeerRef, Telegram, TelegramMessage, enums, raw_peer_id};
+use super::{PeerKind, PeerRef, Telegram, enums, raw_peer_id};
 use crate::model::{
     FORUM_PAGE_SIZE, ForumCursor, ForumPage, ForumTopic, GENERAL_TOPIC, HISTORY_PAGE_SIZE,
     MAX_ALBUM_ITEMS, Message,
@@ -127,8 +127,7 @@ impl Telegram {
         topic: i32,
         before: Option<i32>,
         anchor: Option<i32>,
-        mark_read: bool,
-    ) -> Result<(Vec<Message>, bool, bool)> {
+    ) -> Result<(Vec<Message>, bool)> {
         ensure!(topic > 0, "Тема недоступна");
         let peer = self.forum_peer(chat).await?;
         let limit = HISTORY_PAGE_SIZE + MAX_ALBUM_ITEMS;
@@ -166,13 +165,6 @@ impl Telegram {
         }
         let older = page.len() > end || (full && !page.is_empty());
         page.truncate(end);
-        let marked = mark_read
-            && before.is_none()
-            && anchor.is_none()
-            && self
-                .read_forum_topic(chat, topic, page.first().map_or(0, TelegramMessage::id))
-                .await
-                .unwrap_or(false);
         let own = self.self_id().await?;
         let profile = self.profile().await;
         self.resolve_chat_authors(peer, page.iter()).await;
@@ -186,7 +178,7 @@ impl Telegram {
         }
         self.load_reply_previews(peer, &mut messages, own, profile.as_deref())
             .await;
-        Ok((messages, older, marked))
+        Ok((messages, older))
     }
 
     pub async fn read_forum_topic(&self, chat: i64, topic: i32, max_id: i32) -> Result<bool> {
@@ -231,6 +223,7 @@ fn topic_view(raw: enums::ForumTopic, peer: PeerRef) -> Option<ForumTopic> {
             topic.title
         },
         unread: topic.unread_count.max(0),
+        read_inbox_max_id: topic.read_inbox_max_id.max(0),
         closed: topic.closed,
         hidden: topic.hidden,
         pinned: topic.pinned,
