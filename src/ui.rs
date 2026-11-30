@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod collage_tests;
+#[cfg(test)]
 mod history_queue_tests;
 mod history_read;
 #[cfg(test)]
@@ -5202,22 +5204,20 @@ impl Ui {
                 });
             if let Some(chat) = self.selection.get() {
                 if photo_album {
-                    let grid = gtk::FlowBox::builder()
-                        .selection_mode(gtk::SelectionMode::None)
-                        .max_children_per_line(2)
-                        .row_spacing(4)
-                        .column_spacing(4)
-                        .build();
-                    for item in &group {
-                        if let Some(widget) = self.attachment_widget(chat, item, true) {
-                            grid.insert(&widget, -1);
-                        }
-                    }
+                    let grid =
+                        crate::media_collage::MediaCollage::new(group.iter().filter_map(|item| {
+                            self.attachment_widget(chat, item, true).map(|widget| {
+                                let dimensions = item.media_dimensions.or(match item.playback {
+                                    Some(PlayableMedia::Video { width, height, .. }) => {
+                                        Some((width, height))
+                                    }
+                                    _ => None,
+                                });
+                                (widget, dimensions)
+                            })
+                        }));
                     bubble.append(&grid);
-                    let mut captions = group.iter().filter(|item| !item.text.is_empty());
-                    if let Some(item) = captions.next()
-                        && captions.next().is_none()
-                    {
+                    for item in group.iter().filter(|item| !item.text.is_empty()) {
                         self.append_message_text(&bubble, item);
                     }
                 } else {
@@ -5422,7 +5422,8 @@ impl Ui {
                 .build();
             let show = gtk::Button::builder()
                 .child(&title)
-                .height_request(92)
+                .height_request(if in_album { 0 } else { 92 })
+                .vexpand(in_album)
                 .build();
             show.update_property(&[gtk::accessible::Property::Label(
                 "Показать медиа со спойлером",
@@ -5447,6 +5448,10 @@ impl Ui {
                     }
                     ui.revealed_media_spoilers.borrow_mut().insert(id, media);
                     if let Some(widget) = ui.attachment_widget(chat, &message, in_album) {
+                        if in_album {
+                            widget.set_valign(gtk::Align::Fill);
+                            widget.set_vexpand(true);
+                        }
                         while let Some(child) = container.first_child() {
                             container.remove(&child);
                         }
@@ -5508,7 +5513,11 @@ impl Ui {
         let preview = gtk::Stack::new();
         preview.set_vexpand(false);
         let picture = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
+            .content_fit(if in_album {
+                gtk::ContentFit::Cover
+            } else {
+                gtk::ContentFit::Contain
+            })
             .can_shrink(true)
             .build();
         picture.update_property(&[gtk::accessible::Property::Label("Миниатюра вложения")]);
@@ -5520,7 +5529,9 @@ impl Ui {
             });
             icon.set_pixel_size(48);
             let (width, height) = if in_album { (120, 92) } else { (260, 128) };
-            icon.set_size_request(width, height);
+            if !in_album {
+                icon.set_size_request(width, height);
+            }
             icon.upcast::<gtk::Widget>()
         } else if let Some(name) = &message.attachment {
             let file = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -5540,7 +5551,6 @@ impl Ui {
         preview.add_child(&picture);
         preview.set_visible_child(&fallback);
         if let Some(media) = message.thumbnail {
-            let message_photo = visual;
             self.load_chat_image(
                 ChatImage::attachment(chat, id, media),
                 glib::clone!(
@@ -5551,7 +5561,7 @@ impl Ui {
                     #[weak(rename_to = ui)]
                     self,
                     move |texture: &gtk::gdk::Texture| {
-                        if preview.is_mapped() && ui.history_scroll.get().is_none() {
+                        if !in_album && preview.is_mapped() && ui.history_scroll.get().is_none() {
                             let position = if ui.history_at_bottom() {
                                 HistoryScroll::Bottom
                             } else {
@@ -5559,11 +5569,10 @@ impl Ui {
                             };
                             ui.set_history_position(position);
                         }
-                        let scale = if in_album && message_photo { 2 } else { 1 };
-                        picture.set_size_request(
-                            (texture.width() / scale).max(1),
-                            (texture.height() / scale).max(1),
-                        );
+                        if !in_album {
+                            picture
+                                .set_size_request(texture.width().max(1), texture.height().max(1));
+                        }
                         picture.set_paintable(Some(texture));
                         preview.set_visible_child(&picture);
                     }
@@ -7204,6 +7213,7 @@ impl Ui {
                 timestamp: demo::now(),
                 attachment: None,
                 photo_preview: false,
+                media_dimensions: None,
                 media_spoiler: None,
                 playback: None,
                 audio: None,
@@ -7245,6 +7255,7 @@ impl Ui {
                         Message {
                             id,
                             photo_preview: photo,
+                            media_dimensions: None,
                             media_spoiler: None,
                             thumbnail: photo
                                 .then_some(crate::model::AttachmentThumbnail::Photo(i64::from(id))),

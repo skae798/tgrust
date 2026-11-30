@@ -20,6 +20,7 @@ mod invite_links;
 mod invite_members;
 mod join_requests;
 mod links;
+mod media_collage;
 mod media_stream;
 mod media_viewer;
 mod member_restrictions;

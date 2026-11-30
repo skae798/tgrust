@@ -2175,6 +2175,7 @@ pub struct Message {
     /// Suggested name for manual saving; timed media can have no preview fields.
     pub attachment: Option<String>,
     pub photo_preview: bool,
+    pub media_dimensions: Option<(i32, i32)>,
     pub media_spoiler: Option<AttachmentThumbnail>,
     pub playback: Option<PlayableMedia>,
     pub audio: Option<AudioInfo>,
@@ -3736,6 +3737,7 @@ mod tests {
                 outgoing: false,
                 attachment: None,
                 photo_preview: false,
+                media_dimensions: None,
                 media_spoiler: None,
                 playback: None,
                 audio: None,

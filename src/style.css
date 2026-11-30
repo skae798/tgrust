@@ -116,3 +116,11 @@ scale.waveform-position slider {
   padding-left: 0;
   padding-right: 0;
 }
+
+.media-collage { border-radius: 8px; }
+.collage-tile, .collage-tile button {
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 0;
+}

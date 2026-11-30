@@ -576,3 +576,25 @@ English: Final local read-ahead checks passed fmt/clippy/diff checks, 209 regula
 Ранее main `0e51380` завершил CI [46453488273](https://github.com/skae798/tgrust/actions/runs/46453488273) прежним SIGSEGV answer-editor (#112); неизменённый прогон не повторяли. После функционального объединения истории и очереди main `e034215` прошёл CI [46456281911](https://github.com/skae798/tgrust/actions/runs/46456281911), включая native release. Опубликованная сборка 273 проверена по SHA-256, `--version` и штатному изолированному Wayland-демо. Причина #112 остаётся неизвестной.
 
 English: Main `0e51380` CI 46453488273 hit the existing answer-editor SIGSEGV (#112), with no unchanged rerun. After functional history/queue integration, main `e034215` passed CI 46456281911, including native release. Published build 273 passed SHA-256 verification, `--version` and protected normal Wayland demo. The cause of #112 remains unknown.
+
+
+## Коллажи альбомов / Album collages
+
+`./scripts/test-ui.sh --wayland collage_tests` проверяет настоящий UI с синтетическими фото/видео. Исходный FlowBox оставлял незаполненную ячейку у трёх вложений: регрессия воспроизвела покрытие 68,3% прямоугольника. Новая раскладка использует размеры из метаданных, закрывает пустоты и не зависит от размеров загруженной текстуры. В проверке перебираются альбомы от двух до десяти элементов в широком и 360 px окнах, разные пропорции, несколько подписей, адресация выбранного элемента мышью и клавиатурой, поздняя доставка картинки и открытие просмотрщика. Снимки содержат только сгенерированные изображения.
+
+English: `./scripts/test-ui.sh --wayland collage_tests` exercises real UI with synthetic photo/video albums. The original FlowBox regression filled only 68.3% of the three-item bounding rectangle. Metadata-based geometry removes unused cells and remains independent of arriving texture dimensions. Checks cover 2–10 items, wide/360 px windows, mixed aspect ratios, multiple captions, per-item mouse/keyboard targeting, late image delivery and opening the viewer. Screenshots contain generated images only. Live Telegram albums have not been checked.
+
+
+Проверка Tab сначала выявила неверный пространственный порядок у портрета на две строки: после первого элемента фокус попадал сразу в третий. Коллаж теперь обходит элементы в порядке сообщений, назад — в обратном порядке, и отдаёт фокус наружу у границ. Дополнительные проверки покрывают явное раскрытие спойлера без смены размеров и пересборку частичного альбома на границе страниц без потери вложений/дублирующей старой строки. Первые попытки сужать уже отображённое окно Wayland не дали требуемого размера; тест создаёт отдельные широкое и узкое окна с разными идентификаторами приложений. Это исправление тестовой сцены, а не причина исходной ошибки альбома.
+
+English: A red Tab regression found spatial navigation skipping from item one to item three beside a spanning portrait. Collages now traverse message order forwards/backwards and release focus at their boundaries. Additional scenes check explicit spoiler reveal without geometry changes and completing a paginated partial album without missing attachments or a duplicate old row. The harness creates separate wide/narrow Wayland windows with distinct application IDs after resizing a mapped window failed to reach the requested size. Album-boundary viewport anchoring and non-album late-image layout remain separate #125 cases.
+
+
+Совместный локальный прогон коллажа с main `2041ccc` прошёл fmt/clippy/diff check и 209 обычных тестов (65 ignored). Полный X11-набор прерван SIGSEGV в прежней сцене `answer_editor_adds_deletes_and_rejects_stale_or_expired_operations` (#112), после успешных сцены коллажа, истории и меню. Результат не объявляется зелёным; неизменённый полный набор не повторялся. Анализ дампов и watchpoint не выполнялся. Причина #112 остаётся неизвестной.
+
+English: The combined collage/main-`2041ccc` check passed fmt/clippy/diff checks and 209 regular tests (65 ignored). The full X11 run ended with the existing answer-editor SIGSEGV (#112), after the collage, history and menu scenes passed. This run remains failed and was not retried unchanged. No core/watchpoint analysis was performed; root cause remains unknown.
+
+
+Остальные финальные проверки коллажа с main `2041ccc`: целевая Wayland-сцена (2–10 вложений, оба окна, Tab/спойлер/граница страниц) прошла за 4,50 с; семь видеосцен — за 42,18 с, максимум первого потокового прохода 200 мс по таймеру/209 мс по реальному времени. Штатное изолированное Wayland-демо прошло. Это не заменяет неуспешный полный X11-прогон, указанный выше.
+
+English: Remaining final collage/main-`2041ccc` checks passed: the targeted Wayland scene (2–10 items, both windows, Tab/spoiler/page boundary) in 4.50 s, seven video-frame scenes in 42.18 s (first-pass stream gaps 200 ms clock/209 ms wall), and normal protected Wayland demo. These results do not replace the failed full X11 run above.

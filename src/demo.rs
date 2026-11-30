@@ -1396,6 +1396,7 @@ pub fn history(chat: i64) -> Vec<Message> {
                 _ => None,
             },
             photo_preview: (chat == 1 && index == 3) || chat == 3,
+            media_dimensions: None,
             media_spoiler: None,
             thumbnail: if chat == 5 && index < 2 {
                 Some(AttachmentThumbnail::Document(50 + index as i64))
@@ -1419,6 +1420,20 @@ pub fn history(chat: i64) -> Vec<Message> {
             album: None,
         })
         .collect();
+    if chat == 3 {
+        let template = messages[0].clone();
+        messages.extend((2..=4).map(|id| Message {
+            id,
+            album: Some(300),
+            text: if id == 2 {
+                "Альбом: портретный и широкие кадры".into()
+            } else {
+                String::new()
+            },
+            media_dimensions: Some(if id == 2 { (600, 1000) } else { (1600, 900) }),
+            ..template.clone()
+        }));
+    }
     if chat == MODERATION_GROUP
         && let Some(sample) = messages.first()
     {
@@ -1560,6 +1575,7 @@ pub fn poll_message(id: i32, draft: PollDraft) -> Message {
         outgoing: true,
         attachment: None,
         photo_preview: false,
+        media_dimensions: None,
         media_spoiler: None,
         playback: None,
         audio: None,
