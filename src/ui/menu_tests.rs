@@ -391,6 +391,89 @@ fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
 
 #[test]
 #[ignore = "requires a graphical display"]
+fn attachment_menu_end_opens_stickers_and_keeps_the_conversation_draft() {
+    gtk::test_synced(|| {
+        let app = crate::application(true);
+        app.set_application_id(Some("io.github.skae798.tgrust.AttachmentMenuTest"));
+        app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window, ui) = build_window(
+            &app,
+            Accounts::new(&app, true),
+            Account::Demo(0),
+            None,
+            runtime,
+        );
+        window.set_default_size(360, 720);
+        ui.show_chat(1, None);
+        ui.input.buffer().set_text("Черновик для команды");
+        let attach = menu(&window, "Добавить вложение").unwrap();
+        settle(|| attach.is_mapped() && window.width() > 0);
+        attach.popup();
+        let popover = attach.popover().unwrap();
+        settle(|| popover.is_mapped() && popover.width() > 0);
+        assert_eq!(popover.position(), gtk::PositionType::Top);
+        assert!(popover.width() <= window.width());
+        press(&popover, gtk::gdk::Key::End);
+        let stickers = button(&popover, "Стикеры");
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(stickers.clone().upcast())
+        );
+        assert!(stickers.activate());
+        settle(|| window.visible_dialog().is_some());
+        let dialog = window.visible_dialog().unwrap();
+        assert_eq!(dialog.title(), "Стикеры");
+        assert!(!popover.is_visible());
+        dialog.close();
+        settle(|| dialog.root().is_none());
+        attach.popup();
+        // Wayland configures the new popup asynchronously after mapping it.
+        settle(|| popover.is_mapped() && popover.width() > 0 && popover.height() > 0);
+        for (key, label) in [
+            (gtk::gdk::Key::Home, "Файлы"),
+            (gtk::gdk::Key::Down, "Фотографии"),
+            (gtk::gdk::Key::Down, "Опрос"),
+            (gtk::gdk::Key::Up, "Фотографии"),
+            (gtk::gdk::Key::Home, "Файлы"),
+            (gtk::gdk::Key::Up, "Стикеры"),
+            (gtk::gdk::Key::Down, "Файлы"),
+        ] {
+            press(&popover, key);
+            assert_eq!(
+                gtk::prelude::RootExt::focus(&window),
+                Some(button(&popover, label).upcast())
+            );
+        }
+        let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window));
+        for image in widgets(&popover)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Image>().ok())
+        {
+            assert!(theme.has_icon(&image.icon_name().unwrap()));
+        }
+        snapshot(&popover, "attachment-menu");
+        let poll = button(&popover, "Опрос");
+        assert!(poll.activate());
+        settle(|| window.visible_dialog().is_some());
+        let dialog = window.visible_dialog().unwrap();
+        assert_eq!(dialog.title(), "Новый опрос");
+        assert!(!popover.is_visible());
+        dialog.close();
+        settle(|| dialog.root().is_none());
+        assert_eq!(ui.selection.get(), Some(1));
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик для команды");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires a graphical display"]
 fn timed_media_can_be_saved_without_viewer_copy_or_forward_actions() {
     gtk::test_synced(|| {
         let app = crate::application(true);
