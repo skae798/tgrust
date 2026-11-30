@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod history_queue_tests;
+#[cfg(test)]
 mod menu_tests;
 mod poll_answers;
 mod send_attempts;
@@ -67,6 +69,20 @@ enum HistoryScroll {
     Bottom,
     Message { id: i32, offset: f64 },
     Value(f64),
+}
+
+struct HistoryRequest {
+    older: bool,
+    token: Rc<()>,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for HistoryRequest {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+    }
 }
 
 struct Ui {
@@ -188,6 +204,9 @@ struct Ui {
     muting_chats: RefCell<HashSet<i64>>,
     chat_settings_revision: Cell<u64>,
     history_refresh: Cell<bool>,
+    history_request: RefCell<Option<HistoryRequest>>,
+    #[cfg(test)]
+    history_response_gate: RefCell<Option<oneshot::Receiver<()>>>,
     latest_history_pending: Cell<Option<bool>>,
     older_history_pending: Cell<bool>,
     search_anchor: Cell<Option<i32>>,
@@ -745,6 +764,9 @@ fn build_window(
         muting_chats: RefCell::new(HashSet::new()),
         chat_settings_revision: Cell::new(0),
         history_refresh: Cell::new(false),
+        history_request: RefCell::new(None),
+        #[cfg(test)]
+        history_response_gate: RefCell::new(None),
         latest_history_pending: Cell::new(None),
         older_history_pending: Cell::new(false),
         search_anchor: Cell::new(None),
@@ -1270,6 +1292,7 @@ fn build_window(
             ui.upload_preparations.borrow_mut().clear();
             ui.uploads.borrow_mut().clear();
             ui.cancel_poll_deadline();
+            ui.history_request.take();
             ui.window.set(None);
             if let Some(cancel) = ui.qr_cancel.take() {
                 cancel.send_replace(true);
@@ -4312,6 +4335,7 @@ impl Ui {
         self.search_anchor.set(anchor);
         self.scroll_to_search_result.set(anchor.is_some());
         self.latest.set_visible(anchor.is_some());
+        self.history_request.take();
         self.history_refresh.set(false);
         self.latest_history_pending.set(None);
         self.older_history_pending.set(false);
@@ -4602,17 +4626,15 @@ impl Ui {
         if self.history_refresh.get() || self.history_scroll.get().is_some() {
             return;
         }
-        if self.older_history_pending.replace(false) {
-            self.load_older_near_top();
-            if self.history_refresh.get() {
-                return;
-            }
-        }
         if let Some(mark_read) = self.latest_history_pending.take() {
             self.load_history(
                 None,
                 mark_read && (!self.split.is_collapsed() || self.split.shows_content()),
             );
+            return;
+        }
+        if self.older_history_pending.replace(false) {
+            self.load_older_near_top();
         }
     }
 
@@ -4698,7 +4720,13 @@ impl Ui {
         if client.is_none() && !demo {
             return;
         }
-        if self.history_refresh.replace(true) {
+        let preempt_older = before.is_none()
+            && self
+                .history_request
+                .borrow()
+                .as_ref()
+                .is_some_and(|request| request.older);
+        if self.history_refresh.get() && !preempt_older {
             if before.is_none() {
                 self.latest_history_pending.set(Some(
                     mark_read || self.latest_history_pending.get() == Some(true),
@@ -4706,6 +4734,18 @@ impl Ui {
             }
             return;
         }
+        if preempt_older {
+            self.history_request.take();
+            self.older_history_pending.set(true);
+        }
+        self.history_refresh.set(true);
+        let token = Rc::new(());
+        let (cancel, cancelled) = oneshot::channel();
+        self.history_request.replace(Some(HistoryRequest {
+            older: before.is_some(),
+            token: token.clone(),
+            cancel: Some(cancel),
+        }));
         let generation = self.generation.get();
         let anchor = self.search_anchor.get();
         let poll_revision = self.poll_revision.get();
@@ -4715,6 +4755,8 @@ impl Ui {
                 client.history_revision(id)
             });
         let demo_page = demo.then(|| self.demo_history(target, before, anchor));
+        #[cfg(test)]
+        let response_gate = self.history_response_gate.take();
         let visible = if before.is_none()
             && anchor.is_none()
             && self.loaded.get()
@@ -4742,69 +4784,86 @@ impl Ui {
         let read = mark_read.then(|| self.read_request(id)).flatten();
         self.job(
             async move {
-                if let Some(page) = demo_page {
-                    if before.is_some() {
-                        tokio::time::sleep(Duration::from_millis(180)).await;
+                let fetch = async move {
+                    if let Some(page) = demo_page {
+                        #[cfg(test)]
+                        if let Some(gate) = response_gate {
+                            let _ = gate.await;
+                        }
+                        if before.is_some() {
+                            tokio::time::sleep(Duration::from_millis(180)).await;
+                        }
+                        return Ok(page);
                     }
-                    return Ok(page);
-                }
-                let client = client.expect("Telegram history requires a client");
-                tokio::time::timeout(Duration::from_secs(25), async {
-                    if target.topic.is_none()
-                        && before.is_none()
-                        && let Some(anchor) = anchor
-                    {
-                        let (messages, older) = client.history_around(id, anchor).await?;
-                        return Ok((messages, older, false));
-                    }
-                    let (messages, mut older, marked) = if let Some(topic) = target.topic {
-                        client
-                            .forum_history(
-                                id,
-                                topic,
-                                before,
-                                anchor.filter(|_| before.is_none()),
-                                read.is_some(),
-                            )
-                            .await?
-                    } else {
-                        client.history(id, before, read).await?
-                    };
-                    let needs_more = visible.filter(|visible| {
-                        messages.first().is_some_and(|first| {
-                            *visible < first.id
-                                && (!keep_older || requested_through.is_none_or(|id| id < first.id))
-                        })
-                    });
-                    let Some(visible) = needs_more else {
-                        return Ok((messages, older, marked));
-                    };
-                    // A burst of updates can move the latest page past the loaded range.
-                    // Refill the gap before replacing the part of history being read.
-                    let mut pages = vec![messages];
-                    while let Some(oldest) = pages.last().and_then(|page| page.first())
-                        && older
-                        && oldest.id > visible
-                    {
-                        let (page, has_older, _) = if let Some(topic) = target.topic {
+                    let client = client.expect("Telegram history requires a client");
+                    tokio::time::timeout(Duration::from_secs(25), async {
+                        if target.topic.is_none()
+                            && before.is_none()
+                            && let Some(anchor) = anchor
+                        {
+                            let (messages, older) = client.history_around(id, anchor).await?;
+                            return Ok((messages, older, false));
+                        }
+                        let (messages, mut older, marked) = if let Some(topic) = target.topic {
                             client
-                                .forum_history(id, topic, Some(oldest.id), None, false)
+                                .forum_history(
+                                    id,
+                                    topic,
+                                    before,
+                                    anchor.filter(|_| before.is_none()),
+                                    read.is_some(),
+                                )
                                 .await?
                         } else {
-                            client.history(id, Some(oldest.id), None).await?
+                            client.history(id, before, read).await?
                         };
-                        older = has_older && !page.is_empty();
-                        pages.push(page);
-                    }
-                    Ok((pages.into_iter().rev().flatten().collect(), older, marked))
-                })
-                .await
-                .context("Telegram не прислал историю вовремя")?
+                        let needs_more = visible.filter(|visible| {
+                            messages.first().is_some_and(|first| {
+                                *visible < first.id
+                                    && (!keep_older
+                                        || requested_through.is_none_or(|id| id < first.id))
+                            })
+                        });
+                        let Some(visible) = needs_more else {
+                            return Ok((messages, older, marked));
+                        };
+                        // A burst of updates can move the latest page past the loaded range.
+                        // Refill the gap before replacing the part of history being read.
+                        let mut pages = vec![messages];
+                        while let Some(oldest) = pages.last().and_then(|page| page.first())
+                            && older
+                            && oldest.id > visible
+                        {
+                            let (page, has_older, _) = if let Some(topic) = target.topic {
+                                client
+                                    .forum_history(id, topic, Some(oldest.id), None, false)
+                                    .await?
+                            } else {
+                                client.history(id, Some(oldest.id), None).await?
+                            };
+                            older = has_older && !page.is_empty();
+                            pages.push(page);
+                        }
+                        Ok((pages.into_iter().rev().flatten().collect(), older, marked))
+                    })
+                    .await
+                    .context("Telegram не прислал историю вовремя")?
+                };
+                tokio::select! {
+                    _ = cancelled => anyhow::bail!("Запрос истории заменён или закрыт"),
+                    result = fetch => result,
+                }
             },
             move |ui, result| {
-                if generation != ui.generation.get() {
+                let current = ui
+                    .history_request
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|request| Rc::ptr_eq(&request.token, &token));
+                if generation != ui.generation.get() || !current {
                     return;
                 }
+                ui.history_request.take();
                 ui.history_refresh.set(false);
                 ui.older.set_sensitive(true);
                 match result {
