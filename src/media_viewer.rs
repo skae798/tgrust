@@ -11,6 +11,9 @@ use tokio::sync::watch;
 
 use crate::model::{PlayableMedia, PlaybackProgress, PlaybackSource};
 
+#[cfg(test)]
+mod playback_tests;
+
 type PlaybackFuture = Pin<Box<dyn Future<Output = Result<PlaybackSource>> + Send>>;
 
 pub struct PlaybackContext {

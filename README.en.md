@@ -22,6 +22,8 @@ In GNOME/Wayland, normal launches use Wayland, including after updates. Backgrou
 
 UI checks also give the application and activated portals a temporary HOME. Existing Cargo/Rustup locations are preserved so compilation and caches work with the private test profile.
 
+If video in the separate viewer freezes while audio and controls keep working ([#122](https://github.com/skae798/tgrust/issues/122)), close all tgrust windows and compare the same clips after launching `~/.local/bin/tgrust --software-video`. Add `--demo` for synthetic data, or use `flatpak run io.github.skae798.tgrust --software-video`. This selects software video decoders for that launch, requires installed software codecs and may increase CPU use. Normal launches retain automatic selection. The option reports an error if another instance is running because it cannot change that instance's decoding mode. The reported freeze's cause is still unknown; a successful software test alone does not establish it.
+
 ## Features
 
 - **Messages** — paginated history, search, replies, edits, and reactions. Completed actions survive switching chats. Message menus include icons and a compact reaction grid. Retrying unchanged text, files, or albums after an error reuses their send identifiers within the open window. Selected files are prepared in the background and stay unchanged if the originals change.
