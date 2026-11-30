@@ -444,3 +444,7 @@ English: In the initial complete X11 run, the new GtkMediaFile scene did not fin
 После разделения окружений финальный локальный набор прошёл: 202 обычных теста, 39 X11-сцен за 42,75 с и все пять Wayland-кадровых за 27,91 с; fmt/clippy/diff check и обычное Wayland-демо также прошли. Первый неразделённый X11-прогон завершился общим таймаутом 124; успешный Wayland-прогон не отменяет эту запись.
 
 English: Final local checks after separating environments passed: 202 regular tests, 39 X11 scenes in 42.75 seconds and all five Wayland frame scenes in 27.91 seconds, plus fmt/clippy/diff checks and normal Wayland demo. The initial unsplit X11 run ended with timeout 124; the passing Wayland run does not erase that result.
+
+Первый CI PR #123 (8476aa8, run 46350045827) прошёл обычные тесты/lint и шесть bundle-сцен, но X11-набор снова получил SIGSEGV в существующем редакторе ответов (#112); новый Wayland-шаг был пропущен. Поэтому отдельный кадровый шаг выполняется также после неотменённого сбоя предыдущих проверок. Ошибка старого шага по-прежнему оставляет весь job красным: это получение независимого результата, а не смягчение требования CI.
+
+English: Initial #123 CI (8476aa8, run 46350045827) passed regular tests/lint and six bundle cases, then the existing X11 answer editor hit SIGSEGV (#112); the new Wayland step was skipped. The isolated frame step now also runs after an earlier non-cancelled failure. The earlier failure still makes the job fail, so this supplies independent evidence without relaxing the CI gate.
