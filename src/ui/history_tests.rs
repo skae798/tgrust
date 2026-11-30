@@ -585,3 +585,35 @@ fn latest_navigation_during_prefetch_is_not_replaced_by_an_unread_window_refresh
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn reopening_a_manually_marked_outgoing_only_chat_clears_only_the_marker() {
+    gtk::test_synced(|| {
+        let (window, ui) = scene("io.github.skae798.tgrust.UnreadOutgoingMarker", 0);
+        for message in ui.demo_messages.borrow_mut().get_mut(&1).unwrap() {
+            message.outgoing = true;
+            message.self_authored = true;
+        }
+        ui.selection.set(None);
+        ui.loaded.set(false);
+        ui.change_dialog_unread(1, true, 240);
+        ui.show_chat(1, None);
+        settle("marked outgoing-only chat", || {
+            ui.history_scroll.get().is_none()
+        });
+        assert!(ui.chat_view(1).unwrap().unread_mark);
+        assert_eq!(ui.visible_history_max(false), None);
+        let through = ui.visible_history_max(true).expect("A visible outgoing-only chat must clear a manual marker without reading new incoming messages");
+        assert_eq!(
+            through, 240,
+            "Use the known read cursor, not a new receipt through outgoing messages"
+        );
+        ui.cancel_visible_read();
+        ui.acknowledge_visible_history(1.into(), through);
+        assert!(!ui.chat_view(1).unwrap().unread_mark);
+        assert_eq!(ui.chat_view(1).unwrap().unread, 0);
+        assert_eq!(ui.chat_view(1).unwrap().read_inbox_max_id, 240);
+        window.close();
+    });
+}

@@ -43,6 +43,7 @@ impl Ui {
         let height = self.scroll.height() as f32;
         let messages = self.messages.borrow();
         let mut through = None;
+        let mut visible = false;
         let mut child = self.history.first_child();
         while let Some(row) = child {
             child = row.next_sibling();
@@ -63,6 +64,7 @@ impl Ui {
             let Some(message) = messages.get(&id) else {
                 continue;
             };
+            visible = true;
             for message in messages
                 .range(id..)
                 .map(|(_, message)| message)
@@ -75,7 +77,34 @@ impl Ui {
                 }
             }
         }
-        through
+        through.or_else(|| {
+            let target = self.conversation()?;
+            let marked = self
+                .chats
+                .borrow()
+                .iter()
+                .any(|chat| chat.id == target.chat && chat.unread_mark);
+            // A visible Saved Messages/outgoing-only chat still clears a manual
+            // marker on explicit reopen. Reuse the confirmed cursor, so this does
+            // not acknowledge an unseen incoming message or an outgoing ID.
+            (visible && marked).then(|| self.known_read_cursor(target))
+        })
+    }
+
+    fn known_read_cursor(&self, target: Conversation) -> i32 {
+        if let Some(topic) = target.topic {
+            self.selected_topic
+                .borrow()
+                .as_ref()
+                .filter(|item| item.id == topic)
+                .map_or(0, |topic| topic.read_inbox_max_id)
+        } else {
+            self.chats
+                .borrow()
+                .iter()
+                .find(|chat| chat.id == target.chat)
+                .map_or(0, |chat| chat.read_inbox_max_id)
+        }
     }
 
     fn read_visible_history(self: &Rc<Self>) {
@@ -92,18 +121,7 @@ impl Ui {
         if self.unread_overrides.borrow().contains(&target.chat) {
             return;
         }
-        let known = if target.topic.is_some() {
-            self.selected_topic
-                .borrow()
-                .as_ref()
-                .map_or(0, |topic| topic.read_inbox_max_id)
-        } else {
-            self.chats
-                .borrow()
-                .iter()
-                .find(|chat| chat.id == target.chat)
-                .map_or(0, |chat| chat.read_inbox_max_id)
-        };
+        let known = self.known_read_cursor(target);
         let marked = self
             .chats
             .borrow()

@@ -147,10 +147,12 @@ impl Telegram {
         let result = self
             .read_state
             .run(target.chat, read.revision, async {
-                anyhow::ensure!(
-                    self.read_forum_topic(target.chat, topic, max_id).await?,
-                    "Telegram не подтвердил чтение темы"
-                );
+                if max_id > 0 {
+                    anyhow::ensure!(
+                        self.read_forum_topic(target.chat, topic, max_id).await?,
+                        "Telegram не подтвердил чтение темы"
+                    );
+                }
                 if read.clear_mark || self.read_state.may_be_marked(target.chat) {
                     self.mark_dialog_unread(target.chat, false).await?;
                     self.read_state.set_may_be_marked(target.chat, false);
