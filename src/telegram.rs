@@ -1,4 +1,5 @@
 mod admin_log;
+mod bot_controls;
 mod chat_addresses;
 mod create_chat;
 mod desktop_notifications;
@@ -856,6 +857,8 @@ impl Telegram {
                 profile.about = full.about.unwrap_or_default();
                 profile.blocked = (!profile.is_self).then_some(full.blocked);
                 if profile.kind == ChatKind::Bot {
+                    profile.bot_menu_kind =
+                        bot_controls::menu_kind(full.id, full.bot_info.as_ref());
                     profile.bot_commands = bot_commands(full.id, full.bot_info);
                 }
             }
@@ -3660,6 +3663,7 @@ fn peer_profile_view(peer: &Peer) -> Result<PeerProfile> {
         addresses: None,
         group_permissions: group_permissions::group_permissions(peer).map(|(settings, _)| settings),
         forum_mode: None,
+        bot_menu_kind: crate::model::BotMenuKind::Commands,
         bot_commands: Vec::new(),
     };
     let channel = match peer {
@@ -4135,6 +4139,7 @@ fn message_view(
         pinned: message.pinned(),
         reactions: message_reactions(message),
         album: message.grouped_id(),
+        bot_markup: bot_controls::message_markup(message),
         edited: message.edit_date().is_some() && !message.edit_hide(),
         ephemeral: matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_some())
             || match message.media() {
