@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
@@ -61,7 +64,7 @@ pub fn open(anchor: &gtk::Button, context: AdminLogContext) {
     let actor_name = text(false);
     actor_name.set_hexpand(true);
     selected_actor.append(&actor_name);
-    let clear_actor = icon_button("edit-clear-symbolic", "Показать всех авторов");
+    let clear_actor = icon_button("edit-clear-symbolic", "Показать всех исполнителей");
     selected_actor.append(&clear_actor);
     selected_actor.set_visible(false);
     header.append(&selected_actor);
@@ -97,7 +100,12 @@ pub fn open(anchor: &gtk::Button, context: AdminLogContext) {
     state.search.connect_search_changed(glib::clone!(
         #[weak]
         state,
-        move |_| state.refresh()
+        move |_| {
+            let changed = state.search.text().trim() != state.search_query.borrow().as_str();
+            if changed {
+                state.refresh();
+            }
+        }
     ));
     state.filters.connect_selected_notify(glib::clone!(
         #[weak]
@@ -250,9 +258,13 @@ impl Log {
             .and_then(|date| date.format("%d.%m.%Y %H:%M"))
             .ok()
             .map_or_else(
-                || author.name.clone(),
-                |date| format!("{} · {date}", author.name),
+                || format!("Исполнитель: {}", author.name),
+                |date| format!("Исполнитель: {} · {date}", author.name),
             );
+        let subtitle = entry.subject.as_ref().map_or_else(
+            || subtitle.clone(),
+            |subject| format!("{subject}\n{subtitle}"),
+        );
         let avatar = adw::Avatar::new(30, Some(&author.name), true);
         if let Some(photo) = author.avatar {
             (self.context.avatar)(&avatar, photo);
@@ -261,7 +273,7 @@ impl Log {
             .filter_id
             .filter(|id| Some(*id) != self.actor.get())
             .map(|id| {
-                let title = format!("Действия автора — {}", author.name);
+                let title = format!("Действия исполнителя — {}", author.name);
                 let button = icon_button("system-users-symbolic", &title);
                 let name = author.name.clone();
                 button.connect_clicked(glib::clone!(
@@ -269,7 +281,7 @@ impl Log {
                     self,
                     move |_| {
                         state.actor.set(Some(id));
-                        state.actor_name.set_text(&format!("Автор · {name}"));
+                        state.actor_name.set_text(&format!("Исполнитель · {name}"));
                         state.selected_actor.set_visible(true);
                         state.refresh();
                     }
@@ -282,7 +294,7 @@ impl Log {
                 .title(&entry.action)
                 .subtitle(&subtitle)
                 .title_lines(2)
-                .subtitle_lines(2)
+                .subtitle_lines(4)
                 .build();
             row.add_prefix(&avatar);
             if let Some(button) = actor_filter {
@@ -302,7 +314,7 @@ impl Log {
                 .title(&entry.action)
                 .subtitle(&subtitle)
                 .title_lines(2)
-                .subtitle_lines(2)
+                .subtitle_lines(4)
                 .build();
             row.add_prefix(&avatar);
             if let Some(button) = actor_filter {

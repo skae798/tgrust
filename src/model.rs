@@ -888,6 +888,8 @@ pub struct AdminLogEntry {
     pub date: i32,
     pub actor: AdminLogActor,
     pub action: String,
+    /// Message author or participant affected by the actor above.
+    pub subject: Option<String>,
     pub details: Option<String>,
 }
 
@@ -3231,6 +3233,7 @@ mod tests {
                 avatar: None,
             },
             action: "Изменено название".into(),
+            subject: None,
             details: None,
         };
         let page = AdminLogPage::new([40, 35, 48, 39, 35, 0].map(entry).into(), Some(40));

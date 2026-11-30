@@ -598,3 +598,20 @@ English: The combined collage/main-`2041ccc` check passed fmt/clippy/diff checks
 Остальные финальные проверки коллажа с main `2041ccc`: целевая Wayland-сцена (2–10 вложений, оба окна, Tab/спойлер/граница страниц) прошла за 4,50 с; семь видеосцен — за 42,18 с, максимум первого потокового прохода 200 мс по таймеру/209 мс по реальному времени. Штатное изолированное Wayland-демо прошло. Это не заменяет неуспешный полный X11-прогон, указанный выше.
 
 English: Remaining final collage/main-`2041ccc` checks passed: the targeted Wayland scene (2–10 items, both windows, Tab/spoiler/page boundary) in 4.50 s, seven video-frame scenes in 42.18 s (first-pass stream gaps 200 ms clock/209 ms wall), and normal protected Wayland demo. These results do not replace the failed full X11 run above.
+
+
+## Авторы недавних действий / Recent-action authors
+
+Две синтетические регрессии преобразования события из Telegram воспроизвели отсутствие автора удалённого сообщения и удалённого участника (0 passed, 2 failed; `subject: None`). После изменения пять тестов `telegram::admin_log::tests` проходят: подписи автора/участника, фильтры событий, отсутствие имени, авторство канала с отдельной подписью и сохранение ограничений временного/защищённого содержимого и спойлеров. Используется обычный тип Message из закреплённой TL-схемы, без аккаунта и сети.
+
+English: Two synthetic conversion regressions reproduced missing deleted-message and removed-member identities (0 passed/2 failed, subject None). The five targeted admin-log tests now pass, covering subject labels, event filters, unknown peer names, channel authorship/signatures and existing timed/protected/spoiler excerpt rules. Fixtures use the pinned TL Message type without accounts or network access.
+
+
+UI-регрессия недавних действий дополнительно воспроизвела замену раскрываемой строки двумя одинаковыми начальными запросами (`text: "", All, actor: None`). Начальное уведомление SearchEntry теперь не обновляет журнал, когда нормализованный текст не изменился; явное обновление и смена фильтра сохранены. Целевой Wayland-прогон после исправления прошёл за 1,06 с: подписи видны до раскрытия, подробности открываются, начальный запрос один, фильтр использует исполнителя 1, а не автора сообщения 7.
+
+English: The UI regression also exposed two identical initial empty-search requests replacing the row during expansion. Unchanged normalized SearchEntry notifications no longer refresh the log; explicit refresh/filter changes remain. A targeted Wayland run passed in 1.06 s, checking collapsed subject/actor labels, expansion, one initial request and filtering actor 1 rather than message author 7.
+
+
+Финальные проверки этапа авторов: fmt/clippy/diff check, 212 обычных тестов (66 ignored), полный X11-набор 59 сцен за 66,78 с, целевая сцена журнала Wayland за 1,41 с, семь кадровых видеосцен Wayland за 42,25 с и штатное Wayland-демо прошли. Видеопауза первого прохода: 200 мс по таймеру/210 мс по реальному времени при пороге 250 мс. Снимок проверен визуально: автор сообщения и исполнитель различимы в свёрнутой строке шириной 360 px. Этот новый функциональный результат не доказывает устранение прежнего #112; неуспешный прогон коллажей сохранён выше. Реальный аккаунт не использовался.
+
+English: Final author-stage validation passed fmt/clippy/diff checks, 212 regular tests (66 ignored), all 59 X11 scenes in 66.78 s, the targeted Wayland log scene in 1.41 s, seven Wayland video-frame scenes in 42.25 s and normal Wayland demo. First-pass video gaps were 200 ms clock/210 ms wall against the unchanged 250 ms limits. The screenshot was inspected: collapsed rows distinguish message author and actor at 360 px. This functional result does not establish a fix for #112; the failed collage run remains recorded. No live account was used.

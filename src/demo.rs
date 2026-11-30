@@ -714,9 +714,17 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>) -> AdminL
                 (_, 1) => "Алексей",
                 _ => "Анна",
             };
+            let subject = match id {
+                42 => Some("Участник: Бот проекта".to_owned()),
+                41 => Some("Автор сообщения: Мария".to_owned()),
+                _ => None,
+            };
             let matches_text = query_text.is_empty()
                 || name.to_lowercase().contains(&query_text)
                 || action.to_lowercase().contains(&query_text)
+                || subject
+                    .as_ref()
+                    .is_some_and(|text| text.to_lowercase().contains(&query_text))
                 || details
                     .as_ref()
                     .is_some_and(|text| text.to_lowercase().contains(&query_text));
@@ -732,6 +740,7 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>) -> AdminL
                     avatar: (actor == 1 && id != 2).then_some(OWN_AVATAR),
                 },
                 action: action.to_owned(),
+                subject,
                 details,
             })
         })
