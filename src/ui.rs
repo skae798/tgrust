@@ -9,6 +9,9 @@ mod history_queue_tests;
 mod history_read;
 #[cfg(test)]
 mod history_tests;
+mod live_history;
+#[cfg(test)]
+mod live_history_tests;
 #[cfg(test)]
 mod menu_tests;
 mod poll_answers;
@@ -250,6 +253,13 @@ struct Ui {
     history_cache: RefCell<HistoryCache>,
     history_revision: Cell<HistoryRevision>,
     history_refreshed: Cell<Option<Instant>>,
+    received_cursor: Cell<u64>,
+    history_received_cursor: Cell<u64>,
+    history_metadata_revision: Cell<HistoryRevision>,
+    received_gap: Cell<bool>,
+    received_render_pending: Cell<bool>,
+    #[cfg(test)]
+    received_source: RefCell<Option<live_history::TestSource>>,
     demo_messages: RefCell<HashMap<i64, Vec<Message>>>,
     demo_quizzes: RefCell<HashMap<i64, PollQuizDraft>>,
     demo_read_topics: Rc<RefCell<HashSet<Conversation>>>,
@@ -879,6 +889,13 @@ fn build_window(
         history_cache: RefCell::new(HistoryCache::default()),
         history_revision: Cell::new(HistoryRevision::default()),
         history_refreshed: Cell::new(None),
+        received_cursor: Cell::new(0),
+        history_received_cursor: Cell::new(0),
+        history_metadata_revision: Cell::new(HistoryRevision::default()),
+        received_gap: Cell::new(false),
+        received_render_pending: Cell::new(false),
+        #[cfg(test)]
+        received_source: RefCell::new(None),
         demo_messages: RefCell::new(HashMap::new()),
         demo_quizzes: RefCell::new(HashMap::new()),
         demo_read_topics: Rc::new(RefCell::new(HashSet::new())),
@@ -1761,6 +1778,7 @@ impl Ui {
     }
 
     fn start_client(self: &Rc<Self>) {
+        self.received_cursor.set(0);
         self.cancel_visible_read();
         self.read_receipts.borrow_mut().clear();
         self.root.set_visible_child_name("chats");
@@ -1804,25 +1822,6 @@ impl Ui {
                     Ok((chat, id)) => ui.refresh_open_poll(chat, id),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         ui.refresh_visible_open_polls();
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-        let mut polls = client.poll_updates();
-        let mut poll_stop = self.stop.clone();
-        let weak = Rc::downgrade(self);
-        glib::MainContext::default().spawn_local(async move {
-            loop {
-                let update = tokio::select! {
-                    _ = poll_stop.changed() => break,
-                    update = polls.recv() => update,
-                };
-                let Some(ui) = weak.upgrade() else { break };
-                match update {
-                    Ok(update) => ui.apply_poll_update(update),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        ui.load_history(None);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -1877,6 +1876,7 @@ impl Ui {
             .spawn(update_delivery::forward(changes, self.stop.clone(), notify));
 
         let weak = Rc::downgrade(self);
+        let source_client = Arc::downgrade(&client);
         glib::MainContext::default().spawn_local(async move {
             let mut previous = UpdateStatus::default();
             while let Some(status) = notifications.recv().await {
@@ -1884,8 +1884,17 @@ impl Ui {
                 let Some(client) = ui.client.borrow().clone() else {
                     break;
                 };
+                if !source_client
+                    .upgrade()
+                    .is_some_and(|source| Arc::ptr_eq(&source, &client))
+                {
+                    break;
+                }
                 if status.reconnecting && !previous.reconnecting {
                     ui.toast("Восстанавливаем связь с Telegram…");
+                }
+                if status.events_revision != previous.events_revision {
+                    ui.refresh_received_history();
                 }
                 if status.revision != previous.revision {
                     ui.refresh_chats();
@@ -3986,6 +3995,10 @@ impl Ui {
     fn reload_forum_view(self: &Rc<Self>, chat: Chat) {
         self.history_cache.borrow_mut().remove(chat.id);
         self.history_refreshed.set(None);
+        self.history_received_cursor.set(0);
+        self.history_metadata_revision
+            .set(HistoryRevision::default());
+        self.received_render_pending.set(false);
         if let Some(picker) = self.topic_picker.upgrade() {
             picker.close();
         }
@@ -4414,6 +4427,9 @@ impl Ui {
             self.selected_topic.replace(topic);
             self.set_chat_writability(chat.can_write);
             if visible {
+                if self.received_render_pending.replace(false) {
+                    self.render_history(false);
+                }
                 self.focus_composer();
             }
             if self.is_demo.get()
@@ -4435,9 +4451,8 @@ impl Ui {
             self.drafts
                 .borrow_mut()
                 .insert(previous, editor_text(&self.input.buffer()));
-            if self.search_anchor.get().is_none()
-                && let Some(refreshed) = self.history_refreshed.get()
-            {
+            if self.search_anchor.get().is_none() && self.loaded.get() {
+                let refreshed = self.history_refreshed.get().unwrap_or(now);
                 let view = HistoryView {
                     position: self
                         .history_scroll
@@ -4445,12 +4460,19 @@ impl Ui {
                         .unwrap_or_else(|| self.history_position()),
                     has_newer: self.has_newer.get(),
                     unread_boundary: self.unread_boundary.get(),
+                    received_cursor: self.history_received_cursor.get(),
+                    received_gap: self.received_gap.get(),
+                    needs_reconcile: self.history_refreshed.get().is_none(),
                 };
                 self.history_cache.borrow_mut().store(
                     previous,
                     self.messages.take(),
                     self.has_older.get(),
-                    self.history_revision.get(),
+                    if self.has_received_source() {
+                        self.history_metadata_revision.get()
+                    } else {
+                        self.history_revision.get()
+                    },
                     refreshed,
                     now,
                 );
@@ -4499,6 +4521,11 @@ impl Ui {
         self.revealed_spoilers.borrow_mut().clear();
         self.revealed_media_spoilers.borrow_mut().clear();
         self.history_refreshed.set(None);
+        self.history_received_cursor.set(0);
+        self.received_gap.set(false);
+        self.history_metadata_revision
+            .set(HistoryRevision::default());
+        self.received_render_pending.set(false);
         self.content
             .set_visible_child_name(if overview { "forum" } else { "conversation" });
         let buffer = self.input.buffer();
@@ -4523,21 +4550,34 @@ impl Ui {
             None
         };
         if let Some(cached) = cached {
-            let fresh = cached.revision.is_fresh(cached.refreshed, revision, now);
+            let fresh = !cached.view.needs_reconcile
+                && cached.revision.is_fresh(cached.refreshed, revision, now);
             self.history_revision.set(cached.revision);
-            self.history_refreshed.set(Some(cached.refreshed));
+            self.history_refreshed
+                .set((!cached.view.needs_reconcile).then_some(cached.refreshed));
+            self.received_gap.set(cached.view.received_gap);
+            self.history_received_cursor
+                .set(cached.view.received_cursor);
+            self.history_metadata_revision.set(cached.revision);
             self.has_older.set(cached.has_older);
             self.messages.replace(cached.messages);
             self.has_newer.set(cached.view.has_newer);
             self.unread_boundary.set(cached.view.unread_boundary);
             self.unread_position_pending.set(false);
             self.loaded.set(true);
+            if self.has_received_source() {
+                if let Some(batch) = self.received_since(id, self.history_received_cursor.get()) {
+                    self.apply_received_to_current(&batch);
+                } else {
+                    self.reset_received_history(id);
+                }
+            }
             self.render_history(false);
             self.history_scroll.set(Some(cached.view.position));
             if self.is_demo.get() && chat.forum {
                 self.render_chats();
             }
-            if fresh {
+            if fresh && self.history_refreshed.get().is_some() {
                 if visible {
                     self.schedule_visible_read();
                 }
@@ -4564,6 +4604,7 @@ impl Ui {
             self.loaded.set(true);
             self.has_older.set(has_older);
             self.history_revision.set(revision);
+            self.history_metadata_revision.set(revision);
             self.history_refreshed.set(Some(now));
             self.render_chats();
             self.render_history(anchor.is_none() && self.unread_boundary.get().is_none());
@@ -4843,6 +4884,33 @@ impl Ui {
             self.history_request.take();
             self.older_history_pending.set(true);
         }
+        if self.loaded.get() && self.has_received_source() {
+            let was_bottom = self.history_at_bottom()
+                && !self.has_newer.get()
+                && self.search_anchor.get().is_none();
+            if let Some(batch) = self.received_since(id, self.history_received_cursor.get()) {
+                let applied = self.apply_received_to_current(&batch);
+                if applied.changed {
+                    if !self.split.is_collapsed() || self.split.shows_content() {
+                        self.render_history(was_bottom);
+                    } else {
+                        self.received_render_pending.set(true);
+                    }
+                }
+            } else {
+                self.reset_received_history(id);
+            }
+        }
+        if before.is_some() && self.history_refreshed.get().is_none() {
+            self.latest_history_pending.set(true);
+        }
+        let replay_from = self.history_received_cursor.get();
+        let received_stamp = self.received_stamp(id);
+        let replay_from = if self.loaded.get() {
+            replay_from
+        } else {
+            received_stamp.cursor
+        };
         self.history_refresh.set(true);
         let token = Rc::new(());
         let (cancel, cancelled) = oneshot::channel();
@@ -4855,11 +4923,7 @@ impl Ui {
         let generation = self.generation.get();
         let anchor = self.search_anchor.get();
         let poll_revision = self.poll_revision.get();
-        let revision = client
-            .as_ref()
-            .map_or_else(HistoryRevision::default, |client| {
-                client.history_revision(id)
-            });
+        let revision = received_stamp.revision;
         let partial = (self.loaded.get()
             && self.has_newer.get()
             && before.is_none()
@@ -4921,13 +4985,20 @@ impl Ui {
         } else {
             None
         };
-        let keep_older = !force_latest && revision.can_keep_older(self.history_revision.get());
+        let metadata_revision = if self.has_received_source() {
+            self.history_metadata_revision.get()
+        } else {
+            self.history_revision.get()
+        };
+        let keep_older =
+            !force_latest && !self.received_gap.get() && revision.can_keep_older(metadata_revision);
         let requested_through = self.messages.borrow().last_key_value().map(|(&id, _)| id);
         self.older.set_sensitive(false);
         let initial_unread =
             (!force_latest && !self.loaded.get() && before.is_none() && anchor.is_none())
                 .then(|| self.unread_boundary.get())
                 .flatten();
+        let owner = client.as_ref().map(Arc::downgrade);
         self.job(
             async move {
                 let fetch = async move {
@@ -5016,7 +5087,16 @@ impl Ui {
                     .borrow()
                     .as_ref()
                     .is_some_and(|request| Rc::ptr_eq(&request.token, &token));
-                if generation != ui.generation.get() || !current {
+                let same_owner = match &owner {
+                    Some(owner) => owner.upgrade().is_some_and(|owner| {
+                        ui.client
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|client| Arc::ptr_eq(&owner, client))
+                    }),
+                    None => ui.client.borrow().is_none(),
+                };
+                if generation != ui.generation.get() || !current || !same_owner {
                     return;
                 }
                 ui.history_request.take();
@@ -5024,8 +5104,33 @@ impl Ui {
                 ui.older.set_sensitive(true);
                 match result {
                     Ok((mut messages, has_older, newer)) => {
+                        let received = if ui.has_received_source() {
+                            let batch = ui.received_since(id, replay_from);
+                            let usable = batch.as_ref().is_some_and(|batch| {
+                                !batch.updates.iter().any(|update| {
+                                    update.cursor > received_stamp.cursor
+                                        && matches!(
+                                            &update.change,
+                                            crate::model::ReceivedChange::Invalidate { chat }
+                                                if chat.is_none_or(|chat| chat == id)
+                                        )
+                                })
+                            });
+                            if !usable {
+                                ui.reset_received_history(id);
+                                ui.latest_history_pending.set(true);
+                                ui.older_history_pending
+                                    .set(ui.older_history_pending.get() || before.is_some());
+                                ui.continue_history();
+                                return;
+                            }
+                            batch
+                        } else {
+                            None
+                        };
                         let was_partial = ui.has_newer.get();
                         if before.is_none() {
+                            ui.received_gap.set(false);
                             ui.has_newer
                                 .set((initial_unread.is_some() || partial.is_some()) && newer);
                         }
@@ -5080,6 +5185,42 @@ impl Ui {
                             if !older_loaded {
                                 ui.has_older.set(has_older);
                             }
+                        }
+                        if let Some(batch) = &received {
+                            let mut replay = batch.clone();
+                            replay.updates.retain(|update| {
+                                update.cursor > received_stamp.cursor
+                                    || !matches!(
+                                        update.change,
+                                        crate::model::ReceivedChange::Invalidate { .. }
+                                    )
+                            });
+                            let latest_window = force_latest
+                                || (!was_partial
+                                    && partial.is_none()
+                                    && initial_unread.is_none()
+                                    && anchor.is_none());
+                            let applied = ui.replay_received_history(
+                                target,
+                                &replay,
+                                latest_window,
+                                &mut current,
+                            );
+                            ui.history_received_cursor.set(batch.through);
+                            ui.history_revision.set(batch.revision);
+                            ui.has_newer.set(ui.has_newer.get() || applied.newer);
+                            ui.has_older.set(ui.has_older.get() || applied.older);
+                            if applied.reconcile {
+                                ui.history_refreshed.set(None);
+                                ui.latest_history_pending.set(true);
+                                if before.is_none() {
+                                    ui.history_metadata_revision.set(received_stamp.revision);
+                                }
+                            } else if before.is_none() {
+                                ui.history_metadata_revision.set(batch.revision);
+                            }
+                        } else if before.is_none() {
+                            ui.history_metadata_revision.set(revision);
                         }
                         drop(current);
                         ui.render_history(
@@ -7072,7 +7213,7 @@ impl Ui {
             move |ui, result| {
                 ui.poll_actions.borrow_mut().remove(&(chat, id));
                 match result {
-                    Ok(update) => ui.apply_poll_update(update),
+                    Ok(update) => ui.accept_poll_response(update),
                     Err(error) => {
                         ui.toast(&format!("Не удалось завершить голосование. {error}"));
                         if ui.conversation() == Some(target) {
@@ -7150,7 +7291,7 @@ impl Ui {
             move |ui, result| {
                 ui.poll_actions.borrow_mut().remove(&(chat, id));
                 match result {
-                    Ok(Some(update)) => ui.apply_poll_update(update),
+                    Ok(Some(update)) => ui.accept_poll_response(update),
                     Ok(None) => {
                         ui.toast(
                             "Telegram принял голос. Результаты обновятся после синхронизации.",
@@ -7169,10 +7310,20 @@ impl Ui {
     }
 
     fn apply_poll_update(self: &Rc<Self>, update: PollUpdate) {
+        self.apply_poll_update_at(update, None, true, true);
+    }
+
+    fn apply_poll_update_at(
+        self: &Rc<Self>,
+        update: PollUpdate,
+        cursor: Option<u64>,
+        render: bool,
+        apply_current: bool,
+    ) -> bool {
         self.invalidate_pending_answer_refreshes(&update);
         self.history_cache
             .borrow_mut()
-            .update_polls(|chat, id, poll| {
+            .update_polls_after(cursor, |chat, id, poll| {
                 update.apply(chat, id, poll);
             });
         if self.is_demo.get() {
@@ -7185,10 +7336,15 @@ impl Ui {
             }
         }
         let Some(chat) = self.selection.get() else {
-            return;
+            return false;
         };
         let mut changed = false;
-        for message in self.messages.borrow_mut().values_mut() {
+        for message in self
+            .messages
+            .borrow_mut()
+            .values_mut()
+            .filter(|_| apply_current)
+        {
             if let Some(poll) = &mut message.poll {
                 changed |= update.apply(chat, message.id, poll);
             }
@@ -7201,9 +7357,10 @@ impl Ui {
         }
         recent.push_back((revision, update));
         drop(recent);
-        if changed {
+        if changed && render {
             self.render_poll_change();
         }
+        changed
     }
 
     fn render_poll_change(self: &Rc<Self>) {
@@ -7315,7 +7472,7 @@ impl Ui {
             |ui, result| {
                 if let Ok(updates) = result {
                     for update in updates {
-                        ui.apply_poll_update(update);
+                        ui.accept_poll_response(update);
                     }
                 }
             },

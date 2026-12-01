@@ -400,4 +400,71 @@ mod tests {
         message.ephemeral = true;
         assert!(super::preview(&message).is_none());
     }
+
+    #[test]
+    fn received_message_revisions_reuse_originals_but_edits_require_a_fresh_preview() {
+        use crate::model::ReceivedChange;
+        use crate::telegram::history_updates::State;
+
+        runtime().block_on(async {
+            let now = Instant::now();
+            let mut initial = Cache::default();
+            initial.remember(entry(10, 1, now));
+            let cache = Mutex::new(initial);
+            let mut received = State::default();
+            let mut message = crate::demo::history(7).remove(0);
+            message.id = 20;
+            received.invalidate(
+                Some(10),
+                false,
+                ReceivedChange::Message {
+                    chat: 10,
+                    message: Box::new(message.clone()),
+                    is_new: true,
+                    preserve_reactions: false,
+                },
+            );
+            let revision = received.revision(10);
+            let reused = resolve(
+                &cache,
+                Some(10),
+                revision,
+                vec![1],
+                now + Duration::from_secs(1),
+                |_| async { panic!("A new received reply refetched its unchanged original") },
+                || received.revision(10),
+            )
+            .await;
+            assert_eq!(reused[&1].text, preview().text);
+
+            message.id = 1;
+            received.invalidate(
+                Some(10),
+                true,
+                ReceivedChange::Message {
+                    chat: 10,
+                    message: Box::new(message),
+                    is_new: false,
+                    preserve_reactions: false,
+                },
+            );
+            let mut edited = preview();
+            edited.text = "Изменённый вымышленный оригинал".into();
+            let loaded = edited.clone();
+            let refreshed = resolve(
+                &cache,
+                Some(10),
+                received.revision(10),
+                vec![1],
+                now + Duration::from_secs(2),
+                |ids| async move {
+                    assert_eq!(ids, vec![1]);
+                    Some(vec![(1, loaded)])
+                },
+                || received.revision(10),
+            )
+            .await;
+            assert_eq!(refreshed[&1].text, edited.text);
+        });
+    }
 }

@@ -4,6 +4,7 @@ mod bot_controls;
 mod chat_addresses;
 mod create_chat;
 mod desktop_notifications;
+pub(crate) mod history_updates;
 mod history_window;
 pub(crate) mod playback_chunk;
 mod poll_voters;
@@ -129,7 +130,7 @@ pub struct Telegram {
     peers: RwLock<HashMap<i64, PeerRef>>,
     chat_authors: StdMutex<HashMap<PeerId, ChatAuthor>>,
     changes: watch::Sender<UpdateStatus>,
-    history_changes: StdMutex<(u64, HashMap<i64, HistoryRevision>)>,
+    history_changes: StdMutex<history_updates::State>,
     reply_previews: StdMutex<reply_previews::Cache>,
     image_downloads: Semaphore,
     stickers: StdMutex<stickers::StickerCache>,
@@ -142,7 +143,6 @@ pub struct Telegram {
     privacy_settings: Mutex<()>,
     blocked_changes: watch::Sender<u64>,
     join_request_changes: broadcast::Sender<i64>,
-    poll_updates: broadcast::Sender<PollUpdate>,
     poll_answer_changes: broadcast::Sender<(i64, i32)>,
     read_state: crate::read_state::ReadState,
 }
@@ -237,7 +237,6 @@ impl Telegram {
                 privacy_settings: Mutex::new(()),
                 blocked_changes: watch::channel(0).0,
                 join_request_changes: broadcast::channel(32).0,
-                poll_updates: broadcast::channel(64).0,
                 poll_answer_changes: broadcast::channel(64).0,
                 read_state: crate::read_state::ReadState::default(),
             }),
@@ -464,10 +463,6 @@ impl Telegram {
         self.join_request_changes.subscribe()
     }
 
-    pub fn poll_updates(&self) -> broadcast::Receiver<PollUpdate> {
-        self.poll_updates.subscribe()
-    }
-
     pub fn poll_answer_changes(&self) -> broadcast::Receiver<(i64, i32)> {
         self.poll_answer_changes.subscribe()
     }
@@ -492,6 +487,7 @@ impl Telegram {
             .map_err(anyhow::Error::from_boxed)?;
         let mut retry_delay = Duration::from_secs(1);
         let started = SystemTime::now();
+        let own = self.self_id().await.ok().flatten();
         let result = 'listen: loop {
             let result = tokio::select! {
                 _ = stop.changed() => break Ok(()),
@@ -500,7 +496,7 @@ impl Telegram {
             match result {
                 Ok(update) => {
                     retry_delay = Duration::from_secs(1);
-                    self.record_history_change(&update);
+                    self.record_history_change(&update, own);
                     if let Update::NewMessage(message) = &update {
                         let message: &TelegramMessage = message;
                         if let Some(target) = poll_answers::changed_poll(&message.raw) {
@@ -508,7 +504,8 @@ impl Telegram {
                         }
                     }
                     if let enums::Update::MessagePoll(update) = update.raw() {
-                        let _ = self.poll_updates.send(poll_update(update));
+                        let update = poll_update(update);
+                        self.publish_poll_update(update);
                     }
                     if matches!(update.raw(), enums::Update::PeerBlocked(_)) {
                         self.invalidate_blocked();
@@ -635,14 +632,47 @@ impl Telegram {
     }
 
     pub fn history_revision(&self, chat: i64) -> HistoryRevision {
-        let (all, chats) = &*self.history_changes.lock().unwrap();
-        HistoryRevision {
-            all: *all,
-            ..chats.get(&chat).copied().unwrap_or_default()
-        }
+        self.history_changes.lock().unwrap().revision(chat)
     }
 
-    fn record_history_change(&self, update: &Update) {
+    pub fn history_stamp(&self, chat: i64) -> crate::model::HistoryStamp {
+        self.history_changes.lock().unwrap().stamp(chat)
+    }
+
+    pub fn received_updates(&self, chat: i64, from: u64) -> Option<crate::model::ReceivedBatch> {
+        self.history_changes.lock().unwrap().since(chat, from)
+    }
+
+    fn publish_poll_update(&self, update: PollUpdate) {
+        self.history_changes
+            .lock()
+            .unwrap()
+            .publish(crate::model::ReceivedChange::Poll(update));
+        self.changes
+            .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
+    }
+
+    fn publish_poll_response(&self, chat: i64, id: i32, poll: i64, from: u64, update: PollUpdate) {
+        use crate::model::ReceivedChange;
+        let mut state = self.history_changes.lock().unwrap();
+        if state.poll_response_is_current(chat, id, poll, from) {
+            state.publish(ReceivedChange::Poll(update));
+        } else {
+            // The RPC snapshot has no ordering information relative to a pushed
+            // result. Keep the received state and request fresh metadata instead.
+            state.invalidate(
+                Some(chat),
+                true,
+                ReceivedChange::Invalidate { chat: Some(chat) },
+            );
+        }
+        drop(state);
+        self.changes
+            .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
+    }
+
+    fn record_history_change(&self, update: &Update, own: Option<PeerId>) {
+        use crate::model::ReceivedChange;
         let chat = match update {
             Update::NewMessage(message) | Update::MessageEdited(message) => {
                 message.peer_id().bot_api_dialog_id()
@@ -652,35 +682,96 @@ impl Telegram {
                 .and_then(PeerId::channel)
                 .and_then(PeerId::bot_api_dialog_id),
             _ => match update.raw() {
-                enums::Update::PinnedMessages(update) => {
-                    PeerId::from(update.peer.clone()).bot_api_dialog_id()
+                enums::Update::PinnedMessages(value) => {
+                    PeerId::from(value.peer.clone()).bot_api_dialog_id()
                 }
-                enums::Update::PinnedChannelMessages(update) => {
-                    PeerId::channel(update.channel_id).and_then(PeerId::bot_api_dialog_id)
+                enums::Update::PinnedChannelMessages(value) => {
+                    PeerId::channel(value.channel_id).and_then(PeerId::bot_api_dialog_id)
                 }
-                enums::Update::MessageReactions(update) => {
-                    PeerId::from(update.peer.clone()).bot_api_dialog_id()
+                enums::Update::MessageReactions(value) => {
+                    PeerId::from(value.peer.clone()).bot_api_dialog_id()
                 }
                 _ => return,
             },
         };
-        self.invalidate_history(chat, !matches!(update, Update::NewMessage(_)));
+        let profile = self
+            .profile
+            .try_read()
+            .ok()
+            .and_then(|profile| profile.clone());
+        // Projection is synchronous and network-free. Serializing it with publication
+        // keeps concurrently returned poll RPC results after earlier received models.
+        let mut state = self.history_changes.lock().unwrap();
+        let change = match update {
+            Update::NewMessage(message) | Update::MessageEdited(message)
+                if chat.is_some() && own.is_some() =>
+            {
+                let message: &TelegramMessage = message;
+                let preserve_reactions = match &message.raw {
+                    enums::Message::Message(raw) => {
+                        raw.reactions.as_ref().is_none_or(|reactions| {
+                            let enums::MessageReactions::Reactions(raw) = reactions;
+                            raw.min
+                        })
+                    }
+                    enums::Message::Service(raw) => {
+                        raw.reactions.as_ref().is_none_or(|reactions| {
+                            let enums::MessageReactions::Reactions(raw) = reactions;
+                            raw.min
+                        })
+                    }
+                    _ => false,
+                };
+                ReceivedChange::Message {
+                    chat: chat.unwrap(),
+                    message: Box::new(self.message_view(message, own, profile.as_deref())),
+                    is_new: matches!(update, Update::NewMessage(_)),
+                    preserve_reactions,
+                }
+            }
+            Update::MessageDeleted(deletion) => ReceivedChange::Delete {
+                chat,
+                messages: deletion.messages().to_vec(),
+            },
+            _ => match update.raw() {
+                enums::Update::PinnedMessages(value) if chat.is_some() => ReceivedChange::Pinned {
+                    chat: chat.unwrap(),
+                    messages: value.messages.clone(),
+                    pinned: value.pinned,
+                },
+                enums::Update::PinnedChannelMessages(value) if chat.is_some() => {
+                    ReceivedChange::Pinned {
+                        chat: chat.unwrap(),
+                        messages: value.messages.clone(),
+                        pinned: value.pinned,
+                    }
+                }
+                enums::Update::MessageReactions(value) if chat.is_some() => {
+                    let enums::MessageReactions::Reactions(raw) = &value.reactions;
+                    ReceivedChange::Reactions {
+                        chat: chat.unwrap(),
+                        message: value.msg_id,
+                        reactions: project_reactions(&raw.results),
+                        minimal: raw.min,
+                    }
+                }
+                _ => ReceivedChange::Invalidate { chat },
+            },
+        };
+        state.invalidate(chat, !matches!(update, Update::NewMessage(_)), change);
+        drop(state);
+        self.changes
+            .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
     }
 
     fn invalidate_history(&self, chat: Option<i64>, rewritten: bool) {
-        let (all, chats) = &mut *self.history_changes.lock().unwrap();
-        if let Some(chat) = chat
-            && (chats.len() < 512 || chats.contains_key(&chat))
-        {
-            let revision = chats.entry(chat).or_default();
-            revision.chat = revision.chat.wrapping_add(1);
-            if rewritten {
-                revision.rewritten = revision.chat;
-            }
-        } else {
-            *all = all.wrapping_add(1);
-            chats.clear();
-        }
+        self.history_changes.lock().unwrap().invalidate(
+            chat,
+            rewritten,
+            crate::model::ReceivedChange::Invalidate { chat },
+        );
+        self.changes
+            .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
     }
 
     pub async fn chats(&self) -> Result<Vec<Chat>> {
@@ -2634,6 +2725,21 @@ impl Telegram {
         expected: i64,
         options: Vec<Vec<u8>>,
     ) -> Result<Option<PollUpdate>> {
+        let from = self.history_stamp(chat).cursor;
+        let result = self.vote_inner(chat, id, expected, options).await?;
+        if let Some(update) = &result {
+            self.publish_poll_response(chat, id, expected, from, update.clone());
+        }
+        Ok(result)
+    }
+
+    async fn vote_inner(
+        &self,
+        chat: i64,
+        id: i32,
+        expected: i64,
+        options: Vec<Vec<u8>>,
+    ) -> Result<Option<PollUpdate>> {
         use grammers_client::tl::functions::messages::SendVote;
         let peer = self.peer(chat).await?;
         let message = self
@@ -4451,7 +4557,11 @@ fn reaction_counts(message: &TelegramMessage) -> &[enums::ReactionCount] {
 }
 
 fn message_reactions(message: &TelegramMessage) -> Vec<Reaction> {
-    reaction_counts(message)
+    project_reactions(reaction_counts(message))
+}
+
+fn project_reactions(counts: &[enums::ReactionCount]) -> Vec<Reaction> {
+    counts
         .iter()
         .filter_map(|enums::ReactionCount::Count(reaction)| {
             let enums::Reaction::Emoji(emoji) = &reaction.reaction else {

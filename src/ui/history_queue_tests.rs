@@ -9,7 +9,7 @@ fn settle(label: &str, mut ready: impl FnMut() -> bool) {
     assert!(ready(), "History did not settle: {label}");
 }
 
-fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>) {
+pub(super) fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>) {
     let app = crate::application(true);
     app.set_application_id(Some(id));
     app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);

@@ -1,0 +1,477 @@
+use super::*;
+use crate::model::{HistoryStamp, ReceivedBatch, ReceivedChange};
+
+#[cfg(test)]
+pub(super) struct TestSource {
+    pub stamp: Box<dyn Fn(i64) -> HistoryStamp>,
+    pub events: Box<dyn Fn(i64, u64) -> Option<ReceivedBatch>>,
+}
+
+#[derive(Default)]
+pub(super) struct Applied {
+    pub changed: bool,
+    pub reconcile: bool,
+    pub newer: bool,
+    pub older: bool,
+}
+
+impl Applied {
+    fn include(&mut self, next: Self) {
+        self.changed |= next.changed;
+        self.reconcile |= next.reconcile;
+        self.newer |= next.newer;
+        self.older |= next.older;
+    }
+}
+
+fn merge_partial_reactions(old: &[Reaction], mut incoming: Vec<Reaction>) -> Vec<Reaction> {
+    for reaction in &mut incoming {
+        reaction.chosen = old
+            .iter()
+            .any(|old| old.emoji == reaction.emoji && old.chosen);
+    }
+    for chosen in old.iter().filter(|old| old.chosen) {
+        if !incoming.iter().any(|new| new.emoji == chosen.emoji) {
+            incoming.push(chosen.clone());
+        }
+    }
+    incoming
+}
+
+pub(super) fn apply_change(
+    target: Conversation,
+    channel: bool,
+    latest: bool,
+    messages: &mut BTreeMap<i32, Message>,
+    change: &ReceivedChange,
+) -> Applied {
+    let mut applied = Applied::default();
+    match change {
+        ReceivedChange::Message {
+            chat,
+            message,
+            is_new,
+            preserve_reactions,
+        } if *chat == target.chat => {
+            if message.ephemeral {
+                applied.reconcile = true;
+                return applied;
+            }
+            let id = message.id;
+            if target
+                .topic
+                .is_some_and(|topic| message.topic.unwrap_or(GENERAL_TOPIC) != topic)
+            {
+                applied.changed = messages.remove(&id).is_some();
+                return applied;
+            }
+            if !messages.contains_key(&id) {
+                if messages
+                    .first_key_value()
+                    .is_some_and(|(&first, _)| id < first)
+                {
+                    applied.older = true;
+                    return applied;
+                }
+                if !latest && messages.last_key_value().is_none_or(|(&last, _)| id > last) {
+                    applied.newer = *is_new;
+                    return applied;
+                }
+            }
+            let mut message = message.as_ref().clone();
+            if *preserve_reactions && let Some(old) = messages.get(&id) {
+                message.reactions = if message.reactions.is_empty() {
+                    old.reactions.clone()
+                } else {
+                    merge_partial_reactions(&old.reactions, message.reactions)
+                };
+            }
+            if let Some(original) = message
+                .reply_to
+                .and_then(|id| messages.get(&id))
+                .filter(|original| !original.ephemeral)
+            {
+                let source = original.reply_preview();
+                let preview = message.reply_preview.get_or_insert_with(|| source.clone());
+                preview.sender = source.sender;
+                preview.self_authored = source.self_authored;
+            }
+            messages.insert(id, message);
+            applied.changed = true;
+            // Full author/reply metadata is hydrated in the background, after paint.
+            applied.reconcile = true;
+        }
+        ReceivedChange::Delete {
+            chat,
+            messages: deleted,
+        } if *chat == Some(target.chat) || (chat.is_none() && !channel) => {
+            for id in deleted {
+                applied.changed |= messages.remove(id).is_some();
+            }
+            applied.reconcile = applied.changed;
+        }
+        ReceivedChange::Pinned {
+            chat,
+            messages: ids,
+            pinned,
+        } if *chat == target.chat => {
+            for id in ids {
+                if let Some(message) = messages.get_mut(id)
+                    && message.pinned != *pinned
+                {
+                    message.pinned = *pinned;
+                    applied.changed = true;
+                }
+            }
+        }
+        ReceivedChange::Reactions {
+            chat,
+            message,
+            reactions,
+            minimal,
+        } if *chat == target.chat => {
+            if let Some(message) = messages.get_mut(message) {
+                message.reactions = if *minimal {
+                    merge_partial_reactions(&message.reactions, reactions.clone())
+                } else {
+                    reactions.clone()
+                };
+                applied.changed = true;
+                applied.reconcile = *minimal;
+            }
+        }
+        ReceivedChange::Poll(update) => {
+            for message in messages.values_mut() {
+                if let Some(poll) = &mut message.poll {
+                    applied.changed |= update.apply(target.chat, message.id, poll);
+                }
+            }
+        }
+        ReceivedChange::Invalidate { chat } if chat.is_none_or(|chat| chat == target.chat) => {
+            applied.reconcile = true
+        }
+        _ => {}
+    }
+    applied
+}
+
+impl Ui {
+    pub(super) fn has_received_source(&self) -> bool {
+        #[cfg(test)]
+        if self.received_source.borrow().is_some() {
+            return true;
+        }
+        self.client.borrow().is_some()
+    }
+
+    pub(super) fn received_stamp(&self, chat: i64) -> HistoryStamp {
+        #[cfg(test)]
+        if let Some(source) = self.received_source.borrow().as_ref() {
+            return (source.stamp)(chat);
+        }
+        self.client
+            .borrow()
+            .as_ref()
+            .map_or_else(HistoryStamp::default, |client| client.history_stamp(chat))
+    }
+
+    pub(super) fn received_since(&self, chat: i64, from: u64) -> Option<ReceivedBatch> {
+        #[cfg(test)]
+        if let Some(source) = self.received_source.borrow().as_ref() {
+            return (source.events)(chat, from);
+        }
+        self.client.borrow().as_ref()?.received_updates(chat, from)
+    }
+
+    pub(super) fn received_channel(&self, target: Conversation) -> bool {
+        target.topic.is_some()
+            || self
+                .chat_view(target.chat)
+                .is_some_and(|chat| chat.supergroup || chat.broadcast)
+    }
+
+    pub(super) fn apply_received_to_current(self: &Rc<Self>, batch: &ReceivedBatch) -> Applied {
+        let Some(target) = self
+            .conversation()
+            .filter(|target| target.chat == batch.chat)
+        else {
+            return Applied::default();
+        };
+        if !self.loaded.get()
+            || self.received_gap.get()
+            || batch.from > self.history_received_cursor.get()
+        {
+            return Applied {
+                reconcile: true,
+                ..Default::default()
+            };
+        }
+        let mut applied = Applied::default();
+        let latest = !self.has_newer.get() && self.search_anchor.get().is_none();
+        let channel = self.received_channel(target);
+        for update in &batch.updates {
+            if update.cursor <= self.history_received_cursor.get() {
+                continue;
+            }
+            applied.include(apply_change(
+                target,
+                channel,
+                latest,
+                &mut self.messages.borrow_mut(),
+                &update.change,
+            ));
+        }
+        self.history_received_cursor.set(batch.through);
+        self.history_revision.set(batch.revision);
+        self.has_newer.set(self.has_newer.get() || applied.newer);
+        self.has_older.set(self.has_older.get() || applied.older);
+        if applied.reconcile {
+            self.history_refreshed.set(None);
+        } else if self.history_refreshed.get().is_some() {
+            self.history_metadata_revision.set(batch.revision);
+        }
+        applied
+    }
+
+    pub(super) fn accept_poll_response(self: &Rc<Self>, update: PollUpdate) {
+        if self.is_demo.get() {
+            self.apply_poll_update(update);
+        } else if self.client.borrow().is_some() {
+            self.refresh_received_history();
+        }
+    }
+
+    pub(super) fn refresh_received_history(self: &Rc<Self>) {
+        let chat = self.selection.get().unwrap_or(0);
+        let Some(batch) = self.received_since(chat, self.received_cursor.get()) else {
+            self.received_cursor.set(self.received_stamp(chat).cursor);
+            self.history_cache.replace(HistoryCache::default());
+            self.reset_received_history(chat);
+            if self.selection.get().is_some() {
+                self.load_history(None);
+            }
+            return;
+        };
+        let was_bottom =
+            self.history_at_bottom() && !self.has_newer.get() && self.search_anchor.get().is_none();
+        // Cache/answer-list effects are processed even when an RPC already replayed
+        // these events into the selected conversation.
+        for update in &batch.updates {
+            if let ReceivedChange::Poll(poll) = &update.change {
+                self.apply_poll_update_at(poll.clone(), Some(update.cursor), false, false);
+            }
+        }
+        let applied = self.apply_received_to_current(&batch);
+        self.received_cursor.set(batch.through);
+        let visible = !self.split.is_collapsed() || self.split.shows_content();
+        if applied.changed {
+            if visible {
+                self.render_history(was_bottom);
+            } else {
+                self.received_render_pending.set(true);
+            }
+        }
+        if (applied.reconcile || self.history_refreshed.get().is_none())
+            && visible
+            && self.selection.get().is_some()
+        {
+            self.load_history(None);
+        }
+    }
+
+    pub(super) fn reset_received_history(&self, chat: i64) {
+        self.history_received_cursor
+            .set(self.received_stamp(chat).cursor);
+        self.received_gap.set(true);
+        self.history_refreshed.set(None);
+    }
+
+    pub(super) fn replay_received_history(
+        &self,
+        target: Conversation,
+        batch: &ReceivedBatch,
+        latest: bool,
+        messages: &mut BTreeMap<i32, Message>,
+    ) -> Applied {
+        let mut applied = Applied::default();
+        for update in &batch.updates {
+            applied.include(apply_change(
+                target,
+                self.received_channel(target),
+                latest,
+                messages,
+                &update.change,
+            ));
+        }
+        applied
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: i32) -> Message {
+        Message {
+            id,
+            topic: None,
+            reply_to: None,
+            reply_preview: None,
+            ..demo::history(7).remove(0)
+        }
+    }
+
+    fn event(chat: i64, message: Message) -> ReceivedChange {
+        ReceivedChange::Message {
+            chat,
+            message: Box::new(message),
+            is_new: true,
+            preserve_reactions: false,
+        }
+    }
+
+    #[test]
+    fn received_messages_keep_full_bot_markup_and_deduplicate_in_the_right_topic() {
+        let target = Conversation {
+            chat: 1,
+            topic: Some(20),
+        };
+        let mut messages = BTreeMap::new();
+        let mut incoming = message(21);
+        incoming.topic = Some(20);
+        let change = event(1, incoming.clone());
+        assert!(apply_change(target, true, true, &mut messages, &change).changed);
+        assert!(apply_change(target, true, true, &mut messages, &change).changed);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[&21].bot_markup, incoming.bot_markup);
+        assert!(!apply_change(target, true, true, &mut messages, &event(2, message(22))).changed);
+        let mut moved = incoming;
+        moved.topic = Some(30);
+        assert!(apply_change(target, true, true, &mut messages, &event(1, moved)).changed);
+        assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn unread_windows_update_loaded_messages_without_appending_across_a_gap() {
+        let target = Conversation::from(1);
+        let mut messages = BTreeMap::from([(10, message(10)), (11, message(11))]);
+        let newer = apply_change(target, false, false, &mut messages, &event(1, message(80)));
+        assert!(newer.newer && !newer.changed);
+        assert_eq!(messages.len(), 2);
+        let older = apply_change(target, false, false, &mut messages, &event(1, message(2)));
+        assert!(older.older && !older.changed);
+        let mut edited = message(10);
+        edited.text = "Вымышленное изменение".into();
+        assert!(apply_change(target, false, false, &mut messages, &event(1, edited)).changed);
+        assert_eq!(messages[&10].text, "Вымышленное изменение");
+        assert_eq!(messages.len(), 2);
+    }
+
+    #[test]
+    fn global_deletes_cannot_remove_colliding_channel_message_ids() {
+        let change = ReceivedChange::Delete {
+            chat: None,
+            messages: vec![10],
+        };
+        let mut messages = BTreeMap::from([(10, message(10))]);
+        assert!(!apply_change(1.into(), true, true, &mut messages, &change).changed);
+        assert!(apply_change(1.into(), false, true, &mut messages, &change).changed);
+        messages.insert(10, message(10));
+        assert!(
+            !apply_change(
+                1.into(),
+                true,
+                true,
+                &mut messages,
+                &ReceivedChange::Delete {
+                    chat: Some(2),
+                    messages: vec![10]
+                }
+            )
+            .changed
+        );
+        assert!(
+            apply_change(
+                1.into(),
+                true,
+                true,
+                &mut messages,
+                &ReceivedChange::Delete {
+                    chat: Some(1),
+                    messages: vec![10]
+                }
+            )
+            .changed
+        );
+    }
+
+    #[test]
+    fn minimal_reactions_preserve_the_local_choice_and_full_results_can_remove_it() {
+        let mut original = message(10);
+        original.reactions = vec![Reaction {
+            emoji: "👍".into(),
+            count: 2,
+            chosen: true,
+        }];
+        let mut messages = BTreeMap::from([(10, original)]);
+        let change = ReceivedChange::Reactions {
+            chat: 1,
+            message: 10,
+            reactions: vec![Reaction {
+                emoji: "👍".into(),
+                count: 3,
+                chosen: false,
+            }],
+            minimal: true,
+        };
+        assert!(apply_change(1.into(), false, true, &mut messages, &change).reconcile);
+        assert!(messages[&10].reactions[0].chosen);
+        assert_eq!(messages[&10].reactions[0].count, 3);
+        let ReceivedChange::Reactions {
+            chat,
+            message,
+            reactions,
+            ..
+        } = change
+        else {
+            unreachable!()
+        };
+        apply_change(
+            1.into(),
+            false,
+            true,
+            &mut messages,
+            &ReceivedChange::Reactions {
+                chat,
+                message,
+                reactions,
+                minimal: false,
+            },
+        );
+        assert!(!messages[&10].reactions[0].chosen);
+    }
+
+    #[test]
+    fn poll_results_and_message_edits_are_replayed_in_receive_order() {
+        let mut original = message(10);
+        original.poll = demo::poll_message(10, demo::sample_quiz()).poll;
+        let poll_id = original.poll.as_ref().unwrap().id;
+        let mut messages = BTreeMap::from([(10, original.clone())]);
+        let poll = ReceivedChange::Poll(PollUpdate {
+            id: poll_id,
+            target: None,
+            definition: None,
+            results: None,
+            total: Some(12),
+            solution: None,
+            partial: true,
+        });
+        apply_change(1.into(), false, true, &mut messages, &poll);
+        assert_eq!(messages[&10].poll.as_ref().unwrap().total, Some(12));
+        let old_total = original.poll.as_ref().unwrap().total;
+        apply_change(1.into(), false, true, &mut messages, &event(1, original));
+        assert_eq!(messages[&10].poll.as_ref().unwrap().total, old_total);
+        apply_change(1.into(), false, true, &mut messages, &poll);
+        assert_eq!(messages[&10].poll.as_ref().unwrap().total, Some(12));
+    }
+}

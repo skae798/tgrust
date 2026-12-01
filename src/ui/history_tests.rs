@@ -9,7 +9,7 @@ fn settle(label: &str, mut ready: impl FnMut() -> bool) {
     assert!(ready(), "History did not settle: {label}");
 }
 
-fn scene(id: &str, unread: i32) -> (adw::ApplicationWindow, Rc<Ui>) {
+pub(super) fn scene(id: &str, unread: i32) -> (adw::ApplicationWindow, Rc<Ui>) {
     scene_with_count(id, unread, 240)
 }
 
@@ -17,7 +17,7 @@ fn scene_with_count(id: &str, unread: i32, count: i32) -> (adw::ApplicationWindo
     scene_with_count_at_width(id, unread, count, 900)
 }
 
-fn scene_with_count_at_width(
+pub(super) fn scene_with_count_at_width(
     id: &str,
     unread: i32,
     count: i32,
