@@ -297,9 +297,10 @@ impl Ui {
     pub(super) fn load_bot_commands(self: &Rc<Self>, chat: i64) {
         self.bot_menu_request.take();
         self.bot_menu_commands.borrow_mut().clear();
+        self.update_bot_suggestions();
         let bot = self
             .chat_view(chat)
-            .is_some_and(|chat| chat.kind == ChatKind::Bot);
+            .is_some_and(|chat| matches!(chat.kind, ChatKind::Bot | ChatKind::Group));
         self.bot_menu_button.set_visible(bot);
         if !bot {
             self.bot_menu_button.set_popover(None::<&gtk::Popover>);
@@ -309,7 +310,7 @@ impl Ui {
         loading.append(&gtk::Label::new(Some("Загрузка команд…")));
         self.bot_menu_button
             .set_popover(Some(&crate::action_menu::popover(&loading)));
-        self.bot_menu_button.set_sensitive(true);
+        self.update_send_button();
         let client = self.client.borrow().clone();
         let demo = self.is_demo.get();
         let generation = self.generation.get();
@@ -323,7 +324,7 @@ impl Ui {
             let fetch = async move {
                 let profile = if demo { demo::peer_profile(chat).context("Бот недоступен")? }
                     else { client.context("Нет подключения к Telegram")?.peer_profile(chat).await? };
-                anyhow::ensure!(profile.kind == ChatKind::Bot && profile.id == chat, "Бот больше недоступен");
+                anyhow::ensure!(matches!(profile.kind, ChatKind::Bot | ChatKind::Group) && profile.id == chat, "Бот больше недоступен");
                 Ok((profile.bot_commands, profile.bot_menu_kind))
             };
             tokio::select! {
@@ -341,6 +342,8 @@ impl Ui {
             match result {
                 Ok((commands, kind)) => {
                     ui.bot_menu_commands.replace(commands.clone());
+                    ui.update_bot_suggestions();
+                    if commands.is_empty() { content.append(&gtk::Label::new(Some("Боты не прислали команды"))); }
                     if let crate::model::BotMenuKind::WebApp { text, .. } = kind {
                         let web = crate::action_menu::button(&text, "applications-internet-symbolic");
                         web.set_sensitive(false);
@@ -357,7 +360,7 @@ impl Ui {
                             #[weak] ui,
                             #[weak] popover,
                             move |_| {
-                                if !popover.is_mapped() { return; }
+                                if !popover.is_mapped() || ui.generation.get() != generation || ui.conversation() != Some(target) { return; }
                                 popover.popdown();
                                 ui.send_bot_text(target, command.name.clone(), None);
                                 ui.focus_composer();
@@ -373,10 +376,14 @@ impl Ui {
                 }
             }
             let reload = crate::action_menu::button("Обновить команды", "view-refresh-symbolic");
-            reload.connect_clicked(glib::clone!(#[weak] ui, #[weak] popover, move |_| { popover.popdown(); ui.load_bot_commands(chat); }));
+            reload.connect_clicked(glib::clone!(#[weak] ui, #[weak] popover, move |_| {
+                if !popover.is_mapped() || ui.generation.get() != generation || ui.selection.get() != Some(chat) { return; }
+                popover.popdown(); ui.load_bot_commands(chat);
+            }));
             content.append(&reload);
             popover.set_default_widget(initial.as_ref().or(Some(&reload)));
             ui.bot_menu_button.set_popover(Some(&popover));
+            ui.update_send_button();
         });
     }
 
@@ -476,8 +483,7 @@ impl Ui {
             if !ui.bot_send_requests.borrow().get(&target).is_some_and(|request| Rc::ptr_eq(&request.token, &token)) { return; }
             ui.bot_send_requests.borrow_mut().remove(&target);
             if ui.conversation() == Some(target) {
-                ui.bot_menu_button.set_sensitive(true);
-                ui.bot_reply_panel.set_sensitive(true);
+                ui.update_send_button();
             }
             match result {
                 Ok(messages) => {
@@ -629,8 +635,12 @@ impl Ui {
         while let Some(child) = self.bot_reply_panel.first_child() {
             self.bot_reply_panel.remove(&child);
         }
-        self.bot_reply_panel
-            .set_sensitive(!self.bot_send_requests.borrow().contains_key(&target));
+        self.bot_reply_panel.set_sensitive(
+            self.input.is_sensitive()
+                && !self.sending.get()
+                && self.slow_mode_remaining(target.chat).is_none()
+                && !self.bot_send_requests.borrow().contains_key(&target),
+        );
         if let BotMarkup::Reply {
             rows, placeholder, ..
         } = &markup
@@ -775,4 +785,132 @@ fn is_reply_source(message: &Message) -> bool {
             message.bot_markup,
             Some(BotMarkup::Reply { .. } | BotMarkup::Hide { .. } | BotMarkup::ForceReply { .. })
         )
+}
+
+pub(super) fn command_query(text: &str) -> Option<String> {
+    let query = text.strip_prefix('/')?;
+    (query.len() <= 65
+        && query
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'@')
+        && query.bytes().filter(|byte| *byte == b'@').count() <= 1)
+        .then(|| text.to_ascii_lowercase())
+}
+
+impl Ui {
+    pub(super) fn install_bot_suggestion_navigation(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_name(Some("bot-suggestion-navigation"));
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                use gtk::gdk::Key;
+                if key == Key::Escape {
+                    ui.bot_suggestion_scroll.set_visible(false);
+                    ui.input.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+                if !matches!(key, Key::Up | Key::Down) {
+                    return glib::Propagation::Proceed;
+                }
+                let row = ui
+                    .bot_suggestions
+                    .root()
+                    .and_then(|root| root.focus())
+                    .and_then(|focus| focus.ancestor(gtk::ListBoxRow::static_type()))
+                    .and_downcast::<gtk::ListBoxRow>();
+                let Some(row) = row else {
+                    return glib::Propagation::Proceed;
+                };
+                if key == Key::Up && row.index() == 0 {
+                    ui.input.grab_focus();
+                } else {
+                    let next = row.index() + if key == Key::Up { -1 } else { 1 };
+                    if let Some(button) = ui
+                        .bot_suggestions
+                        .row_at_index(next)
+                        .and_then(|row| row.child())
+                    {
+                        button.grab_focus();
+                    }
+                }
+                glib::Propagation::Stop
+            }
+        ));
+        self.bot_suggestions.add_controller(keys);
+    }
+
+    pub(super) fn focus_bot_suggestion(&self) -> bool {
+        self.bot_suggestions
+            .first_child()
+            .and_then(|row| row.first_child())
+            .is_some_and(|button| button.grab_focus())
+    }
+
+    pub(super) fn update_bot_suggestions(self: &Rc<Self>) {
+        while let Some(row) = self.bot_suggestions.first_child() {
+            self.bot_suggestions.remove(&row);
+        }
+        self.bot_suggestion_scroll.set_visible(false);
+        if !self.input.is_sensitive() {
+            return;
+        }
+        let original = editor_text(&self.input.buffer());
+        let Some(query) = command_query(&original.text) else {
+            return;
+        };
+        let Some(target) = self.conversation() else {
+            return;
+        };
+        let generation = self.generation.get();
+        for command in self
+            .bot_menu_commands
+            .borrow()
+            .iter()
+            .filter(|command| command.name.to_ascii_lowercase().starts_with(&query))
+            .take(8)
+        {
+            let button = crate::action_menu::button(
+                &format!("{} · {}", command.name, command.description),
+                "system-run-symbolic",
+            );
+            button.set_widget_name(&format!(
+                "bot-suggestion-{}",
+                command.name.trim_start_matches('/')
+            ));
+            let row = gtk::ListBoxRow::builder()
+                .child(&button)
+                .activatable(false)
+                .selectable(false)
+                .build();
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[strong]
+                command,
+                #[strong]
+                original,
+                move |button| {
+                    if !button.is_mapped()
+                        || !button.is_ancestor(&ui.bot_suggestions)
+                        || ui.generation.get() != generation
+                        || ui.conversation() != Some(target)
+                        || !ui.input.is_sensitive()
+                        || editor_text(&ui.input.buffer()) != original
+                    {
+                        return;
+                    }
+                    ui.input.buffer().set_text(&format!("{} ", command.name));
+                    ui.input.grab_focus();
+                }
+            ));
+            self.bot_suggestions.append(&row);
+        }
+        self.bot_suggestion_scroll
+            .set_visible(self.bot_suggestions.first_child().is_some());
+    }
 }

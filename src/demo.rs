@@ -268,6 +268,14 @@ pub fn peer_profile(id: i64) -> Option<PeerProfile> {
                     description: description.into(),
                 })
                 .collect()
+        } else if id == 1 || id == FORUM_CHAT {
+            ["project_bot", "planner_bot"]
+                .into_iter()
+                .map(|bot| BotCommand {
+                    name: format!("/help@{bot}"),
+                    description: format!("Справка {bot}"),
+                })
+                .collect()
         } else {
             Vec::new()
         },

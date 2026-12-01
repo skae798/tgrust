@@ -369,11 +369,92 @@ impl super::Telegram {
     }
 }
 
+pub(super) fn group_commands(
+    infos: Vec<enums::BotInfo>,
+    username: impl Fn(i64) -> Option<String>,
+) -> Vec<crate::model::BotCommand> {
+    let mut commands = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for info in infos {
+        let enums::BotInfo::Info(raw) = &info;
+        let Some((id, name)) = raw
+            .user_id
+            .and_then(|id| username(id).map(|name| (id, name)))
+        else {
+            continue;
+        };
+        if name.is_empty()
+            || name.len() > 32
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            continue;
+        }
+        for mut command in super::bot_commands(id, Some(info)) {
+            command.name.push('@');
+            command.name.push_str(&name);
+            if seen.insert(command.name.to_ascii_lowercase()) {
+                commands.push(command);
+            }
+        }
+    }
+    commands
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::types;
     use super::*;
     use crate::model::{BotButtonAction, BotButtonStyle};
+
+    #[test]
+    fn group_commands_address_each_bot_and_skip_unknown_or_invalid_aliases() {
+        let info = |id| {
+            types::BotInfo {
+                has_preview_medias: false,
+                user_id: Some(id),
+                description: None,
+                description_photo: None,
+                description_document: None,
+                commands: Some(vec![
+                    types::BotCommand {
+                        command: "help".into(),
+                        description: "Помощь".into(),
+                        ephemeral: false,
+                    }
+                    .into(),
+                ]),
+                menu_button: None,
+                privacy_policy_url: None,
+                app_settings: None,
+                verifier_settings: None,
+            }
+            .into()
+        };
+        let commands =
+            group_commands(
+                vec![info(1), info(2), info(3), info(4), info(1)],
+                |id| match id {
+                    1 => Some("ProjectBot".into()),
+                    2 => Some("planner_bot".into()),
+                    3 => Some("bad@alias".into()),
+                    _ => None,
+                },
+            );
+        assert_eq!(
+            commands
+                .iter()
+                .map(|command| command.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "/start@ProjectBot",
+                "/help@ProjectBot",
+                "/start@planner_bot",
+                "/help@planner_bot"
+            ]
+        );
+    }
 
     #[test]
     fn inline_rows_keep_binary_callback_data_url_copy_and_server_disabled_state() {

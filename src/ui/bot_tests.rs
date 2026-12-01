@@ -10,6 +10,20 @@ fn settle(mut ready: impl FnMut() -> bool) {
     assert!(ready(), "Bot UI did not settle");
 }
 
+fn capture(window: &adw::ApplicationWindow, ui: &Ui, name: &str) {
+    if std::env::var_os("TGRUST_UI_SCREENSHOT_DIR").is_none() {
+        return;
+    }
+    settle(|| !ui.root.is_transition_running());
+    let painted = Rc::new(Cell::new(false));
+    after_layout(window, {
+        let painted = painted.clone();
+        move || painted.set(true)
+    });
+    settle(|| painted.get());
+    super::menu_tests::snapshot(window, name);
+}
+
 fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
     if widget.widget_name() == name {
         return Some(widget.clone());
@@ -124,7 +138,7 @@ fn bot_inline_buttons_are_visible_clickable_and_keep_the_draft() {
             .unwrap()
             .emit_clicked();
         assert_eq!(*links.borrow(), ["https://example.org/".to_owned()]);
-        super::menu_tests::snapshot(&window, "bot-inline-controls");
+        capture(&window, &ui, "bot-inline-controls");
         window.close();
     });
 }
@@ -316,7 +330,7 @@ fn bot_command_menu_sends_separately_and_retains_history_and_draft() {
                 .count(),
             1
         );
-        ui.show_chat(1, None);
+        ui.show_chat(2, None);
         assert!(!ui.bot_menu_button.is_visible());
         window.close();
     });
@@ -491,6 +505,272 @@ fn latest_bot_keyboard_metadata_keeps_an_older_unread_window_intact() {
         assert!(ui.has_newer.get());
         assert_eq!(ui.unread_boundary.get(), Some(1));
         assert_eq!(editor_text(&ui.input.buffer()).text, "Несвязанный черновик");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn slash_suggestions_complete_a_command_and_follow_the_current_chat() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotSlashSuggestions");
+        settle(|| !ui.bot_menu_commands.borrow().is_empty());
+        ui.input.buffer().set_text("/he");
+        settle(|| named(&root, "bot-suggestion-help").is_some_and(|button| button.is_mapped()));
+        let suggestion = named(&root, "bot-suggestion-help")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        ui.input.grab_focus();
+        let keys = ui
+            .input
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(|object| object.ok()?.downcast::<gtk::EventControllerKey>().ok())
+            .find(|keys| keys.name().as_deref() == Some("composer-send-keys"))
+            .unwrap();
+        assert!(keys.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &gtk::gdk::Key::Down,
+                &0u32,
+                &gtk::gdk::ModifierType::empty()
+            ]
+        ));
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(suggestion.clone().upcast())
+        );
+        let navigation = ui
+            .bot_suggestions
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(|object| object.ok()?.downcast::<gtk::EventControllerKey>().ok())
+            .find(|keys| keys.name().as_deref() == Some("bot-suggestion-navigation"))
+            .unwrap();
+        assert!(navigation.emit_by_name::<bool>(
+            "key-pressed",
+            &[&gtk::gdk::Key::Up, &0u32, &gtk::gdk::ModifierType::empty()]
+        ));
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(ui.input.clone().upcast())
+        );
+        assert!(keys.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &gtk::gdk::Key::Down,
+                &0u32,
+                &gtk::gdk::ModifierType::empty()
+            ]
+        ));
+        assert!(navigation.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &gtk::gdk::Key::Escape,
+                &0u32,
+                &gtk::gdk::ModifierType::empty()
+            ]
+        ));
+        assert!(!ui.bot_suggestion_scroll.is_visible());
+        assert_eq!(editor_text(&ui.input.buffer()).text, "/he");
+        ui.update_bot_suggestions();
+        settle(|| named(&root, "bot-suggestion-help").is_some_and(|button| button.is_mapped()));
+        let suggestion = named(&root, "bot-suggestion-help")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        capture(&window, &ui, "bot-slash-commands");
+        suggestion.emit_clicked();
+        assert_eq!(editor_text(&ui.input.buffer()).text, "/help ");
+        assert!(
+            ui.bot_send_requests.borrow().is_empty(),
+            "Completion sent a message before confirmation"
+        );
+        ui.show_chat(2, None);
+        ui.input.buffer().set_text("/he");
+        assert!(!suggestion.is_mapped());
+        suggestion.emit_clicked();
+        assert_eq!(editor_text(&ui.input.buffer()).text, "/he");
+        ui.show_chat(7, None);
+        assert_eq!(editor_text(&ui.input.buffer()).text, "/help ");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn group_command_menu_sends_to_the_chosen_bot_without_consuming_a_draft() {
+    gtk::test_synced(|| {
+        let (window, ui, _root) = scene("io.github.skae798.tgrust.GroupBotCommands");
+        ui.show_chat(1, None);
+        ui.input.buffer().set_text("Черновик группы");
+        settle(|| ui.bot_menu_commands.borrow().len() == 2);
+        assert!(ui.bot_menu_button.is_visible());
+        ui.bot_menu_button.popup();
+        let popover = ui.bot_menu_button.popover().unwrap();
+        settle(|| popover.is_mapped());
+        let first = named(popover.upcast_ref(), "bot-command-help@project_bot")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(named(popover.upcast_ref(), "bot-command-help@planner_bot").is_some());
+        first.emit_clicked();
+        settle(|| {
+            ui.bot_send_requests.borrow().is_empty()
+                && ui
+                    .messages
+                    .borrow()
+                    .values()
+                    .any(|message| message.outgoing && message.text == "/help@project_bot")
+        });
+        assert!(
+            !ui.messages
+                .borrow()
+                .values()
+                .any(|message| message.outgoing && message.text == "/help@planner_bot")
+        );
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик группы");
+        window.close();
+    });
+}
+
+#[test]
+fn slash_completion_only_accepts_a_single_command_token() {
+    use super::bot_controls::command_query;
+    for invalid in [
+        "hello /help",
+        "/help arg",
+        "/help\n",
+        "/помощь",
+        "/help@one@two",
+    ] {
+        assert!(command_query(invalid).is_none());
+    }
+    assert_eq!(
+        command_query("/He@Project_Bot").as_deref(),
+        Some("/he@project_bot")
+    );
+    assert_eq!(command_query("/").as_deref(), Some("/"));
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn group_bot_command_stays_in_the_selected_forum_topic() {
+    gtk::test_synced(|| {
+        let (window, ui, _root) = scene("io.github.skae798.tgrust.TopicBotCommands");
+        let chat = demo::FORUM_CHAT;
+        let topic = demo::ForumTopics::for_chat(chat).topic(100).unwrap();
+        ui.show_conversation(ui.chat_view(chat).unwrap(), Some(topic), None);
+        ui.input.buffer().set_text("Черновик темы");
+        settle(|| ui.bot_menu_commands.borrow().len() == 2);
+        ui.bot_menu_button.popup();
+        let popover = ui.bot_menu_button.popover().unwrap();
+        settle(|| popover.is_mapped());
+        named(popover.upcast_ref(), "bot-command-help@planner_bot")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        settle(|| {
+            ui.bot_send_requests.borrow().is_empty()
+                && ui
+                    .demo_messages
+                    .borrow()
+                    .get(&chat)
+                    .is_some_and(|messages| {
+                        messages
+                            .iter()
+                            .any(|message| message.outgoing && message.text == "/help@planner_bot")
+                    })
+        });
+        let outgoing = ui
+            .demo_messages
+            .borrow()
+            .get(&chat)
+            .unwrap()
+            .iter()
+            .find(|message| message.outgoing && message.text == "/help@planner_bot")
+            .unwrap()
+            .clone();
+        assert_eq!(outgoing.topic, Some(100));
+        assert_eq!(
+            ui.conversation(),
+            Some(Conversation {
+                chat,
+                topic: Some(100)
+            })
+        );
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик темы");
+        assert!(
+            ui.demo_messages
+                .borrow()
+                .get(&chat)
+                .unwrap()
+                .iter()
+                .any(|message| message.topic == Some(200))
+        );
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_text_controls_follow_chat_write_permissions() {
+    gtk::test_synced(|| {
+        let (window, ui, _root) = scene("io.github.skae798.tgrust.BotWritePermissions");
+        settle(|| {
+            ui.bot_menu_request.borrow().is_none() && ui.bot_reply_request.borrow().is_none()
+        });
+        ui.input.buffer().set_text("/he");
+        assert!(ui.bot_menu_button.is_sensitive());
+        ui.set_chat_writability(false);
+        assert!(!ui.bot_menu_button.is_sensitive());
+        assert!(!ui.bot_reply_panel.is_sensitive());
+        assert!(!ui.bot_suggestion_scroll.is_sensitive());
+        ui.set_chat_writability(true);
+        assert!(ui.bot_menu_button.is_sensitive());
+        assert!(ui.bot_reply_panel.is_sensitive());
+        assert_eq!(editor_text(&ui.input.buffer()).text, "/he");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn stale_bot_menu_refresh_cannot_clear_commands_in_the_new_chat() {
+    gtk::test_synced(|| {
+        let (window, ui, _root) = scene("io.github.skae798.tgrust.BotMenuStaleRefresh");
+        settle(|| !ui.bot_menu_commands.borrow().is_empty());
+        let popover = ui.bot_menu_button.popover().unwrap();
+        let old_command = named(popover.upcast_ref(), "bot-command-help").unwrap();
+        let old_reload = old_command
+            .parent()
+            .unwrap()
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        ui.show_chat(1, None);
+        settle(|| ui.bot_menu_commands.borrow().len() == 2);
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .all(|command| command.name.contains('@'))
+        );
+        old_reload.emit_clicked();
+        assert_eq!(
+            ui.bot_menu_commands.borrow().len(),
+            2,
+            "A detached refresh cleared the new chat's commands"
+        );
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .all(|command| command.name.contains('@'))
+        );
         window.close();
     });
 }
