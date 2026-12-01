@@ -170,6 +170,7 @@ pub fn peer_profile(id: i64) -> Option<PeerProfile> {
             addresses: None,
             group_permissions: None,
             forum_mode: None,
+            bot_menu_kind: crate::model::BotMenuKind::Commands,
             bot_commands: Vec::new(),
         });
     }
@@ -258,12 +259,21 @@ pub fn peer_profile(id: i64) -> Option<PeerProfile> {
             linked_discussion: false,
             hidden_history: false,
         }),
+        bot_menu_kind: crate::model::BotMenuKind::Commands,
         bot_commands: if id == 7 {
             [("/start", "Запустить бота"), ("/help", "Показать справку")]
                 .into_iter()
                 .map(|(name, description)| BotCommand {
                     name: name.into(),
                     description: description.into(),
+                })
+                .collect()
+        } else if id == 1 || id == FORUM_CHAT {
+            ["project_bot", "planner_bot"]
+                .into_iter()
+                .map(|bot| BotCommand {
+                    name: format!("/help@{bot}"),
+                    description: format!("Справка {bot}"),
                 })
                 .collect()
         } else {
@@ -341,6 +351,7 @@ pub fn created_profile(id: i64, draft: &NewChatDraft) -> PeerProfile {
             linked_discussion: false,
             hidden_history: false,
         }),
+        bot_menu_kind: crate::model::BotMenuKind::Commands,
         bot_commands: Vec::new(),
     }
 }
@@ -1418,13 +1429,71 @@ pub fn history(chat: i64) -> Vec<Message> {
             edited: false,
             ephemeral: false,
             album: None,
+            bot_markup: None,
         })
         .collect();
+    if chat == 7 {
+        use crate::model::{BotButton, BotButtonAction, BotButtonStyle, BotMarkup};
+        let button = |text: &str, action| BotButton {
+            text: text.into(),
+            action,
+            style: BotButtonStyle::Default,
+            icon: None,
+        };
+        messages[0].bot_markup = Some(BotMarkup::Inline {
+            force_reply: false,
+            rows: vec![
+                vec![
+                    button(
+                        "Проверить действие",
+                        BotButtonAction::Callback {
+                            data: vec![0, 255, 1],
+                            requires_password: false,
+                        },
+                    ),
+                    button(
+                        "Показать сообщение",
+                        BotButtonAction::Callback {
+                            data: vec![2],
+                            requires_password: false,
+                        },
+                    ),
+                ],
+                vec![
+                    button(
+                        "Скопировать код",
+                        BotButtonAction::CopyText("DEMO-CODE".into()),
+                    ),
+                    button(
+                        "Сайт проекта",
+                        BotButtonAction::Url("https://example.org".into()),
+                    ),
+                ],
+            ],
+        });
+        let mut keyboard = messages[0].clone();
+        keyboard.id = 2;
+        keyboard.text = "Можно выбрать текстовый ответ; ваш черновик сохранится".into();
+        keyboard.bot_markup = Some(BotMarkup::Reply {
+            rows: vec![vec![
+                button("Статус", BotButtonAction::SendText),
+                button("Помощь", BotButtonAction::SendText),
+            ]],
+            resize: true,
+            single_use: false,
+            selective: false,
+            persistent: true,
+            force_reply: false,
+            placeholder: Some("Действия демонстрационного бота".into()),
+        });
+        messages.push(keyboard);
+    }
     if chat == 3 {
         let template = messages[0].clone();
         messages.extend((2..=4).map(|id| Message {
             id,
             album: Some(300),
+            bot_markup: None,
             text: if id == 2 {
                 "Альбом: портретный и широкие кадры".into()
             } else {
@@ -1595,6 +1664,7 @@ pub fn poll_message(id: i32, draft: PollDraft) -> Message {
         edited: false,
         ephemeral: false,
         album: None,
+        bot_markup: None,
     }
 }
 
