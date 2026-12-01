@@ -4,6 +4,7 @@ mod chat_addresses;
 mod create_chat;
 mod desktop_notifications;
 mod history_window;
+pub(crate) mod playback_chunk;
 mod poll_voters;
 pub(crate) use desktop_notifications::NotificationFilter;
 use desktop_notifications::{PendingNotification, notification_for};
@@ -2829,7 +2830,7 @@ impl Telegram {
         let expected = media.size().context("Неизвестен размер медиа")? as u64;
         if !whole && kind != PlayableMedia::Voice {
             let telegram = self.clone();
-            let cached = Arc::new(Mutex::new(media));
+            let cached = Arc::new(Mutex::new(playback_chunk::Cached::new(media)));
             let stream = crate::media_stream::StreamSource::new(
                 expected,
                 kind,
@@ -2893,32 +2894,26 @@ impl Telegram {
         id: i32,
         index: i32,
         block_size: i32,
-        cached: &Mutex<Media>,
+        cached: &Mutex<playback_chunk::Cached<Media>>,
     ) -> Result<bytes::Bytes> {
-        let mut media = cached.lock().await;
-        for attempt in 0..2 {
-            let mut chunk = self
-                .client
-                .iter_download(&*media)
-                .chunk_size(block_size)
-                .skip_chunks(index);
-            match chunk.next().await {
-                Ok(Some(bytes)) => return Ok(bytes.into()),
-                Ok(None) => bail!("Фрагмент вложения недоступен"),
-                Err(error) if attempt == 0 && expired_file_reference(&error) => {
-                    let refreshed = self.attachment_media(peer, id).await?;
-                    ensure!(
-                        attachment_id(&refreshed) == attachment_id(&media)
-                            && refreshed.size() == media.size()
-                            && playable_media(&refreshed) == playable_media(&media),
-                        "Медиа в сообщении изменилось"
-                    );
-                    *media = refreshed;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        unreachable!()
+        playback_chunk::fetch(
+            cached,
+            |media| async move {
+                self.client
+                    .iter_download(&media)
+                    .chunk_size(block_size)
+                    .skip_chunks(index)
+                    .next()
+                    .await
+            },
+            || self.attachment_media(peer, id),
+            |refreshed, original| {
+                attachment_id(refreshed) == attachment_id(original)
+                    && refreshed.size() == original.size()
+                    && playable_media(refreshed) == playable_media(original)
+            },
+        )
+        .await
     }
 
     pub async fn photo_preview(&self, chat: i64, id: i32) -> Result<Vec<u8>> {
