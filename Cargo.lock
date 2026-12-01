@@ -928,6 +928,9 @@ checksum = "eb4da570f8dbcea3e0d0a1746240045555bacc56b4d57d3a81204ee0e84736bd"
 dependencies = [
  "grammers-tl-gen",
  "grammers-tl-parser",
+ "serde",
+ "serde_bytes",
+ "serde_derive",
 ]
 
 [[package]]
@@ -2666,6 +2669,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_bytes"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
+dependencies = [
+ "serde",
+ "serde_core",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2954,6 +2967,7 @@ dependencies = [
  "flate2",
  "grammers-client",
  "grammers-session",
+ "grammers-tl-types",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-pbutils",
@@ -2963,6 +2977,7 @@ dependencies = [
  "libadwaita",
  "qrcodegen",
  "rlottie",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",

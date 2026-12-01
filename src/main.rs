@@ -4,6 +4,8 @@ mod admin_log;
 mod audio;
 mod blocked;
 mod chat_addresses;
+mod chat_export;
+mod chat_export_dialog;
 mod chat_management;
 mod contact_picker;
 mod contacts;
