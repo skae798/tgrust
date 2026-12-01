@@ -12,6 +12,7 @@ mod history_tests;
 mod menu_tests;
 mod poll_answers;
 mod send_attempts;
+mod update_delivery;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1772,7 +1773,7 @@ impl Ui {
                 }
             },
         );
-        let mut changes = client.changes();
+        let changes = client.changes();
         let options_client = client.clone();
         self.job(
             async move { Ok(options_client.poll_answer_limits().await) },
@@ -1865,20 +1866,8 @@ impl Ui {
         });
 
         let (notify, mut notifications) = tokio::sync::mpsc::channel(1);
-        let mut stop = self.stop.clone();
-        self.runtime.spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = stop.changed() => break,
-                    change = changes.changed() => {
-                        if change.is_err() { break; }
-                        tokio::time::sleep(Duration::from_millis(700)).await;
-                        let status = *changes.borrow_and_update();
-                        if notify.send(status).await.is_err() { break; }
-                    }
-                }
-            }
-        });
+        self.runtime
+            .spawn(update_delivery::forward(changes, self.stop.clone(), notify));
 
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
