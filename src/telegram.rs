@@ -2,6 +2,7 @@ mod admin_log;
 mod admin_log_copy;
 mod bot_controls;
 mod chat_addresses;
+mod chat_export;
 mod create_chat;
 mod desktop_notifications;
 pub(crate) mod history_updates;
