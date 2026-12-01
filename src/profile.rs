@@ -26,6 +26,7 @@ pub struct ProfileContext {
     pub avatar: AvatarLoader,
     pub set_blocked: BlockAction,
     pub edit: Box<dyn Fn()>,
+    pub export: Box<dyn Fn()>,
     pub edit_chat: Box<dyn Fn(ChatInfo, ChatInfo) -> EditFuture>,
     pub edit_addresses:
         Box<dyn Fn(ChatAddresses, ChatAddresses) -> crate::chat_addresses::EditAddressesFuture>,
@@ -57,6 +58,7 @@ struct ProfileDialog {
     task: RefCell<Option<tokio::task::AbortHandle>>,
     closed: Cell<bool>,
     edit_requested: Cell<bool>,
+    export_requested: Cell<bool>,
     selected_command: RefCell<Option<String>>,
     dialog: glib::WeakRef<adw::Dialog>,
 }
@@ -124,6 +126,7 @@ pub fn open(window: &adw::ApplicationWindow, context: ProfileContext) -> adw::Di
         task: RefCell::new(None),
         closed: Cell::new(false),
         edit_requested: Cell::new(false),
+        export_requested: Cell::new(false),
         selected_command: RefCell::new(None),
         dialog: dialog.downgrade(),
     });
@@ -137,6 +140,9 @@ pub fn open(window: &adw::ApplicationWindow, context: ProfileContext) -> adw::Di
         state.closed.set(true);
         if let Some(task) = state.task.take() {
             task.abort();
+        }
+        if state.export_requested.get() {
+            (state.context.export)();
         }
         if state.edit_requested.get() {
             (state.context.edit)();
@@ -284,6 +290,20 @@ impl ProfileDialog {
         };
         self.body.append(&details);
         self.add_management(&profile, member_row.as_ref());
+        if matches!(
+            profile.kind,
+            ChatKind::Contact | ChatKind::User | ChatKind::Bot
+        ) {
+            let export = self.action(0, "Сохранить переписку", "document-save-symbolic");
+            export.connect_clicked(glib::clone!(
+                #[weak(rename_to = state)]
+                self,
+                move |_| if let Some(dialog) = state.dialog.upgrade() {
+                    state.export_requested.set(true);
+                    dialog.close();
+                }
+            ));
+        }
         if profile.is_self {
             let edit = self.action(0, "Редактировать профиль", "document-edit-symbolic");
             edit.connect_clicked(glib::clone!(
