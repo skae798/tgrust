@@ -124,3 +124,8 @@ scale.waveform-position slider {
   min-height: 0;
   border-radius: 0;
 }
+
+.bot-keyboard button {
+  min-width: 0;
+  padding: 6px;
+}

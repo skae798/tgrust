@@ -1,4 +1,5 @@
 mod admin_log;
+mod bot_controls;
 mod chat_addresses;
 mod create_chat;
 mod desktop_notifications;
@@ -857,6 +858,8 @@ impl Telegram {
                 profile.about = full.about.unwrap_or_default();
                 profile.blocked = (!profile.is_self).then_some(full.blocked);
                 if profile.kind == ChatKind::Bot {
+                    profile.bot_menu_kind =
+                        bot_controls::menu_kind(full.id, full.bot_info.as_ref());
                     profile.bot_commands = bot_commands(full.id, full.bot_info);
                 }
             }
@@ -864,7 +867,32 @@ impl Telegram {
             return Ok(profile);
         }
         let result = self.full_chat(reference).await?;
+        let infos = match &result.full_chat {
+            enums::ChatFull::Full(full) => full.bot_info.clone().unwrap_or_default(),
+            enums::ChatFull::ChannelFull(full) => full.bot_info.clone(),
+            _ => Vec::new(),
+        };
+        let commands = bot_controls::group_commands(infos, |id| {
+            result.users.iter().find_map(|user| {
+                let enums::User::User(user) = user else {
+                    return None;
+                };
+                if user.id != id || !user.bot || user.deleted {
+                    return None;
+                }
+                user.usernames
+                    .iter()
+                    .flatten()
+                    .find_map(|enums::Username::Username(name)| {
+                        name.active.then(|| name.username.clone())
+                    })
+                    .or_else(|| user.username.clone())
+            })
+        });
         let mut profile = self.chat_profile_view(reference, result.chats)?;
+        if profile.kind == ChatKind::Group {
+            profile.bot_commands = commands;
+        }
         match result.full_chat {
             enums::ChatFull::Full(full) => {
                 profile.about = full.about;
@@ -3655,6 +3683,7 @@ fn peer_profile_view(peer: &Peer) -> Result<PeerProfile> {
         addresses: None,
         group_permissions: group_permissions::group_permissions(peer).map(|(settings, _)| settings),
         forum_mode: None,
+        bot_menu_kind: crate::model::BotMenuKind::Commands,
         bot_commands: Vec::new(),
     };
     let channel = match peer {
@@ -4130,6 +4159,7 @@ fn message_view(
         pinned: message.pinned(),
         reactions: message_reactions(message),
         album: message.grouped_id(),
+        bot_markup: bot_controls::message_markup(message),
         edited: message.edit_date().is_some() && !message.edit_hide(),
         ephemeral: matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_some())
             || match message.media() {
