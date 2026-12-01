@@ -676,10 +676,10 @@ pub fn invite_members(
         .collect())
 }
 
-pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>) -> AdminLogPage {
+pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>, epoch: i64) -> AdminLogPage {
     use AdminLogFilter as F;
     let query_text = query.text.to_lowercase();
-    let now = now();
+    let now = epoch;
     let entries = (1..=43)
         .rev()
         .filter(|&id| chat == 3 && before.is_none_or(|before| id < before))
@@ -742,17 +742,36 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>) -> AdminL
             (matches_text
                 && (query.filter == F::All || filter == query.filter)
                 && query.actor.is_none_or(|value| value == actor))
-            .then(|| AdminLogEntry {
-                id,
-                date: i32::try_from(now - (44 - id) * 60).unwrap_or_default(),
-                actor: AdminLogActor {
-                    filter_id: Some(actor),
-                    name: name.to_owned(),
-                    avatar: (actor == 1 && id != 2).then_some(OWN_AVATAR),
-                },
-                action: action.to_owned(),
-                subject,
-                details,
+            .then(|| {
+                let date = i32::try_from(now - (44 - id) * 60).unwrap_or_default();
+                let deleted_text = (id == 41).then(|| {
+                    let text = details.clone().unwrap_or_default();
+                    crate::model::DeletedTextCopy {
+                        target: chat.into(),
+                        event: id,
+                        message: 1000 + id as i32,
+                        date,
+                        preview: text.clone(),
+                        text,
+                        entities: grammers_client::tl::Serializable::to_bytes(&Vec::<
+                            grammers_client::tl::enums::MessageEntity,
+                        >::new(
+                        )),
+                    }
+                });
+                AdminLogEntry {
+                    id,
+                    date,
+                    actor: AdminLogActor {
+                        filter_id: Some(actor),
+                        name: name.to_owned(),
+                        avatar: (actor == 1 && id != 2).then_some(OWN_AVATAR),
+                    },
+                    action: action.to_owned(),
+                    subject,
+                    deleted_text,
+                    details,
+                }
             })
         })
         .take(ADMIN_LOG_PAGE_SIZE)

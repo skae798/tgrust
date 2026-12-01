@@ -151,7 +151,9 @@ mod tests {
                 let (_changes, receive) = watch::channel(UpdateStatus::default());
                 let (_stop, stopping) = watch::channel(stopped);
                 let (notify, notifications) = mpsc::channel(1);
-                drop(notifications);
+                if !stopped {
+                    drop(notifications);
+                }
                 tokio::time::timeout(
                     Duration::from_millis(250),
                     forward(receive, stopping, notify),

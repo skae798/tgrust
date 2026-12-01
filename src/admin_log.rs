@@ -1,3 +1,6 @@
+mod copy;
+pub use copy::CopyContext;
+
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +24,7 @@ pub struct AdminLogContext {
     pub runtime: Handle,
     pub load: Box<dyn Fn(AdminLogQuery, Option<i64>) -> LoadFuture>,
     pub avatar: AvatarLoader,
+    pub copy: Option<CopyContext>,
 }
 
 const FILTERS: [(AdminLogFilter, &str); 8] = {
@@ -82,6 +86,8 @@ pub fn open(anchor: &gtk::Button, context: AdminLogContext) {
 
     let state = Rc::new(Log {
         context,
+        dialog: dialog.downgrade(),
+        copies: copy::Copies::default(),
         search,
         filters,
         selected_actor,
@@ -136,6 +142,7 @@ pub fn open(anchor: &gtk::Button, context: AdminLogContext) {
         move |_| {
             state.closed.set(true);
             state.cancel();
+            state.cancel_copies();
         }
     });
     state.load();
@@ -145,6 +152,8 @@ pub fn open(anchor: &gtk::Button, context: AdminLogContext) {
 
 struct Log {
     context: AdminLogContext,
+    dialog: glib::WeakRef<adw::Dialog>,
+    copies: copy::Copies,
     search: gtk::SearchEntry,
     filters: gtk::DropDown,
     selected_actor: gtk::Box,
@@ -288,7 +297,8 @@ impl Log {
                 ));
                 button
             });
-        if let Some(details) = entry.details {
+        let copy = self.copy_button(entry.deleted_text);
+        if entry.details.is_some() || copy.is_some() {
             let row = adw::ExpanderRow::builder()
                 .use_markup(false)
                 .title(&entry.action)
@@ -300,13 +310,20 @@ impl Log {
             if let Some(button) = actor_filter {
                 row.add_suffix(&button);
             }
-            let label = text(true);
-            label.set_text(&details);
-            label.set_margin_top(12);
-            label.set_margin_bottom(12);
-            label.set_margin_start(12);
-            label.set_margin_end(12);
-            row.add_row(&label);
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            body.set_margin_top(12);
+            body.set_margin_bottom(12);
+            body.set_margin_start(12);
+            body.set_margin_end(12);
+            if let Some(details) = entry.details {
+                let label = text(true);
+                label.set_text(&details);
+                body.append(&label);
+            }
+            if let Some(copy) = copy {
+                body.append(&copy);
+            }
+            row.add_row(&body);
             row.upcast()
         } else {
             let row = adw::ActionRow::builder()
