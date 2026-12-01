@@ -382,6 +382,7 @@ pub struct PeerProfile {
     pub group_permissions: Option<GroupPermissionSettings>,
     pub forum_mode: Option<ForumMode>,
     pub bot_commands: Vec<BotCommand>,
+    pub bot_menu_kind: BotMenuKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1682,6 +1683,95 @@ pub struct MemberPage {
     pub next: Option<i32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BotButtonAction {
+    Callback {
+        data: Vec<u8>,
+        requires_password: bool,
+    },
+    Url(String),
+    CopyText(String),
+    SendText,
+    Disabled,
+    Unsupported(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BotButtonStyle {
+    #[default]
+    Default,
+    Primary,
+    Danger,
+    Success,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BotButton {
+    pub text: String,
+    pub action: BotButtonAction,
+    pub style: BotButtonStyle,
+    pub icon: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BotMarkup {
+    Inline {
+        rows: Vec<Vec<BotButton>>,
+        force_reply: bool,
+    },
+    Reply {
+        rows: Vec<Vec<BotButton>>,
+        resize: bool,
+        single_use: bool,
+        selective: bool,
+        persistent: bool,
+        force_reply: bool,
+        placeholder: Option<String>,
+    },
+    Hide {
+        selective: bool,
+    },
+    ForceReply {
+        single_use: bool,
+        selective: bool,
+        placeholder: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotCallbackRequest {
+    pub target: Conversation,
+    pub message: i32,
+    pub keyboard: BotMarkup,
+    pub row: usize,
+    pub column: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotReplyRequest {
+    pub target: Conversation,
+    pub message: i32,
+    pub keyboard: BotMarkup,
+    pub row: usize,
+    pub column: usize,
+}
+
+pub struct BotCallbackAnswer {
+    pub message: Option<String>,
+    pub alert: bool,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BotMenuKind {
+    #[default]
+    Commands,
+    WebApp {
+        text: String,
+        url: String,
+    },
+}
+
 #[derive(Clone)]
 pub struct BotCommand {
     pub name: String,
@@ -2197,6 +2287,7 @@ pub struct Message {
     pub edited: bool,
     pub ephemeral: bool,
     pub album: Option<i64>,
+    pub bot_markup: Option<BotMarkup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3760,6 +3851,7 @@ mod tests {
                 edited: false,
                 ephemeral: false,
                 album: None,
+                bot_markup: None,
             })
             .collect()
     }

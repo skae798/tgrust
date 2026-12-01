@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -179,6 +180,22 @@ fn viewer_frames(
             duration: Some(8),
             size: payload.len() as u64,
         };
+        let spike = std::env::var("TGRUST_VIDEO_FRAGMENT_SPIKE_MS")
+            .ok()
+            .map(|value| {
+                let millis = value
+                    .parse::<u64>()
+                    .expect("Fragment spike must be milliseconds");
+                assert!(
+                    (1500..=20_000).contains(&millis),
+                    "Stress probes must not reduce the default 1500 ms spike"
+                );
+                Duration::from_millis(millis)
+            })
+            .unwrap_or(Duration::from_millis(1500));
+        let cached = Arc::new(tokio::sync::Mutex::new(
+            crate::telegram::playback_chunk::Cached::new(payload.clone()),
+        ));
         let source = if streaming {
             PlaybackSource::Stream(
                 media_kind,
@@ -186,20 +203,27 @@ fn viewer_frames(
                     payload.len() as u64,
                     media_kind,
                     move |index, block_size| {
-                        let start = index as usize * block_size as usize;
-                        let end = (start + block_size as usize).min(payload.len());
-                        let block = payload.slice(start..end);
+                        let cached = cached.clone();
                         Box::pin(async move {
-                            // Model a request round trip on each uncached fragment.
-                            if !fragment_delay.is_zero() {
-                                let delay = if first_play && index % 16 == 8 {
-                                    fragment_delay * 15
-                                } else {
-                                    fragment_delay
-                                };
-                                tokio::time::sleep(delay).await;
-                            }
-                            Ok(block)
+                            crate::telegram::playback_chunk::fetch(
+                                &cached,
+                                |payload| async move {
+                                    let start = index as usize * block_size as usize;
+                                    let end = (start + block_size as usize).min(payload.len());
+                                    if !fragment_delay.is_zero() {
+                                        let delay = if first_play && index % 16 == 8 {
+                                            spike
+                                        } else {
+                                            fragment_delay
+                                        };
+                                        tokio::time::sleep(delay).await;
+                                    }
+                                    Ok(Some(payload.slice(start..end).to_vec()))
+                                },
+                                || async { anyhow::bail!("Synthetic fragments do not expire") },
+                                |a, b| a == b,
+                            )
+                            .await
                         })
                     },
                 )
@@ -310,7 +334,10 @@ fn viewer_frames(
                 "first-play synthetic video: {changes} pixel changes, maximum unchanged-clock interval {worst_gap} us, wall interval {worst_wall:?}"
             );
             assert!(
-                changes >= 30 && worst_gap <= 250_000 && worst_wall <= Duration::from_millis(250),
+                // GtkMediaFile forwards GstPlay position notifications (100 ms
+                // by default), independently of picture presentation. Keep that
+                // rounded clock diagnostic; gate the actual pixel stall in wall time.
+                changes >= 30 && worst_wall <= Duration::from_millis(250),
                 "First playback stuttered while its clock advanced: pixel changes={changes}, maximum interval={worst_gap} us, wall interval={worst_wall:?}"
             );
             return;

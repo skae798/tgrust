@@ -1,3 +1,6 @@
+mod bot_controls;
+#[cfg(test)]
+mod bot_tests;
 #[cfg(test)]
 mod collage_tests;
 #[cfg(test)]
@@ -179,6 +182,19 @@ struct Ui {
     slow_mode_requests: RefCell<HashMap<i64, Rc<()>>>,
     slow_mode_timer_running: Cell<bool>,
     attach: gtk::MenuButton,
+    bot_menu_button: gtk::MenuButton,
+    bot_menu_commands: RefCell<Vec<crate::model::BotCommand>>,
+    bot_suggestions: gtk::ListBox,
+    bot_suggestion_scroll: gtk::ScrolledWindow,
+    bot_menu_request: RefCell<Option<bot_controls::Owned>>,
+    bot_send_requests: RefCell<HashMap<Conversation, bot_controls::Owned>>,
+    bot_send_attempts: RefCell<bot_controls::SendAttempts>,
+    bot_reply_panel: gtk::Box,
+    bot_reply_scroll: gtk::ScrolledWindow,
+    bot_reply_toggle: gtk::ToggleButton,
+    bot_reply_source: RefCell<Option<(Conversation, Message)>>,
+    bot_reply_visibility: RefCell<HashMap<Conversation, (i32, crate::model::BotMarkup, bool)>>,
+    bot_reply_request: RefCell<Option<bot_controls::Owned>>,
     upload_bar: gtk::Box,
     upload_name: gtk::Label,
     reply_bar: gtk::Box,
@@ -209,6 +225,10 @@ struct Ui {
     chat_settings_revision: Cell<u64>,
     history_refresh: Cell<bool>,
     history_request: RefCell<Option<HistoryRequest>>,
+    bot_requests: RefCell<HashMap<(Conversation, i32), bot_controls::Pending>>,
+    demo_bot_callback_count: Cell<u64>,
+    #[cfg(test)]
+    bot_link_hook: RefCell<Option<bot_controls::LinkHook>>,
     #[cfg(test)]
     history_response_gate: RefCell<Option<oneshot::Receiver<()>>>,
     latest_history_pending: Cell<bool>,
@@ -623,8 +643,31 @@ fn build_window(
     input_box.add_overlay(&input_placeholder);
     let send = icon_button("mail-send-symbolic", "Отправить");
     send.add_css_class("suggested-action");
+    let bot_menu_button = gtk::MenuButton::builder()
+        .icon_name("view-list-symbolic")
+        .tooltip_text("Команды бота")
+        .direction(gtk::ArrowType::Up)
+        .visible(false)
+        .build();
+    bot_menu_button.set_widget_name("bot-command-menu");
+    bot_menu_button.set_valign(gtk::Align::End);
     composer.append(&attach);
+    composer.append(&bot_menu_button);
     composer.append(&input_box);
+    let bot_reply_toggle = gtk::ToggleButton::builder()
+        .icon_name("input-keyboard-symbolic")
+        .tooltip_text("Клавиатура бота")
+        .visible(false)
+        .valign(gtk::Align::End)
+        .build();
+    bot_reply_toggle.set_widget_name("bot-reply-toggle");
+    composer.append(&bot_reply_toggle);
+    let bot_reply_panel = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    bot_reply_panel.add_css_class("bot-keyboard");
+    bot_reply_panel.set_visible(false);
+    bot_reply_panel.set_margin_start(8);
+    bot_reply_panel.set_margin_end(8);
+    bot_reply_panel.set_margin_bottom(8);
     attach.set_valign(gtk::Align::End);
     send.set_valign(gtk::Align::End);
     composer.append(&send);
@@ -641,7 +684,28 @@ fn build_window(
     conversation.append(&reply_bar);
     conversation.append(&upload_bar);
     conversation.append(&slow_mode_label);
+    let bot_suggestions = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    bot_suggestions.set_widget_name("bot-command-suggestions");
+    let bot_suggestion_scroll = gtk::ScrolledWindow::builder()
+        .child(&bot_suggestions)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(180)
+        .propagate_natural_height(true)
+        .visible(false)
+        .build();
+    conversation.append(&bot_suggestion_scroll);
     conversation.append(&composer);
+    let bot_reply_scroll = gtk::ScrolledWindow::builder()
+        .child(&bot_reply_panel)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(216)
+        .propagate_natural_height(true)
+        .visible(false)
+        .build();
+    conversation.append(&bot_reply_scroll);
     content.add_named(&conversation, Some("conversation"));
     pane.set_content(Some(&content));
     split.set_content(Some(&adw::NavigationPage::new(&pane, "Чат")));
@@ -745,6 +809,19 @@ fn build_window(
         slow_mode_requests: RefCell::new(HashMap::new()),
         slow_mode_timer_running: Cell::new(false),
         attach,
+        bot_menu_button,
+        bot_suggestions,
+        bot_suggestion_scroll,
+        bot_menu_commands: RefCell::new(Vec::new()),
+        bot_menu_request: RefCell::new(None),
+        bot_send_requests: RefCell::new(HashMap::new()),
+        bot_send_attempts: RefCell::new(bot_controls::SendAttempts::default()),
+        bot_reply_panel,
+        bot_reply_scroll,
+        bot_reply_toggle,
+        bot_reply_source: RefCell::new(None),
+        bot_reply_visibility: RefCell::new(HashMap::new()),
+        bot_reply_request: RefCell::new(None),
         upload_bar,
         upload_name,
         reply_bar,
@@ -775,6 +852,10 @@ fn build_window(
         chat_settings_revision: Cell::new(0),
         history_refresh: Cell::new(false),
         history_request: RefCell::new(None),
+        bot_requests: RefCell::new(HashMap::new()),
+        demo_bot_callback_count: Cell::new(0),
+        #[cfg(test)]
+        bot_link_hook: RefCell::new(None),
         #[cfg(test)]
         history_response_gate: RefCell::new(None),
         latest_history_pending: Cell::new(false),
@@ -820,6 +901,23 @@ fn build_window(
         loaded: Cell::new(false),
         has_older: Cell::new(false),
     });
+    ui.install_bot_suggestion_navigation();
+    ui.bot_reply_toggle.connect_toggled(glib::clone!(
+        #[weak]
+        ui,
+        move |toggle| {
+            ui.bot_reply_scroll
+                .set_visible(toggle.is_active() && toggle.is_visible());
+            if let Some((target, source)) = ui.bot_reply_source.borrow().as_ref()
+                && let Some(markup) = source.bot_markup.as_ref()
+            {
+                ui.bot_reply_visibility
+                    .borrow_mut()
+                    .insert(*target, (source.id, markup.clone(), toggle.is_active()));
+            }
+        }
+    ));
+
     ui.login_submit.connect_clicked(glib::clone!(
         #[weak]
         ui,
@@ -1133,6 +1231,7 @@ fn build_window(
         move |_| ui.send_message()
     ));
     let send_keys = gtk::EventControllerKey::new();
+    send_keys.set_name(Some("composer-send-keys"));
     send_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     send_keys.connect_key_pressed(glib::clone!(
         #[weak]
@@ -1140,6 +1239,23 @@ fn build_window(
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |controller, key, _, modifiers| {
+            if key == gtk::gdk::Key::Down
+                && !modifiers.intersects(
+                    gtk::gdk::ModifierType::SHIFT_MASK
+                        | gtk::gdk::ModifierType::CONTROL_MASK
+                        | gtk::gdk::ModifierType::ALT_MASK
+                        | gtk::gdk::ModifierType::SUPER_MASK,
+                )
+                && !ui.input.buffer().has_selection()
+                && ui.input.buffer().cursor_position() == ui.composer_text().len() as i32
+                && ui.bot_suggestion_scroll.is_visible()
+                && !controller
+                    .current_event()
+                    .is_some_and(|event| ui.input.im_context_filter_keypress(event))
+                && ui.focus_bot_suggestion()
+            {
+                return glib::Propagation::Stop;
+            }
             if !matches!(
                 key,
                 gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::ISO_Enter
@@ -1165,7 +1281,10 @@ fn build_window(
     ui.input.buffer().connect_changed(glib::clone!(
         #[weak]
         ui,
-        move |_| ui.update_send_button()
+        move |_| {
+            ui.update_send_button();
+            ui.update_bot_suggestions();
+        }
     ));
     for (name, kind) in [
         ("attach-file", UploadKind::File),
@@ -1310,6 +1429,10 @@ fn build_window(
             ui.cancel_poll_deadline();
             ui.cancel_visible_read();
             ui.history_request.take();
+            ui.bot_requests.borrow_mut().clear();
+            ui.bot_menu_request.take();
+            ui.bot_reply_request.take();
+            ui.bot_send_requests.borrow_mut().clear();
             ui.window.set(None);
             if let Some(cancel) = ui.qr_cancel.take() {
                 cancel.send_replace(true);
@@ -4360,6 +4483,9 @@ impl Ui {
         self.profile_button.set_sensitive(true);
         self.message_menu.popdown();
         self.generation.set(self.generation.get().wrapping_add(1));
+        self.bot_requests.borrow_mut().clear();
+        self.load_bot_commands(id);
+        self.load_bot_reply();
         self.search_anchor.set(anchor);
         self.scroll_to_search_result.set(anchor.is_some());
         self.latest.set_visible(anchor.is_some());
@@ -4993,6 +5119,8 @@ impl Ui {
     }
 
     fn render_history(self: &Rc<Self>, bottom: bool) {
+        self.retain_bot_requests();
+        self.sync_bot_reply_from_messages();
         if bottom && self.has_newer.get() && self.loaded.get() {
             // A send from an unread window must fetch the intervening latest page,
             // rather than appending a far-away outgoing message across a gap.
@@ -5237,6 +5365,13 @@ impl Ui {
                             ));
                         }
                         self.append_message_text(&bubble, item);
+                    }
+                }
+            }
+            if let Some(chat) = self.selection.get() {
+                for item in &group {
+                    if let Some(keyboard) = self.inline_bot_keyboard(chat, item) {
+                        bubble.append(&keyboard);
                     }
                 }
             }
@@ -6168,6 +6303,14 @@ impl Ui {
             self.slow_mode_label.set_text(&slow_mode_status(wait));
         }
         self.slow_mode_label.set_visible(wait.is_some());
+        let bot_pending = self
+            .conversation()
+            .is_some_and(|target| self.bot_send_requests.borrow().contains_key(&target));
+        let bot_writable =
+            self.input.is_sensitive() && !self.sending.get() && !bot_pending && wait.is_none();
+        self.bot_menu_button.set_sensitive(bot_writable);
+        self.bot_reply_panel.set_sensitive(bot_writable);
+        self.bot_suggestion_scroll.set_sensitive(bot_writable);
         self.send.set_sensitive(
             self.input.is_sensitive()
                 && (!text.trim().is_empty() || pending.is_some())
@@ -7233,6 +7376,7 @@ impl Ui {
                 edited: false,
                 ephemeral: false,
                 album: (uploads.len() > 1).then_some(i64::from(id)),
+                bot_markup: None,
             };
             self.input.buffer().set_text("");
             self.uploads.borrow_mut().remove(&target);
@@ -7277,6 +7421,7 @@ impl Ui {
                     })
                     .collect()
             };
+            self.consume_bot_reply(target);
             self.add_demo_messages(target, messages);
             self.start_demo_slow_mode(chat);
             return;
@@ -7304,6 +7449,7 @@ impl Ui {
             match result {
                 Ok(mut messages) => {
                     ui.send_attempts.borrow_mut().delivered(target, &random_ids);
+                    ui.consume_bot_reply(target);
                     ui.refresh_slow_mode_if_enabled(chat);
                     for message in &mut messages {
                         if message.reply_to == reply_to && message.reply_preview.is_none() {
@@ -7606,6 +7752,7 @@ impl Ui {
                     reactions: Vec::new(),
                     edited: false,
                     album: None,
+                    bot_markup: None,
                     ..message
                 }],
             );

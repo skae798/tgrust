@@ -1,8 +1,10 @@
 mod admin_log;
+mod bot_controls;
 mod chat_addresses;
 mod create_chat;
 mod desktop_notifications;
 mod history_window;
+pub(crate) mod playback_chunk;
 mod poll_voters;
 pub(crate) use desktop_notifications::NotificationFilter;
 use desktop_notifications::{PendingNotification, notification_for};
@@ -856,6 +858,8 @@ impl Telegram {
                 profile.about = full.about.unwrap_or_default();
                 profile.blocked = (!profile.is_self).then_some(full.blocked);
                 if profile.kind == ChatKind::Bot {
+                    profile.bot_menu_kind =
+                        bot_controls::menu_kind(full.id, full.bot_info.as_ref());
                     profile.bot_commands = bot_commands(full.id, full.bot_info);
                 }
             }
@@ -863,7 +867,32 @@ impl Telegram {
             return Ok(profile);
         }
         let result = self.full_chat(reference).await?;
+        let infos = match &result.full_chat {
+            enums::ChatFull::Full(full) => full.bot_info.clone().unwrap_or_default(),
+            enums::ChatFull::ChannelFull(full) => full.bot_info.clone(),
+            _ => Vec::new(),
+        };
+        let commands = bot_controls::group_commands(infos, |id| {
+            result.users.iter().find_map(|user| {
+                let enums::User::User(user) = user else {
+                    return None;
+                };
+                if user.id != id || !user.bot || user.deleted {
+                    return None;
+                }
+                user.usernames
+                    .iter()
+                    .flatten()
+                    .find_map(|enums::Username::Username(name)| {
+                        name.active.then(|| name.username.clone())
+                    })
+                    .or_else(|| user.username.clone())
+            })
+        });
         let mut profile = self.chat_profile_view(reference, result.chats)?;
+        if profile.kind == ChatKind::Group {
+            profile.bot_commands = commands;
+        }
         match result.full_chat {
             enums::ChatFull::Full(full) => {
                 profile.about = full.about;
@@ -2801,7 +2830,7 @@ impl Telegram {
         let expected = media.size().context("Неизвестен размер медиа")? as u64;
         if !whole && kind != PlayableMedia::Voice {
             let telegram = self.clone();
-            let cached = Arc::new(Mutex::new(media));
+            let cached = Arc::new(Mutex::new(playback_chunk::Cached::new(media)));
             let stream = crate::media_stream::StreamSource::new(
                 expected,
                 kind,
@@ -2865,32 +2894,26 @@ impl Telegram {
         id: i32,
         index: i32,
         block_size: i32,
-        cached: &Mutex<Media>,
+        cached: &Mutex<playback_chunk::Cached<Media>>,
     ) -> Result<bytes::Bytes> {
-        let mut media = cached.lock().await;
-        for attempt in 0..2 {
-            let mut chunk = self
-                .client
-                .iter_download(&*media)
-                .chunk_size(block_size)
-                .skip_chunks(index);
-            match chunk.next().await {
-                Ok(Some(bytes)) => return Ok(bytes.into()),
-                Ok(None) => bail!("Фрагмент вложения недоступен"),
-                Err(error) if attempt == 0 && expired_file_reference(&error) => {
-                    let refreshed = self.attachment_media(peer, id).await?;
-                    ensure!(
-                        attachment_id(&refreshed) == attachment_id(&media)
-                            && refreshed.size() == media.size()
-                            && playable_media(&refreshed) == playable_media(&media),
-                        "Медиа в сообщении изменилось"
-                    );
-                    *media = refreshed;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        unreachable!()
+        playback_chunk::fetch(
+            cached,
+            |media| async move {
+                self.client
+                    .iter_download(&media)
+                    .chunk_size(block_size)
+                    .skip_chunks(index)
+                    .next()
+                    .await
+            },
+            || self.attachment_media(peer, id),
+            |refreshed, original| {
+                attachment_id(refreshed) == attachment_id(original)
+                    && refreshed.size() == original.size()
+                    && playable_media(refreshed) == playable_media(original)
+            },
+        )
+        .await
     }
 
     pub async fn photo_preview(&self, chat: i64, id: i32) -> Result<Vec<u8>> {
@@ -3660,6 +3683,7 @@ fn peer_profile_view(peer: &Peer) -> Result<PeerProfile> {
         addresses: None,
         group_permissions: group_permissions::group_permissions(peer).map(|(settings, _)| settings),
         forum_mode: None,
+        bot_menu_kind: crate::model::BotMenuKind::Commands,
         bot_commands: Vec::new(),
     };
     let channel = match peer {
@@ -4135,6 +4159,7 @@ fn message_view(
         pinned: message.pinned(),
         reactions: message_reactions(message),
         album: message.grouped_id(),
+        bot_markup: bot_controls::message_markup(message),
         edited: message.edit_date().is_some() && !message.edit_hide(),
         ephemeral: matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_some())
             || match message.media() {
