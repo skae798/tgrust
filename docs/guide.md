@@ -278,6 +278,17 @@ English: The viewer reads ahead up to eight nearby video fragments from the curr
 English: Photo/video albums render as cohesive collages, reserving geometry from message metadata before thumbnails arrive. Images crop within their cells; the viewer opens the complete attachment. A three-item album with a portrait first image can span the left column, with the other two on the right; larger albums use filled rows. Missing dimensions fall back to a square ratio. Each cell opens its own attachment, right-click/Shift+F10 target that item, and Tab moves between items. All captions remain visible. Spoilers require explicit reveal without changing collage geometry; documents and audio remain separate cards.
 
 
+## Участники недавних действий / People in recent actions
+
+У записей об удалении, изменении и закреплении сообщения отдельно показываются автор сообщения и исполнитель действия. В изменениях ролей, ограничений и удалении участника показывается затронутый участник. Эти подписи видны в свёрнутой строке. Фильтр по кнопке рядом с записью относится к исполнителю действия, а не автору удалённого сообщения.
+
+Имена берутся из доступных данных Telegram; если имя недоступно, показываются тип аккаунта и известный ID. У публикации канала подпись автора обозначается отдельно и не подменяет автора публикации. Содержимое временных и защищённых сообщений не появляется в подробностях журнала.
+
+English: Message deletion/edit/pin events distinguish the message author from the acting account. Membership, role and restriction events identify the affected member. Both roles are visible in collapsed rows; the per-row filter selects the actor, not the deleted message's author. Available Telegram peer names are used, with peer type/known ID as fallback. Channel post signatures are labelled separately. Timed/protected message contents remain hidden in journal details.
+
+Данные события удаления содержат объект сообщения, а ответ журнала — доступные users/chats: [Telegram API](https://core.telegram.org/constructor/channelAdminLogEventActionDeleteMessage), [admin log results](https://core.telegram.org/constructor/channels.adminLogResults).
+
+
 ## Параллельные потоковые запросы / Concurrent stream requests
 
 Запросы потоковых фрагментов используют отдельные снимки метаданных медиа; ожидание сети не блокирует получение снимка для следующего фрагмента. При устаревшей ссылке на файл обновляется тот же файл, с проверкой идентификатора, размера и вида медиа. Запоздавший ответ обновления не заменяет более свежую ссылку другого работника. Число активных ожиданий, размеры фрагментов, окно загрузки вперёд и предел кеша остаются прежними.
