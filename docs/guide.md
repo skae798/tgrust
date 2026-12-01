@@ -330,3 +330,12 @@ English: single photo/video previews reserve a metadata-based frame before their
 Это изменение проверяет одиночные фото/видео. Поздние миниатюры обычных документов и изменение геометрии частично загруженного альбома остаются отдельными случаями #125. Сетевая проверка на настоящем тестовом аккаунте не проводилась.
 
 English: these checks cover single photos/videos. Generic document thumbnails and geometry changes in partially loaded albums remain separate #125 cases. Live test-account behavior is unverified.
+
+
+## Полученные сообщения без ожидания истории / Received messages before history hydration
+
+В уже загруженном чате новые сообщения и правки, включая кнопки бота, передаются в интерфейс из полученного обновления. Загрузка полных метаданных авторов и ответов продолжается в фоне. Поздний ответ истории повторно учитывает события, полученные во время запроса, чтобы не вернуть прежний текст или кнопки. В непрочитанном окне меняются загруженные сообщения; далёкие новые сообщения остаются за кнопкой перехода к последним и не читаются автоматически. Возврат к сохранённому месту учитывает ещё доступные события до первого показа кеша.
+
+Журнал событий ограничен 128 записями в памяти одного аккаунта. При пропуске, переполнении или неполном обновлении загружается актуальная история; самоуничтожающийся текст в этот журнал не сохраняется. Результаты опросов используют тот же порядок; ответ отдельного запроса, пересёкшийся с изменением того же опроса, требует повторного уточнения. Это улучшение задержки после получения обновления; скорость транспорта Telegram и восстановление после разрыва требуют отдельной проверки с тестовым аккаунтом.
+
+English: In an already loaded conversation, received updates supply new messages and edits, including bot buttons, before full author/reply metadata is hydrated in the background. Late history replies replay events received during the request, preserving newer text and buttons. An unread window updates loaded messages without appending distant messages across a gap or acknowledging them automatically. Cached conversations replay available events before first paint. The account-local in-memory journal retains at most 128 events; gaps, overflow and incomplete changes fall back to authoritative history. Self-destructing content is not retained in that journal. Poll results share this order; an RPC snapshot overlapping a change to that poll requires fresh metadata. This improves receive-to-display latency; Telegram transport and reconnect timing still require a test account.

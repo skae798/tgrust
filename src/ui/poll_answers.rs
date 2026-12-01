@@ -185,7 +185,7 @@ impl Ui {
         if let Some(ui) = weak.upgrade() {
             ui.poll_actions.borrow_mut().remove(&address);
             match &result {
-                Ok(Some(update)) => ui.apply_poll_update(update.clone()),
+                Ok(Some(update)) => ui.accept_poll_response(update.clone()),
                 Ok(None) | Err(_) => ui.refresh_open_poll(target.chat, id),
             }
         }
@@ -306,7 +306,7 @@ impl Ui {
                 if pending.is_some_and(|refresh| refresh.refresh_again) {
                     ui.refresh_open_poll(chat, id);
                 } else if let Ok(Some(update)) = result {
-                    ui.apply_poll_update(update);
+                    ui.accept_poll_response(update);
                 }
             },
         );

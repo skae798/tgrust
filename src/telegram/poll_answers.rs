@@ -21,6 +21,23 @@ impl Telegram {
         expected: i64,
         change: PollAnswerChange,
     ) -> Result<Option<PollUpdate>> {
+        let from = self.history_stamp(chat).cursor;
+        let result = self
+            .change_poll_answer_inner(chat, id, expected, change)
+            .await?;
+        if let Some(update) = &result {
+            self.publish_poll_response(chat, id, expected, from, update.clone());
+        }
+        Ok(result)
+    }
+
+    async fn change_poll_answer_inner(
+        &self,
+        chat: i64,
+        id: i32,
+        expected: i64,
+        change: PollAnswerChange,
+    ) -> Result<Option<PollUpdate>> {
         let peer = self.peer(chat).await?;
         let (max_answers, delete_period) = self.poll_answer_limits().await;
         let message = self
@@ -142,6 +159,20 @@ impl Telegram {
     }
 
     pub async fn refresh_poll_answers(
+        &self,
+        chat: i64,
+        id: i32,
+        expected: i64,
+    ) -> Result<Option<PollUpdate>> {
+        let from = self.history_stamp(chat).cursor;
+        let result = self.refresh_poll_answers_inner(chat, id, expected).await?;
+        if let Some(update) = &result {
+            self.publish_poll_response(chat, id, expected, from, update.clone());
+        }
+        Ok(result)
+    }
+
+    async fn refresh_poll_answers_inner(
         &self,
         chat: i64,
         id: i32,
