@@ -69,13 +69,14 @@ impl Telegram {
                     let author = peer_author(peers.get(&id?)?)?;
                     snippet(&author.name)
                 };
-                let (action, details) = describe(&event.action, &lookup);
+                let description = describe(&event.action, &lookup);
                 AdminLogEntry {
                     id: event.id,
                     date: event.date,
                     actor,
-                    action: action.into(),
-                    details,
+                    action: description.action.into(),
+                    subject: description.subject,
+                    details: description.details,
                 }
             })
             .collect();
@@ -116,11 +117,20 @@ fn event_filter(filter: AdminLogFilter) -> Option<enums::ChannelAdminLogEventsFi
     )
 }
 
+struct Description {
+    action: &'static str,
+    subject: Option<String>,
+    details: Option<String>,
+}
+
 fn describe(
     action: &enums::ChannelAdminLogEventAction,
     name: &impl Fn(Option<PeerId>) -> Option<String>,
-) -> (&'static str, Option<String>) {
+) -> Description {
     use enums::ChannelAdminLogEventAction as A;
+    let subject = affected_subject(action, name);
+    let lookup = name;
+    let name = |id: Option<PeerId>| id.map(|id| peer_name(id, lookup));
     let participant =
         |value: &enums::ChannelParticipant| name(channel_member(value).map(|(id, _)| id));
     let topic = |value: &enums::ForumTopic| match value {
@@ -130,7 +140,7 @@ fn describe(
     let caller = |enums::GroupCallParticipant::Participant(value): &enums::GroupCallParticipant| {
         name(raw_peer_id(&value.peer))
     };
-    match action {
+    let (action, details) = match action {
         A::ChangeTitle(change) => {
             changed("Изменено название", &change.prev_value, &change.new_value)
         }
@@ -330,7 +340,99 @@ fn describe(
             "Включён автоматический перевод",
             "Выключен автоматический перевод",
         ),
+    };
+    Description {
+        action,
+        subject,
+        details,
     }
+}
+
+fn peer_name(id: PeerId, name: &impl Fn(Option<PeerId>) -> Option<String>) -> String {
+    name(Some(id))
+        .and_then(|name| snippet(&name))
+        .unwrap_or_else(|| {
+            let kind = match id.kind() {
+                PeerKind::User => "Недоступный пользователь",
+                PeerKind::Chat => "Недоступная группа",
+                PeerKind::Channel => "Недоступный канал",
+            };
+            id.bare_id().map_or_else(
+                || "Недоступный аккаунт".into(),
+                |id| format!("{kind} (ID {id})"),
+            )
+        })
+}
+
+fn message_subject(
+    message: &enums::Message,
+    name: &impl Fn(Option<PeerId>) -> Option<String>,
+) -> String {
+    let (sender, signature) = match message {
+        enums::Message::Message(message) => (
+            message.from_id.as_ref().and_then(raw_peer_id).or_else(|| {
+                message
+                    .post
+                    .then(|| raw_peer_id(&message.peer_id))
+                    .flatten()
+            }),
+            message.post_author.as_deref().and_then(snippet),
+        ),
+        enums::Message::Service(message) => (message.from_id.as_ref().and_then(raw_peer_id), None),
+        enums::Message::Empty(_) => (None, None),
+    };
+    let author = sender
+        .map(|id| peer_name(id, name))
+        .unwrap_or_else(|| "недоступен".into());
+    let mut subject = format!("Автор сообщения: {author}");
+    if let Some(signature) = signature {
+        subject.push_str(&format!(" · Подпись: {signature}"));
+    }
+    subject
+}
+
+fn affected_subject(
+    action: &enums::ChannelAdminLogEventAction,
+    name: &impl Fn(Option<PeerId>) -> Option<String>,
+) -> Option<String> {
+    use enums::ChannelAdminLogEventAction as A;
+    let participant = |value: &enums::ChannelParticipant| channel_member(value).map(|(id, _)| id);
+    let id = match action {
+        A::DeleteMessage(value) => return Some(message_subject(&value.message, name)),
+        A::EditMessage(value) => return Some(message_subject(&value.new_message, name)),
+        A::SendMessage(value) => return Some(message_subject(&value.message, name)),
+        A::UpdatePinned(value) => return Some(message_subject(&value.message, name)),
+        A::StopPoll(value) => return Some(message_subject(&value.message, name)),
+        A::ParticipantInvite(value) => participant(&value.participant),
+        A::ParticipantToggleBan(value) => {
+            participant(&value.new_participant).or_else(|| participant(&value.prev_participant))
+        }
+        A::ParticipantToggleAdmin(value) => {
+            participant(&value.new_participant).or_else(|| participant(&value.prev_participant))
+        }
+        A::ParticipantSubExtend(value) => {
+            participant(&value.new_participant).or_else(|| participant(&value.prev_participant))
+        }
+        A::ParticipantEditRank(value) => PeerId::user(value.user_id),
+        A::ParticipantMute(value) => {
+            let enums::GroupCallParticipant::Participant(value) = &value.participant;
+            raw_peer_id(&value.peer)
+        }
+        A::ParticipantUnmute(value) => {
+            let enums::GroupCallParticipant::Participant(value) = &value.participant;
+            raw_peer_id(&value.peer)
+        }
+        A::ParticipantVolume(value) => {
+            let enums::GroupCallParticipant::Participant(value) = &value.participant;
+            raw_peer_id(&value.peer)
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "Участник: {}",
+        id.map(|id| peer_name(id, name))
+            .unwrap_or_else(|| "недоступен".into())
+    ))
 }
 
 fn participant_rights(participant: &enums::ChannelParticipant) -> Option<String> {
@@ -464,6 +566,114 @@ fn excerpt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_message() -> types::Message {
+        use grammers_client::tl::{Deserializable, Serializable};
+        let mut bytes = Vec::new();
+        let mut write = |chunk: &[u8]| bytes.extend_from_slice(chunk);
+        0u32.serialize(&mut write); // flags
+        0u32.serialize(&mut write); // flags2
+        10i32.serialize(&mut write);
+        enums::Peer::from(types::PeerChannel { channel_id: 100 }).serialize(&mut write);
+        1_800_000_000i32.serialize(&mut write);
+        "Вымышленный текст сообщения"
+            .to_owned()
+            .serialize(&mut write);
+        let mut message = types::Message::from_bytes(&bytes).unwrap();
+        message.from_id = Some(types::PeerUser { user_id: 7 }.into());
+        message
+    }
+
+    #[test]
+    fn affected_deleted_message_author_survives_log_conversion() {
+        let action = types::ChannelAdminLogEventActionDeleteMessage {
+            message: synthetic_message().into(),
+        }
+        .into();
+        let description = describe(&action, &|id| {
+            (id == PeerId::user(7)).then(|| "Анна".into())
+        });
+        assert_eq!(description.action, "Сообщение удалено");
+        assert_eq!(
+            description.subject.as_deref(),
+            Some("Автор сообщения: Анна")
+        );
+        assert_eq!(
+            description.details.as_deref(),
+            Some("Вымышленный текст сообщения")
+        );
+    }
+
+    #[test]
+    fn affected_removed_participant_is_separate_from_the_acting_admin() {
+        let action = types::ChannelAdminLogEventActionParticipantToggleBan {
+            prev_participant: types::ChannelParticipant {
+                user_id: 7,
+                date: 100,
+                subscription_until_date: None,
+                rank: None,
+            }
+            .into(),
+            new_participant: types::ChannelParticipantLeft {
+                peer: types::PeerUser { user_id: 7 }.into(),
+            }
+            .into(),
+        }
+        .into();
+        let description = describe(&action, &|id| {
+            (id == PeerId::user(7)).then(|| "Анна".into())
+        });
+        assert_eq!(description.action, "Участник удалён");
+        assert_eq!(description.subject.as_deref(), Some("Участник: Анна"));
+    }
+
+    #[test]
+    fn affected_authors_keep_missing_peer_identity_and_channel_signatures() {
+        let mut message = synthetic_message();
+        let description = describe(
+            &types::ChannelAdminLogEventActionDeleteMessage {
+                message: message.clone().into(),
+            }
+            .into(),
+            &|_| None,
+        );
+        assert_eq!(
+            description.subject.as_deref(),
+            Some("Автор сообщения: Недоступный пользователь (ID 7)")
+        );
+        message.from_id = None;
+        message.post = true;
+        message.post_author = Some("Редактор".into());
+        let description = describe(
+            &types::ChannelAdminLogEventActionDeleteMessage {
+                message: message.clone().into(),
+            }
+            .into(),
+            &|id| (id == PeerId::channel(100)).then(|| "Новости проекта".into()),
+        );
+        assert_eq!(
+            description.subject.as_deref(),
+            Some("Автор сообщения: Новости проекта · Подпись: Редактор")
+        );
+        message.post = false;
+        message.post_author = None;
+        message.ttl_period = Some(30);
+        let description = describe(
+            &types::ChannelAdminLogEventActionDeleteMessage {
+                message: message.into(),
+            }
+            .into(),
+            &|_| None,
+        );
+        assert_eq!(
+            description.subject.as_deref(),
+            Some("Автор сообщения: недоступен")
+        );
+        assert!(
+            description.details.is_none(),
+            "Timed message contents leaked into the log"
+        );
+    }
 
     #[test]
     fn admin_log_filters_map_to_the_matching_server_events() {
