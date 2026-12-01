@@ -14,6 +14,8 @@ mod live_history;
 mod live_history_tests;
 #[cfg(test)]
 mod menu_tests;
+#[cfg(test)]
+mod notification_tests;
 mod poll_answers;
 mod send_attempts;
 mod update_delivery;
@@ -223,8 +225,8 @@ struct Ui {
     topic_picker: glib::WeakRef<adw::Dialog>,
     topics_button: gtk::Button,
     open_topics_button: gtk::Button,
-    notification_chat: Cell<Option<i64>>,
-    notified_messages: RefCell<HashMap<i64, i32>>,
+    notification_chat: Cell<Option<Conversation>>,
+    notified_messages: RefCell<HashMap<Conversation, i32>>,
     generation: Cell<u64>,
     chat_refresh: Cell<bool>,
     chat_refresh_pending: Cell<bool>,
@@ -1414,10 +1416,10 @@ fn build_window(
         #[weak]
         ui,
         move |_| {
-            if let Some(id) = ui.selection.get()
-                && ui.chat_in_foreground(id)
+            if let Some(target) = ui.conversation()
+                && ui.chat_in_foreground(target.chat)
             {
-                ui.withdraw_chat_notification(id);
+                ui.withdraw_conversation_notification(target);
                 ui.schedule_visible_read();
             }
         }
@@ -1434,6 +1436,24 @@ fn build_window(
         }
     ));
     window.add_action(&open_chat);
+    let target_type = <(i64, i32)>::static_variant_type();
+    let open_conversation =
+        gtk::gio::SimpleAction::new("open-conversation", Some(target_type.as_ref()));
+    open_conversation.connect_activate(glib::clone!(
+        #[weak]
+        ui,
+        move |_, target| {
+            if let Some((chat, topic)) = target.and_then(glib::Variant::get::<(i64, i32)>)
+                && topic >= 0
+            {
+                ui.open_notified_conversation(Conversation {
+                    chat,
+                    topic: (topic > 0).then_some(topic),
+                });
+            }
+        }
+    ));
+    window.add_action(&open_conversation);
 
     window.connect_close_request({
         let ui = Rc::clone(&ui);
@@ -1870,7 +1890,7 @@ impl Ui {
         glib::MainContext::default().spawn_local(async move {
             while let Some(message) = desktop_messages.recv().await {
                 let Some(ui) = weak.upgrade() else { break };
-                if !ui.chat_in_foreground(message.chat) {
+                if !ui.conversation_in_foreground(ui.notification_target(&message)) {
                     ui.notify_message(&message);
                 }
             }
@@ -1929,6 +1949,7 @@ impl Ui {
     }
 
     fn notify_message(&self, message: &IncomingMessage) {
+        let target = self.notification_target(message);
         let muted = |id| {
             self.muting_chats.borrow().contains(&id)
                 || self
@@ -1937,7 +1958,12 @@ impl Ui {
                     .iter()
                     .any(|chat| chat.id == id && chat.muted)
         };
-        if muted(message.chat) || message.origin_channel.is_some_and(muted) {
+        // Topic settings were checked by the backend; an explicit unmute may
+        // override a muted parent chat. Pending local chat actions still win.
+        if self.muting_chats.borrow().contains(&message.chat)
+            || (message.topic.is_none() && muted(message.chat))
+            || message.origin_channel.is_some_and(muted)
+        {
             return;
         }
         let Some(app) = self
@@ -1955,36 +1981,75 @@ impl Ui {
         let notification = gtk::gio::Notification::new(&title);
         notification.set_body(Some("Новое сообщение"));
         notification.set_default_action_and_target_value(
-            "app.open-account-chat",
-            Some(&(self.account.key(), message.chat).to_variant()),
+            "app.open-account-conversation",
+            Some(&(self.account.key(), target.chat, target.topic.unwrap_or(0)).to_variant()),
         );
         let mut notified = self.notified_messages.borrow_mut();
         if notified
-            .get(&message.chat)
+            .get(&target)
             .is_some_and(|id| *id >= message.message)
         {
             return;
         }
-        notified.insert(message.chat, message.message);
-        app.send_notification(Some(&self.notification_id(message.chat)), &notification);
+        notified.insert(target, message.message);
+        app.send_notification(Some(&self.notification_id(target)), &notification);
     }
 
-    fn notification_id(&self, chat: i64) -> String {
-        format!("account-{}-chat-{chat}", self.account.key())
+    fn notification_target(&self, message: &IncomingMessage) -> Conversation {
+        Conversation {
+            chat: message.chat,
+            topic: message.topic.or_else(|| {
+                self.chat_view(message.chat)
+                    .is_some_and(|chat| chat.forum)
+                    .then_some(GENERAL_TOPIC)
+            }),
+        }
     }
 
-    fn withdraw_chat_notification(&self, chat: i64) {
-        if self.notified_messages.borrow().contains_key(&chat)
+    fn conversation_in_foreground(&self, target: Conversation) -> bool {
+        self.chat_in_foreground(target.chat) && self.conversation() == Some(target)
+    }
+
+    fn notification_id(&self, target: Conversation) -> String {
+        let base = format!("account-{}-chat-{}", self.account.key(), target.chat);
+        target
+            .topic
+            .map_or_else(|| base.clone(), |topic| format!("{base}-topic-{topic}"))
+    }
+
+    fn withdraw_conversation_notification(&self, target: Conversation) {
+        if self.notified_messages.borrow().contains_key(&target)
             && let Some(app) = self
                 .window
                 .upgrade()
                 .and_then(|window| window.application())
         {
-            app.withdraw_notification(&self.notification_id(chat));
+            app.withdraw_notification(&self.notification_id(target));
+        }
+    }
+
+    fn withdraw_chat_notification(&self, chat: i64) {
+        if let Some(app) = self
+            .window
+            .upgrade()
+            .and_then(|window| window.application())
+        {
+            for &target in self
+                .notified_messages
+                .borrow()
+                .keys()
+                .filter(|target| target.chat == chat)
+            {
+                app.withdraw_notification(&self.notification_id(target));
+            }
         }
     }
 
     fn open_notified_chat(self: &Rc<Self>, id: i64) {
+        self.open_notified_conversation(id.into());
+    }
+
+    fn open_notified_conversation(self: &Rc<Self>, target: Conversation) {
         if self.logging_out.get() {
             return;
         }
@@ -1992,10 +2057,17 @@ impl Ui {
         if let Some(window) = self.window.upgrade() {
             window.present();
         }
-        if self.chats.borrow().iter().any(|chat| chat.id == id) {
-            self.show_chat(id, None);
+        self.withdraw_conversation_notification(target);
+        if let Some(chat) = self.chat_view(target.chat) {
+            if chat.forum
+                && let Some(topic) = target.topic
+            {
+                self.open_forum_conversation(target.chat, Some(topic), None);
+            } else {
+                self.show_chat(target.chat, None);
+            }
         } else {
-            self.notification_chat.set(Some(id));
+            self.notification_chat.set(Some(target));
             if self.login_step.get() == LoginStep::Authorized {
                 self.refresh_chats();
             }
@@ -2042,11 +2114,11 @@ impl Ui {
                             }
                         }
                         ui.render_chats();
-                        if let Some(id) = ui.notification_chat.take() {
-                            if ui.chats.borrow().iter().any(|chat| chat.id == id) {
-                                ui.show_chat(id, None);
+                        if let Some(target) = ui.notification_chat.take() {
+                            if ui.chat_view(target.chat).is_some() {
+                                ui.open_notified_conversation(target);
                             } else if ui.chat_refresh_pending.get() {
-                                ui.notification_chat.set(Some(id));
+                                ui.notification_chat.set(Some(target));
                             } else {
                                 ui.toast("Чат из уведомления недоступен");
                             }
@@ -4376,6 +4448,15 @@ impl Ui {
     }
 
     fn open_forum_message(self: &Rc<Self>, chat: i64, topic: Option<i32>, anchor: i32) {
+        self.open_forum_conversation(chat, topic, Some(anchor));
+    }
+
+    fn open_forum_conversation(
+        self: &Rc<Self>,
+        chat: i64,
+        topic: Option<i32>,
+        anchor: Option<i32>,
+    ) {
         let Some(view) = self.chat_view(chat) else {
             return;
         };
@@ -4386,7 +4467,7 @@ impl Ui {
                     .entry(chat)
                     .or_insert_with(|| demo::history(chat))
                     .iter()
-                    .find(|message| message.id == anchor)
+                    .find(|message| Some(message.id) == anchor)
                     .map(|message| message.topic.unwrap_or(GENERAL_TOPIC))
             });
             let topic = topic.and_then(|id| {
@@ -4397,7 +4478,7 @@ impl Ui {
                     .topic(id)
             });
             if let Some(topic) = topic {
-                self.show_conversation(view, Some(topic), Some(anchor));
+                self.show_conversation(view, Some(topic), anchor);
             }
             return;
         }
@@ -4412,7 +4493,14 @@ impl Ui {
                 tokio::time::timeout(Duration::from_secs(20), async {
                     let topic = match topic {
                         Some(topic) => topic,
-                        None => client.forum_topic_for_message(chat, anchor).await?,
+                        None => {
+                            client
+                                .forum_topic_for_message(
+                                    chat,
+                                    anchor.context("Неизвестна тема сообщения")?,
+                                )
+                                .await?
+                        }
                     };
                     client.forum_topic(chat, topic).await
                 })
@@ -4424,7 +4512,7 @@ impl Ui {
                     return;
                 }
                 match result {
-                    Ok(topic) => ui.show_conversation(view, Some(topic), Some(anchor)),
+                    Ok(topic) => ui.show_conversation(view, Some(topic), anchor),
                     Err(error) => ui.toast(&format!("Не удалось открыть тему. {error}")),
                 }
             },
@@ -4455,8 +4543,12 @@ impl Ui {
         let overview = chat.forum && topic.is_none();
         let visible = reveal || !self.split.is_collapsed();
         let previous = self.conversation();
-        if visible {
-            self.withdraw_chat_notification(id);
+        if visible && !overview {
+            if target.topic.is_some() {
+                self.withdraw_conversation_notification(target);
+            } else {
+                self.withdraw_chat_notification(id);
+            }
         }
         if chat.slow_mode_enabled {
             self.refresh_slow_mode(id);

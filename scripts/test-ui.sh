@@ -139,11 +139,8 @@ if [[ $mode == tests ]]; then
         printf '%s\n' 'Video frame scenes require: scripts/test-ui.sh --wayland media_viewer::playback_tests'
     fi
     "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
-        cargo test --locked -- "${test_options[@]}" "$@" | tee "$XDG_RUNTIME_DIR/ui-tests.log"
-    if ! grep -Eq '^running [1-9][0-9]* tests?$' "$XDG_RUNTIME_DIR/ui-tests.log"; then
-        printf '%s\n' 'No runnable UI tests matched the selected filters.' >&2
-        exit 2
-    fi
+        cargo test --locked -- "${test_options[@]}" "$@" 2>&1 | tee "$XDG_RUNTIME_DIR/ui-tests.log"
+    bash scripts/check-ui-test-log.sh "$XDG_RUNTIME_DIR/ui-tests.log"
 else
     if [[ -z $binary ]]; then
         # Compile before the bounded run, so a slow build cannot count as a demo.

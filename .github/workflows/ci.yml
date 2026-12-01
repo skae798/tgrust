@@ -25,6 +25,8 @@ jobs:
           printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Check shell syntax
         run: for script in scripts/*.sh; do bash -n "$script"; done
+      - name: Test UI result validation
+        run: python3 -m unittest discover -s tests -p test_ui_test_log.py -v
       - name: Check bundle verifier syntax
         run: python3 -m py_compile scripts/verify-flatpak-bundle.py
       - name: Check formatting
