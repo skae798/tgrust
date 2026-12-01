@@ -49,6 +49,8 @@ use crate::storage::{PendingSave, SessionRemoval};
 use crate::telegram::{LoginStep, Telegram};
 
 type ImageTarget = Box<dyn FnOnce(&gtk::gdk::Texture)>;
+#[cfg(test)]
+type ImageGate = HashMap<ChatImage, Vec<ImageTarget>>;
 
 struct UploadPreparation {
     request: Rc<()>,
@@ -233,6 +235,8 @@ struct Ui {
     bot_link_hook: RefCell<Option<bot_controls::LinkHook>>,
     #[cfg(test)]
     history_response_gate: RefCell<Option<oneshot::Receiver<()>>>,
+    #[cfg(test)]
+    image_response_gate: RefCell<Option<ImageGate>>,
     latest_history_pending: Cell<bool>,
     older_history_pending: Cell<bool>,
     search_anchor: Cell<Option<i32>>,
@@ -860,6 +864,8 @@ fn build_window(
         bot_link_hook: RefCell::new(None),
         #[cfg(test)]
         history_response_gate: RefCell::new(None),
+        #[cfg(test)]
+        image_response_gate: RefCell::new(None),
         latest_history_pending: Cell::new(false),
         older_history_pending: Cell::new(false),
         search_anchor: Cell::new(None),
@@ -5637,6 +5643,7 @@ impl Ui {
             return Some(content.upcast());
         }
         let visual = message.photo_preview || matches!(playback, Some(PlayableMedia::Video { .. }));
+        let stable_preview = visual && !in_album;
         let preview = gtk::Stack::new();
         preview.set_vexpand(false);
         let picture = gtk::Picture::builder()
@@ -5655,10 +5662,6 @@ impl Ui {
                 "image-x-generic-symbolic"
             });
             icon.set_pixel_size(48);
-            let (width, height) = if in_album { (120, 92) } else { (260, 128) };
-            if !in_album {
-                icon.set_size_request(width, height);
-            }
             icon.upcast::<gtk::Widget>()
         } else if let Some(name) = &message.attachment {
             let file = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -5688,7 +5691,11 @@ impl Ui {
                     #[weak(rename_to = ui)]
                     self,
                     move |texture: &gtk::gdk::Texture| {
-                        if !in_album && preview.is_mapped() && ui.history_scroll.get().is_none() {
+                        if !in_album
+                            && !stable_preview
+                            && preview.is_mapped()
+                            && ui.history_scroll.get().is_none()
+                        {
                             let position = if ui.history_at_bottom() {
                                 HistoryScroll::Bottom
                             } else {
@@ -5696,7 +5703,7 @@ impl Ui {
                             };
                             ui.set_history_position(position);
                         }
-                        if !in_album {
+                        if !in_album && !stable_preview {
                             picture
                                 .set_size_request(texture.width().max(1), texture.height().max(1));
                         }
@@ -5708,7 +5715,17 @@ impl Ui {
         }
         if message.photo_preview || playback.is_some() {
             let preview_area = gtk::Overlay::new();
-            preview_area.set_child(Some(&preview));
+            if stable_preview {
+                let dimensions = message.media_dimensions.or(match playback {
+                    Some(PlayableMedia::Video { width, height, .. }) => Some((width, height)),
+                    _ => None,
+                });
+                preview_area.set_child(Some(&crate::media_preview_frame::MediaPreviewFrame::new(
+                    &preview, dimensions,
+                )));
+            } else {
+                preview_area.set_child(Some(&preview));
+            }
             if let Some(PlayableMedia::Video { duration, size, .. }) = playback {
                 let duration = duration.map(|seconds| {
                     crate::playback_controls::time_label(i64::from(seconds) * 1_000_000)
@@ -5721,6 +5738,7 @@ impl Ui {
                     .join(" · ");
                 if !info.is_empty() {
                     let details = label(&info, "video-meta");
+                    details.set_ellipsize(gtk::pango::EllipsizeMode::End);
                     details.set_halign(gtk::Align::Start);
                     details.set_valign(gtk::Align::End);
                     details.set_can_target(false);
@@ -5771,6 +5789,11 @@ impl Ui {
         image: ChatImage,
         show: impl FnOnce(&gtk::gdk::Texture) + 'static,
     ) {
+        #[cfg(test)]
+        if let Some(gate) = self.image_response_gate.borrow_mut().as_mut() {
+            gate.entry(image).or_default().push(Box::new(show));
+            return;
+        }
         if self.is_demo.get() {
             let selected = match image {
                 ChatImage::Attachment { chat, message, .. } => {

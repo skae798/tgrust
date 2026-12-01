@@ -14,6 +14,15 @@ fn scene(id: &str, unread: i32) -> (adw::ApplicationWindow, Rc<Ui>) {
 }
 
 fn scene_with_count(id: &str, unread: i32, count: i32) -> (adw::ApplicationWindow, Rc<Ui>) {
+    scene_with_count_at_width(id, unread, count, 900)
+}
+
+fn scene_with_count_at_width(
+    id: &str,
+    unread: i32,
+    count: i32,
+    width: i32,
+) -> (adw::ApplicationWindow, Rc<Ui>) {
     let app = crate::application(true);
     app.set_application_id(Some(id));
     app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
@@ -30,7 +39,7 @@ fn scene_with_count(id: &str, unread: i32, count: i32) -> (adw::ApplicationWindo
         None,
         runtime,
     );
-    window.set_default_size(900, 700);
+    window.set_default_size(width, 700);
     let template = demo::history(1)
         .into_iter()
         .find(|message| {
@@ -616,4 +625,235 @@ fn reopening_a_manually_marked_outgoing_only_chat_clears_only_the_marker() {
         assert_eq!(ui.chat_view(1).unwrap().read_inbox_max_id, 240);
         window.close();
     });
+}
+
+fn check_delayed_thumbnail_anchor(
+    width: i32,
+    dimensions: Option<(i32, i32)>,
+    texture_size: (i32, i32),
+    video: bool,
+    with_older_page: bool,
+) {
+    gtk::test_synced(move || {
+        let scene_id = format!(
+            "io.github.skae798.tgrust.DelayedThumbnailW{width}V{}D{}T{}x{}P{}",
+            u8::from(video),
+            u8::from(dimensions.is_some()),
+            texture_size.0,
+            texture_size.1,
+            u8::from(with_older_page)
+        );
+        let (window, ui) =
+            scene_with_count_at_width(&scene_id, 0, if with_older_page { 240 } else { 32 }, width);
+        let photo = *ui.messages.borrow().first_key_value().unwrap().0 + 2;
+        ui.image_response_gate.replace(Some(HashMap::new()));
+        let media = AttachmentThumbnail::Photo(i64::from(photo));
+        let image = ChatImage::attachment(1, photo, media);
+        let mut histories = ui.demo_messages.borrow_mut();
+        let message = histories
+            .get_mut(&1)
+            .unwrap()
+            .iter_mut()
+            .find(|message| message.id == photo)
+            .unwrap();
+        message.attachment = Some("synthetic-portrait.png".into());
+        message.photo_preview = !video;
+        message.playback = video.then_some(PlayableMedia::Video {
+            width: texture_size.0,
+            height: texture_size.1,
+            duration: Some(8),
+            size: 12345,
+        });
+        message.media_dimensions = dimensions;
+        message.thumbnail = Some(media);
+        drop(histories);
+        ui.load_history(None);
+        settle("held thumbnail and refreshed history", || {
+            !ui.history_refresh.get()
+                && ui.history_scroll.get().is_none()
+                && ui
+                    .image_response_gate
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|gate| gate.contains_key(&image))
+        });
+        let older_page = with_older_page.then(|| {
+            let before = *ui.messages.borrow().first_key_value().unwrap().0;
+            let (release, gate) = oneshot::channel();
+            ui.history_response_gate.replace(Some(gate));
+            (before, release)
+        });
+        ui.scroll.vadjustment().set_value(900.0);
+        let clock = ui.history.frame_clock().unwrap();
+        let painted = Rc::new(Cell::new(0));
+        let initial = clock.connect_after_paint({
+            let painted = painted.clone();
+            move |_| painted.set(painted.get() + 1)
+        });
+        settle("reading below the held image", || {
+            ui.history.queue_draw();
+            painted.get() >= 5 && ui.history_scroll.get().is_none()
+        });
+        clock.disconnect(initial);
+        if let Some((before, _)) = older_page.as_ref()
+            && !ui.history_refresh.get()
+        {
+            ui.load_history(Some(*before));
+        }
+        let HistoryScroll::Message { id, .. } = ui.history_position() else {
+            panic!("Missing visible anchor")
+        };
+        assert!(id > photo, "The image must be above the visible message");
+        let y = ui
+            .message_bubble(id)
+            .unwrap()
+            .compute_bounds(&ui.scroll)
+            .unwrap()
+            .y();
+        let photo_height = ui.message_bubble(photo).unwrap().height();
+        let actual_width = window.width();
+        let fits_window = width > 680 || actual_width <= width;
+        let fits_viewport = ui.message_bubble(photo).unwrap().width() <= ui.scroll.width();
+        let positions = Rc::new(RefCell::new(Vec::new()));
+        let handler = clock.connect_after_paint({
+            let positions = positions.clone();
+            let weak = Rc::downgrade(&ui);
+            move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    positions.borrow_mut().push(
+                        ui.message_bubble(id)
+                            .and_then(|widget| widget.compute_bounds(&ui.scroll))
+                            .map(|bounds| bounds.y()),
+                    );
+                }
+            }
+        });
+        let bytes =
+            glib::Bytes::from_owned(vec![128u8; (texture_size.0 * texture_size.1 * 3) as usize]);
+        let texture = gtk::gdk::MemoryTexture::new(
+            texture_size.0,
+            texture_size.1,
+            gtk::gdk::MemoryFormat::R8g8b8,
+            &bytes,
+            (texture_size.0 * 3) as usize,
+        );
+        let mut gate = ui.image_response_gate.take().unwrap();
+        let texture = scaled_thumbnail(texture.upcast_ref()).unwrap();
+        for show in gate.remove(&image).unwrap() {
+            show(&texture);
+        }
+        let older_before = older_page.as_ref().map(|(before, _)| *before);
+        if let Some((_, release)) = older_page {
+            assert!(release.send(()).is_ok(), "Older-page wait was not active");
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            glib::MainContext::default().iteration(false);
+            ui.history.queue_draw();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        clock.disconnect(handler);
+        let positions = positions.borrow();
+        let worst = positions
+            .iter()
+            .map(|position| position.map_or(f32::INFINITY, |position| (position - y).abs()))
+            .fold(0.0f32, f32::max);
+        assert!(positions.len() >= 3, "No painted frames sampled");
+        let final_photo_height = ui.message_bubble(photo).unwrap().height();
+        let older_loaded = older_before.is_none_or(|before| {
+            !ui.history_refresh.get()
+                && ui
+                    .messages
+                    .borrow()
+                    .first_key_value()
+                    .is_some_and(|(&first, _)| first < before)
+        });
+        if let Ok(directory) = std::env::var("TGRUST_UI_SCREENSHOT_DIR") {
+            let photo_top = ui
+                .message_bubble(photo)
+                .unwrap()
+                .compute_bounds(&ui.history)
+                .unwrap()
+                .y();
+            ui.scroll
+                .vadjustment()
+                .set_value((f64::from(photo_top) - 24.0).max(0.0));
+            let source = window.clone().upcast::<gtk::Widget>();
+            let paintable = gtk::WidgetPaintable::new(Some(&source));
+            let mut node = None;
+            settle("thumbnail screenshot layout", || {
+                ui.history.queue_draw();
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(
+                    &snapshot,
+                    f64::from(source.width()),
+                    f64::from(source.height()),
+                );
+                node = snapshot.to_node();
+                node.is_some()
+            });
+            window
+                .renderer()
+                .unwrap()
+                .render_texture(node.unwrap(), None)
+                .save_to_png(std::path::Path::new(&directory).join(format!(
+                    "thumbnail-w{width}-v{}-d{}.png",
+                    u8::from(video),
+                    u8::from(dimensions.is_some())
+                )))
+                .unwrap();
+        }
+        window.close();
+        assert!(
+            fits_window,
+            "Narrow fixture did not resize: requested={width}, actual={actual_width}"
+        );
+        assert!(fits_viewport, "Attachment overflows the viewport");
+        assert!(
+            older_loaded,
+            "The held older page did not finish alongside thumbnail delivery"
+        );
+        assert_eq!(
+            final_photo_height, photo_height,
+            "The media row changed height after its thumbnail arrived"
+        );
+        eprintln!(
+            "Late thumbnail requested_width={width}, actual_width={actual_width}, metadata={dimensions:?}, video={video}, older_page={with_older_page}: {} painted frames, worst displacement {worst:.1} px",
+            positions.len()
+        );
+        assert!(
+            worst <= 1.0,
+            "Delayed thumbnail moved the visible anchor by {worst:.1} px; samples={positions:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn delayed_thumbnail_above_the_viewport_keeps_the_anchor_on_every_painted_frame() {
+    check_delayed_thumbnail_anchor(900, Some((260, 520)), (260, 520), false, false);
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn delayed_landscape_thumbnail_in_a_narrow_window_keeps_the_anchor() {
+    check_delayed_thumbnail_anchor(360, Some((520, 260)), (520, 260), false, false);
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn delayed_video_thumbnail_in_a_narrow_window_keeps_the_anchor() {
+    check_delayed_thumbnail_anchor(360, Some((260, 520)), (260, 520), true, false);
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn delayed_thumbnail_without_dimensions_keeps_the_fallback_frame_stable() {
+    check_delayed_thumbnail_anchor(360, None, (260, 520), false, false);
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn delayed_thumbnail_while_an_older_page_is_held_keeps_every_painted_frame_stable() {
+    check_delayed_thumbnail_anchor(900, Some((260, 520)), (260, 520), false, true);
 }
