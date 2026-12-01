@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' \
-        'Usage: scripts/test-ui.sh [--wayland] [FILTER]' \
+        'Usage: scripts/test-ui.sh [--wayland] [FILTER ...]' \
         '       scripts/test-ui.sh [--wayland] --demo [--binary PATH]' \
         'Runs GTK tests or a bounded demo on a private display and D-Bus session.' \
         'All modes require Xvfb; Wayland also requires Mutter and checks its preference.'
@@ -30,7 +30,7 @@ while (( $# )); do
     esac
     shift
 done
-if [[ -n $binary && $mode != demo ]] || (( ${#filters[@]} > 1 )) ||
+if [[ -n $binary && $mode != demo ]] ||
     [[ $mode == demo && ${#filters[@]} != 0 ]]; then
     usage >&2
     exit 2
@@ -139,7 +139,11 @@ if [[ $mode == tests ]]; then
         printf '%s\n' 'Video frame scenes require: scripts/test-ui.sh --wayland media_viewer::playback_tests'
     fi
     "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
-        cargo test --locked "$@" -- "${test_options[@]}"
+        cargo test --locked -- "${test_options[@]}" "$@" | tee "$XDG_RUNTIME_DIR/ui-tests.log"
+    if ! grep -Eq '^running [1-9][0-9]* tests?$' "$XDG_RUNTIME_DIR/ui-tests.log"; then
+        printf '%s\n' 'No runnable UI tests matched the selected filters.' >&2
+        exit 2
+    fi
 else
     if [[ -z $binary ]]; then
         # Compile before the bounded run, so a slow build cannot count as a demo.
