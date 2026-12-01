@@ -9,6 +9,13 @@ use crate::model::PollUpdate;
 
 impl Telegram {
     pub async fn close_poll(&self, chat: i64, id: i32, expected: i64) -> Result<PollUpdate> {
+        let from = self.history_stamp(chat).cursor;
+        let result = self.close_poll_inner(chat, id, expected).await?;
+        self.publish_poll_response(chat, id, expected, from, result.clone());
+        Ok(result)
+    }
+
+    async fn close_poll_inner(&self, chat: i64, id: i32, expected: i64) -> Result<PollUpdate> {
         let peer = self.peer(chat).await?;
         let message = self
             .message_by_id(peer, id)

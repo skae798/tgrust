@@ -2890,6 +2890,7 @@ impl ReplyPreview {
 pub struct UpdateStatus {
     pub revision: u64,
     pub folders_revision: u64,
+    pub events_revision: u64,
     pub reconnecting: bool,
 }
 
@@ -2910,7 +2911,58 @@ impl ClientUpdateStatus {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+/// Ordered, account-scoped models received without another history request.
+#[derive(Clone)]
+pub enum ReceivedChange {
+    Message {
+        chat: i64,
+        message: Box<Message>,
+        is_new: bool,
+        preserve_reactions: bool,
+    },
+    Delete {
+        chat: Option<i64>,
+        messages: Vec<i32>,
+    },
+    Reactions {
+        chat: i64,
+        message: i32,
+        reactions: Vec<Reaction>,
+        minimal: bool,
+    },
+    Pinned {
+        chat: i64,
+        messages: Vec<i32>,
+        pinned: bool,
+    },
+    Poll(PollUpdate),
+    Invalidate {
+        chat: Option<i64>,
+    },
+}
+
+#[derive(Clone)]
+pub struct ReceivedUpdate {
+    pub cursor: u64,
+    pub change: ReceivedChange,
+}
+
+#[derive(Clone)]
+pub struct ReceivedBatch {
+    pub chat: i64,
+    pub from: u64,
+    pub through: u64,
+    pub revision: HistoryRevision,
+    pub updates: Vec<ReceivedUpdate>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct HistoryStamp {
+    pub revision: HistoryRevision,
+    pub cursor: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HistoryRevision {
     pub all: u64,
     pub chat: u64,
@@ -2943,6 +2995,9 @@ pub struct HistoryView {
     pub position: HistoryScroll,
     pub has_newer: bool,
     pub unread_boundary: Option<i32>,
+    pub received_cursor: u64,
+    pub received_gap: bool,
+    pub needs_reconcile: bool,
 }
 
 #[derive(Default)]
@@ -2975,8 +3030,15 @@ impl HistoryCache {
             })
     }
 
-    pub fn update_polls(&mut self, mut update: impl FnMut(i64, i32, &mut Poll)) {
+    pub fn update_polls_after(
+        &mut self,
+        cursor: Option<u64>,
+        mut update: impl FnMut(i64, i32, &mut Poll),
+    ) {
         for (&chat, history) in &mut self.chats {
+            if cursor.is_some_and(|cursor| cursor <= history.view.received_cursor) {
+                continue;
+            }
             for (&id, message) in &mut history.messages {
                 if let Some(poll) = &mut message.poll {
                     update(chat.chat, id, poll);

@@ -1,0 +1,352 @@
+use super::*;
+use crate::model::ReceivedChange;
+use crate::telegram::history_updates::State;
+
+fn source(ui: &Ui) -> Arc<std::sync::Mutex<State>> {
+    let state = Arc::new(std::sync::Mutex::new(State::default()));
+    let stamps = state.clone();
+    let events = state.clone();
+    ui.received_source
+        .replace(Some(super::live_history::TestSource {
+            stamp: Box::new(move |chat| stamps.lock().unwrap().stamp(chat)),
+            events: Box::new(move |chat, from| events.lock().unwrap().since(chat, from)),
+        }));
+    state
+}
+
+fn settle(label: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !ready() && Instant::now() < deadline {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(ready(), "Received scene did not settle: {label}");
+}
+
+fn publish(state: &std::sync::Mutex<State>, chat: i64, message: Message, new: bool) -> u64 {
+    state.lock().unwrap().invalidate(
+        Some(chat),
+        !new,
+        ReceivedChange::Message {
+            chat,
+            message: Box::new(message),
+            is_new: new,
+            preserve_reactions: false,
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn already_received_bot_reply_is_visible_while_history_rpc_is_held() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            super::history_queue_tests::scene("io.github.skae798.tgrust.ReceivedBotWithoutHistory");
+        let state = source(&ui);
+        // This scenario starts in an already painted conversation, as when replying
+        // to a bot. Initial window mapping/transition is outside receive latency.
+        let clock = ui.history.frame_clock().unwrap();
+        let frames = Rc::new(Cell::new(0));
+        let ready = clock.connect_after_paint({
+            let frames = frames.clone();
+            move |_| frames.set(frames.get() + 1)
+        });
+        settle("initial painted conversation", || {
+            ui.history.queue_draw();
+            frames.get() >= 5 && ui.history_scroll.get().is_none()
+        });
+        clock.disconnect(ready);
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        ui.load_history(None);
+        assert!(ui.history_refresh.get());
+        let mut message = ui.messages.borrow().last_key_value().unwrap().1.clone();
+        message.id = 121;
+        message.text = "Готово: вымышленный ответ бота".into();
+        message.outgoing = false;
+        message.self_authored = false;
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(message.clone());
+        let clock = ui.history.frame_clock().unwrap();
+        let painted = Rc::new(Cell::new(None::<Instant>));
+        let handler = clock.connect_after_paint({
+            let weak = Rc::downgrade(&ui);
+            let painted = painted.clone();
+            move |_| {
+                if let Some(ui) = weak.upgrade()
+                    && let Some(bubble) = ui.message_bubble(121)
+                    && let Some(text) = named_child(&bubble, "message-text-121")
+                        .and_then(|widget| widget.downcast::<gtk::Label>().ok())
+                    && text.text().contains("Вымышленный ответ бота")
+                    && let Some(bounds) = text.compute_bounds(&ui.scroll)
+                    && bounds.height() > 0.0
+                    && bounds.y() < ui.scroll.height() as f32
+                    && bounds.y() + bounds.height() > 0.0
+                    && painted.get().is_none()
+                {
+                    painted.set(Some(Instant::now()));
+                }
+            }
+        });
+        // Include the real bounded update bridge, rather than calling the UI directly.
+        let (changes, receive) = tokio::sync::watch::channel(UpdateStatus::default());
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let (notify, mut notifications) = tokio::sync::mpsc::channel(1);
+        let task = ui
+            .runtime
+            .spawn(super::update_delivery::forward(receive, stopping, notify));
+        let weak = Rc::downgrade(&ui);
+        glib::spawn_future_local(async move {
+            while notifications.recv().await.is_some() {
+                let Some(ui) = weak.upgrade() else { break };
+                ui.refresh_received_history();
+            }
+        });
+        message.text = "Вымышленный ответ бота".into();
+        let cursor = publish(&state, 1, message, true);
+        let started = Instant::now();
+        changes.send_modify(|status| status.events_revision = cursor);
+        let deadline = started + Duration::from_millis(250);
+        while painted.get().is_none() && Instant::now() < deadline {
+            ui.history.queue_draw();
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let elapsed = painted.get().map(|painted| painted.duration_since(started));
+        let delivered = elapsed.is_some_and(|elapsed| elapsed <= Duration::from_millis(250));
+        clock.disconnect(handler);
+        stop.send(true).unwrap();
+        ui.runtime.block_on(task).unwrap();
+        let rpc_held = ui.history_refresh.get();
+        let still_owned = release.send(()).is_ok();
+        settle("stale snapshot replay and hydration", || {
+            !ui.history_refresh.get() && ui.history_refreshed.get().is_some()
+        });
+        let replayed = ui.messages.borrow().contains_key(&121);
+        window.close();
+        assert!(
+            delivered,
+            "An already received bot reply was not painted within 250 ms: {elapsed:?}"
+        );
+        assert!(
+            rpc_held && still_owned,
+            "The regression must hold the background history RPC until after delivery"
+        );
+        assert!(
+            replayed,
+            "The late history response erased the received reply"
+        );
+        eprintln!("Synthetic received event to painted reply: {elapsed:?}");
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn bot_edit_survives_an_old_history_response_with_its_buttons_and_draft() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            super::history_queue_tests::scene("io.github.skae798.tgrust.ReceivedBotEdit");
+        let state = source(&ui);
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        ui.load_history(None);
+        ui.input.buffer().set_text("Вымышленный черновик");
+        let mut edited = ui.messages.borrow()[&120].clone();
+        edited.text = "Изменённый ответ".into();
+        edited.bot_markup = demo::history(7).remove(0).bot_markup;
+        edited.edited = true;
+        for message in ui.demo_messages.borrow_mut().get_mut(&1).unwrap() {
+            if message.id == 120 {
+                *message = edited.clone();
+            }
+        }
+        publish(&state, 1, edited.clone(), false);
+        ui.refresh_received_history();
+        assert_eq!(ui.messages.borrow()[&120].text, edited.text);
+        assert_eq!(ui.messages.borrow()[&120].bot_markup, edited.bot_markup);
+        let old_rpc = ui.history_request.borrow().as_ref().unwrap().token.clone();
+        assert!(release.send(()).is_ok());
+        settle("edited snapshot replay", || {
+            !ui.history_refresh.get() && ui.history_refreshed.get().is_some()
+        });
+        assert_eq!(ui.messages.borrow()[&120].text, edited.text);
+        assert_eq!(ui.messages.borrow()[&120].bot_markup, edited.bot_markup);
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Вымышленный черновик");
+        assert!(
+            ui.history_request
+                .borrow()
+                .as_ref()
+                .is_none_or(|request| !Rc::ptr_eq(&old_rpc, &request.token))
+        );
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn returning_to_cached_chat_replays_updates_before_a_held_refresh() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            super::history_queue_tests::scene("io.github.skae798.tgrust.ReceivedCachedChat");
+        let state = source(&ui);
+        ui.show_chat(2, None);
+        settle("other chat", || ui.history_scroll.get().is_none());
+        let mut message = ui.demo_messages.borrow()[&1].last().unwrap().clone();
+        message.id = 121;
+        message.text = "Новое в другом чате".into();
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(message.clone());
+        publish(&state, 1, message, true);
+        let other: Vec<_> = ui.messages.borrow().keys().copied().collect();
+        ui.refresh_received_history();
+        assert_eq!(
+            ui.messages.borrow().keys().copied().collect::<Vec<_>>(),
+            other
+        );
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        ui.show_chat(1, None);
+        assert!(ui.messages.borrow().contains_key(&121));
+        assert!(ui.history_refresh.get());
+        assert!(release.send(()).is_ok());
+        settle("cached refresh", || !ui.history_refresh.get());
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn evicted_received_events_reconcile_instead_of_retrying_an_unusable_cursor() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            super::history_queue_tests::scene("io.github.skae798.tgrust.ReceivedGap");
+        let state = source(&ui);
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        ui.load_history(None);
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .retain(|message| message.id != 120);
+        for _ in 0..140 {
+            state
+                .lock()
+                .unwrap()
+                .publish(ReceivedChange::Poll(PollUpdate {
+                    id: -1,
+                    target: None,
+                    definition: None,
+                    results: None,
+                    total: Some(1),
+                    solution: None,
+                    partial: true,
+                }));
+        }
+        ui.refresh_received_history();
+        assert!(ui.received_gap.get());
+        assert!(release.send(()).is_ok());
+        settle("gap recovery", || {
+            !ui.history_refresh.get() && !ui.received_gap.get()
+        });
+        assert!(!ui.messages.borrow().contains_key(&120));
+        assert_eq!(ui.history_received_cursor.get(), 140);
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn received_updates_keep_the_unread_window_and_visible_anchor() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            super::history_tests::scene("io.github.skae798.tgrust.ReceivedUnread", 160);
+        let state = source(&ui);
+        assert!(ui.has_newer.get());
+        let through = *ui.messages.borrow().last_key_value().unwrap().0;
+        let HistoryScroll::Message { id, offset } = ui.history_position() else {
+            panic!("Missing unread anchor")
+        };
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        ui.load_history(None);
+        let mut edited = ui.messages.borrow()[&id].clone();
+        edited.text = "Вымышленная правка в непрочитанной истории".into();
+        for message in ui.demo_messages.borrow_mut().get_mut(&1).unwrap() {
+            if message.id == id {
+                *message = edited.clone();
+            }
+        }
+        publish(&state, 1, edited.clone(), false);
+        let mut incoming = edited.clone();
+        incoming.id = 241;
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(incoming.clone());
+        publish(&state, 1, incoming, true);
+        ui.refresh_received_history();
+        assert_eq!(ui.messages.borrow()[&id].text, edited.text);
+        assert!(!ui.messages.borrow().contains_key(&241));
+        assert_eq!(*ui.messages.borrow().last_key_value().unwrap().0, through);
+        settle("unread repaint", || ui.history_scroll.get().is_none());
+        let HistoryScroll::Message {
+            id: after,
+            offset: after_offset,
+        } = ui.history_position()
+        else {
+            panic!("Missing preserved anchor")
+        };
+        assert_eq!(after, id);
+        assert!((after_offset - offset).abs() < 1.0);
+        assert!(ui.has_newer.get());
+        assert!(ui.chat_view(1).unwrap().unread > 100);
+        assert!(release.send(()).is_ok());
+        settle("unread reconciliation", || !ui.history_refresh.get());
+        assert!(!ui.messages.borrow().contains_key(&241));
+        assert!(ui.has_newer.get());
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn received_models_paint_when_a_hidden_narrow_conversation_is_reopened() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene_with_count_at_width(
+            "io.github.skae798.tgrust.ReceivedHidden",
+            0,
+            120,
+            360,
+        );
+        let state = source(&ui);
+        settle("collapsed layout", || ui.split.is_collapsed());
+        assert!(window.width() <= 360);
+        ui.split.set_show_content(false);
+        let mut message = ui.messages.borrow()[&120].clone();
+        message.id = 121;
+        message.text = "Ответ в скрытом чате".into();
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(message.clone());
+        publish(&state, 1, message, true);
+        ui.refresh_received_history();
+        assert!(ui.received_render_pending.get());
+        ui.show_chat(1, None);
+        settle("reopened conversation", || {
+            ui.message_bubble(121).is_some() && ui.history_scroll.get().is_none()
+        });
+        assert!(!ui.received_render_pending.get());
+        assert!(ui.split.shows_content());
+        window.close();
+    });
+}
