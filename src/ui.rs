@@ -139,6 +139,7 @@ struct Ui {
     title: adw::WindowTitle,
     profile_button: gtk::Button,
     profile_dialog: glib::WeakRef<adw::Dialog>,
+    export_dialog: glib::WeakRef<adw::Dialog>,
     demo_chat_info: Rc<RefCell<HashMap<i64, ChatInfo>>>,
     demo_chat_addresses: Rc<RefCell<HashMap<i64, crate::model::ChatAddresses>>>,
     demo_group_permissions: Rc<RefCell<HashMap<i64, GroupPermissionEdit>>>,
@@ -773,6 +774,7 @@ fn build_window(
         title,
         profile_button,
         profile_dialog: glib::WeakRef::new(),
+        export_dialog: glib::WeakRef::new(),
         demo_chat_info: Rc::new(RefCell::new(HashMap::new())),
         demo_chat_addresses: Rc::new(RefCell::new(HashMap::new())),
         demo_group_permissions: Rc::new(RefCell::new(HashMap::new())),
@@ -1447,6 +1449,9 @@ fn build_window(
             }
             if let Some(viewer) = ui.media_viewer.upgrade() {
                 viewer.close();
+            }
+            if let Some(dialog) = ui.export_dialog.upgrade() {
+                dialog.force_close();
             }
             ui.inline_audio.take();
             ui.upload_preparations.borrow_mut().clear();
@@ -2633,6 +2638,7 @@ impl Ui {
             &self.message_search,
             &self.topic_picker,
             &self.profile_dialog,
+            &self.export_dialog,
             &self.own_profile_dialog,
             &self.poll_dialog,
             &self.poll_voters_dialog,
@@ -3381,6 +3387,79 @@ impl Ui {
         ));
     }
 
+    fn open_chat_export(self: &Rc<Self>, id: i64) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        if self.chat_dialog_open() {
+            return;
+        }
+        let chat = self
+            .chats
+            .borrow()
+            .iter()
+            .find(|chat| chat.id == id)
+            .cloned()
+            .or_else(|| {
+                self.external_chat
+                    .borrow()
+                    .clone()
+                    .filter(|chat| chat.id == id)
+            });
+        let Some(chat) = chat.filter(|chat| {
+            matches!(
+                chat.kind,
+                crate::model::ChatKind::Contact
+                    | crate::model::ChatKind::User
+                    | crate::model::ChatKind::Bot
+            )
+        }) else {
+            return;
+        };
+        let demo = self.is_demo.get();
+        let history = demo.then(|| {
+            self.demo_messages
+                .borrow()
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| demo::history(id))
+        });
+        let client = self.client.borrow().clone();
+        let title = chat.title.clone();
+        let dialog = crate::chat_export_dialog::open(
+            &window,
+            &chat.title,
+            crate::chat_export_dialog::Context {
+                runtime: self.runtime.clone(),
+                run: Box::new(move |options, destination, cancel, progress| {
+                    let history = history.clone();
+                    let client = client.clone();
+                    let title = title.clone();
+                    Box::pin(async move {
+                        if let Some(history) = history {
+                            crate::chat_export::export_demo(
+                                id,
+                                title,
+                                history,
+                                options,
+                                destination,
+                                cancel,
+                                progress,
+                            )
+                            .await
+                        } else {
+                            client
+                                .context("Нет соединения с Telegram")?
+                                .export_chat(id, options, destination, cancel, progress)
+                                .await
+                        }
+                    })
+                }),
+            },
+        );
+        self.export_dialog.set(Some(&dialog));
+    }
+
     fn open_profile(self: &Rc<Self>, id: i64) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -3740,6 +3819,14 @@ impl Ui {
                             buffer.place_cursor(&end);
                             ui.focus_composer();
                         }
+                    }
+                )),
+                export: Box::new(glib::clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    move || {
+                        ui.profile_dialog.set(None);
+                        ui.open_chat_export(id);
                     }
                 )),
                 edit: Box::new(glib::clone!(
@@ -8786,6 +8873,120 @@ mod tests {
             }
             assert!(weak_window.upgrade().is_none(), "Closed window retained");
             assert!(weak_ui.upgrade().is_none(), "Closed UI retained");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn private_chat_export_opens_from_profile_without_changing_draft_or_read_state() {
+        gtk::test_synced(|| {
+            fn settle(mut ready: impl FnMut() -> bool) {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while !ready() && Instant::now() < deadline {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(ready(), "Export profile action did not settle");
+            }
+            fn find_button(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+                if let Some(button) = root.downcast_ref::<gtk::Button>()
+                    && button.child().and_downcast::<gtk::Box>().is_none()
+                    && button.label().as_deref() == Some(label)
+                {
+                    return Some(button.clone());
+                }
+                // Action menu buttons contain icon/label boxes rather than GtkButton labels.
+                if let Some(button) = root.downcast_ref::<gtk::Button>() {
+                    fn contains(root: &gtk::Widget, label: &str) -> bool {
+                        if root
+                            .downcast_ref::<gtk::Label>()
+                            .is_some_and(|value| value.text() == label)
+                        {
+                            return true;
+                        }
+                        let mut child = root.first_child();
+                        while let Some(widget) = child {
+                            if contains(&widget, label) {
+                                return true;
+                            }
+                            child = widget.next_sibling();
+                        }
+                        false
+                    }
+                    if contains(root, label) {
+                        return Some(button.clone());
+                    }
+                }
+                let mut child = root.first_child();
+                while let Some(widget) = child {
+                    if let Some(button) = find_button(&widget, label) {
+                        return Some(button);
+                    }
+                    child = widget.next_sibling();
+                }
+                None
+            }
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.ExportProfileTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (window, ui) = build_window(
+                &app,
+                Accounts::new(&app, true),
+                Account::Demo(0),
+                None,
+                runtime,
+            );
+            settle(|| window.is_mapped() && ui.loaded.get());
+            ui.select_chat(5);
+            settle(|| ui.selection.get() == Some(5) && ui.loaded.get());
+            ui.input.buffer().set_text("Вымышленный черновик экспорта");
+            let unread = ui.unread_boundary.get();
+            ui.open_chat_profile();
+            settle(|| {
+                ui.profile_dialog.upgrade().is_some_and(|dialog| {
+                    find_button(dialog.upcast_ref(), "Сохранить переписку").is_some()
+                })
+            });
+            let profile = ui.profile_dialog.upgrade().unwrap();
+            find_button(profile.upcast_ref(), "Сохранить переписку")
+                .unwrap()
+                .emit_clicked();
+            settle(|| {
+                ui.export_dialog
+                    .upgrade()
+                    .is_some_and(|dialog| dialog.is_visible())
+            });
+            assert_eq!(ui.selection.get(), Some(5));
+            assert_eq!(ui.unread_boundary.get(), unread);
+            let buffer = ui.input.buffer();
+            assert_eq!(
+                buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+                "Вымышленный черновик экспорта"
+            );
+            ui.export_dialog.upgrade().unwrap().force_close();
+            drop(profile);
+            settle(|| !ui.chat_dialog_open());
+            ui.open_chat_export(1); // Demo group must have no export entry point.
+            assert!(!ui.chat_dialog_open());
+            ui.open_chat_export(5);
+            let closing = ui.export_dialog.upgrade().unwrap();
+            let closed = Rc::new(Cell::new(false));
+            closing.connect_closed(glib::clone!(
+                #[strong]
+                closed,
+                move |_| closed.set(true)
+            ));
+            window.close();
+            assert!(
+                closed.get(),
+                "Closing the account window must close its export dialog"
+            );
         });
     }
 

@@ -777,3 +777,19 @@ English: Before the direct-model PR, fmt/workspace Clippy/diff and 250 regular t
 Финальные независимые проверки прошли: семь Wayland-видеосцен за 43,18 с (первое потоковое воспроизведение: пауза кадров 200 мс по часам / 167,51 мс по стенному времени), семь совмещённых HiDPI-сцен за 17,01 с и штатное Wayland-демо. В десяти совмещённых Wayland-сценах событие → кадр ответа составило 94,05 мс. Это не заменяет неуспешный полный X11-прогон и не подтверждает сетевую задержку аккаунта.
 
 English: Final independent checks pass seven Wayland playback scenes (43.18 s; first-pass stream frame gap 200 ms clock / 167.51 ms wall), seven combined HiDPI scenes (17.01 s) and normal Wayland demo. The ten combined Wayland history scenes measured 94.05 ms received-event-to-reply-frame latency. These results do not replace the failed full X11 run or establish live account latency.
+
+
+## Экспорт личной переписки / Private chat export
+
+Для #144 используются только вымышленные сообщения. `chat_export::tests` проверяет 1201 сообщение, хронологический JSON с 64-битным идентификатором, три HTML-страницы, ссылки ответов, экранирование HTML/JSON, права каталогов/файлов, границу суток и лимит количества, исключение повторов, медиа выключенные/включённые, SHA-256 и безопасные пути. Отдельно проверены недоступное вложение, ошибка истории после сохранения файла, отмена ожидающего запроса, существующий путь и гонка назначения, обычные и висячие символические ссылки, пустой результат и отсутствие содержимого сообщений с таймером. `telegram::chat_export::tests` проверяет точное преобразование исходного TL-сообщения в JSON и обратно в TL-байты, вложенные фото/документы, дедупликацию файлов и обнаружение TTL.
+
+~~~sh
+cargo test --locked chat_export
+./scripts/test-ui.sh --wayland chat_export_dialog::tests ui::tests::private_chat_export
+~~~
+
+Графические сцены проверяют настоящий диалог в узком окне, выбор последних двух сообщений, HTML+JSON и скачивание демомедиа, отмену, повтор и освобождение закрытого диалога при ожидающей задаче. Интеграционная сцена открывает экспорт через меню профиля, сверяет черновик/границу чтения и отсутствие точки входа для группы. Выбор папки в автоматических тестах заменён временным локальным каталогом; реальный системный/Flatpak file chooser требует ручной проверки. Обязательные общие проверки и Wayland-демо выполняются дополнительно.
+
+На отдельном тестовом аккаунте отправьте текст с entities, ответ, пересылку, опрос, реакции, кнопки бота, фото, документ, видео и стикер. Экспортируйте каждый диапазон с медиа и без них. Откройте `index.html`, проверьте порядок, авторов и ссылки; сверьте JSON и размеры/SHA-256 файлов с исходными. Проверьте непрочитанные, черновик, переключение чата, отмену во время загрузки, повтор после сетевой ошибки, изменённое/удалённое вложение и существующее назначение. Не прикладывайте реальную переписку к публичным отчётам. Этот серверный прогон ещё не выполнен; личная сессия владельца не используется.
+
+For #144, synthetic tests cover 1,201 chronological messages, lossless 64-bit JSON, HTML pagination/replies/escaping, private permissions, day/count limits, duplicates, optional media, hashes and generated safe paths. They also cover unavailable media, history failure after a file download, held-fetch cancellation, existing/racing destinations, normal/dangling symlinks, empty selections and timed-content omission. Backend fixtures verify raw TL → JSON → TL byte equality, nested/deduplicated photos/documents and TTL detection. Wayland scenes exercise a narrow export dialog, two-message demo export with media, cancellation/retry/release, and the profile action with draft/read-boundary preservation and group rejection. Automated scenes supply a temporary directory instead of driving the real folder chooser. Live API behavior, system/Flatpak chooser and the separate test-account checklist above remain unverified; owner conversations are not used.

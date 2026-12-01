@@ -1,3 +1,9 @@
+mod export;
+pub use export::{
+    ChatExportCounts, ChatExportOptions, ChatExportPhase, ChatExportProgress, ChatExportReport,
+    ChatExportScope,
+};
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
