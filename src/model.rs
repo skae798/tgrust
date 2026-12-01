@@ -891,7 +891,20 @@ pub struct AdminLogEntry {
     pub action: String,
     /// Message author or participant affected by the actor above.
     pub subject: Option<String>,
+    pub deleted_text: Option<DeletedTextCopy>,
     pub details: Option<String>,
+}
+
+/// Immutable account-visible source for a confirmed new copy, not an undelete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletedTextCopy {
+    pub target: Conversation,
+    pub event: i64,
+    pub message: i32,
+    pub date: i32,
+    pub preview: String,
+    pub(crate) text: String,
+    pub(crate) entities: Vec<u8>,
 }
 
 pub struct AdminLogPage {
@@ -3325,6 +3338,7 @@ mod tests {
             },
             action: "Изменено название".into(),
             subject: None,
+            deleted_text: None,
             details: None,
         };
         let page = AdminLogPage::new([40, 35, 48, 39, 35, 0].map(entry).into(), Some(40));
