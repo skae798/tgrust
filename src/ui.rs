@@ -1,3 +1,4 @@
+mod admin_log_copy;
 mod bot_controls;
 #[cfg(test)]
 mod bot_tests;
@@ -12,6 +13,7 @@ mod history_tests;
 mod menu_tests;
 mod poll_answers;
 mod send_attempts;
+mod update_delivery;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1772,7 +1774,7 @@ impl Ui {
                 }
             },
         );
-        let mut changes = client.changes();
+        let changes = client.changes();
         let options_client = client.clone();
         self.job(
             async move { Ok(options_client.poll_answer_limits().await) },
@@ -1865,20 +1867,8 @@ impl Ui {
         });
 
         let (notify, mut notifications) = tokio::sync::mpsc::channel(1);
-        let mut stop = self.stop.clone();
-        self.runtime.spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = stop.changed() => break,
-                    change = changes.changed() => {
-                        if change.is_err() { break; }
-                        tokio::time::sleep(Duration::from_millis(700)).await;
-                        let status = *changes.borrow_and_update();
-                        if notify.send(status).await.is_err() { break; }
-                    }
-                }
-            }
-        });
+        self.runtime
+            .spawn(update_delivery::forward(changes, self.stop.clone(), notify));
 
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -3898,16 +3888,18 @@ impl Ui {
         use crate::admin_log::{self, AdminLogContext};
         let demo = self.is_demo.get();
         let client = self.client.borrow().clone();
+        let epoch = demo::now();
         admin_log::open(
             anchor,
             AdminLogContext {
                 runtime: self.runtime.clone(),
+                copy: Some(self.admin_log_copy_context(chat, epoch)),
                 load: Box::new(move |query, before| {
                     let client = client.clone();
                     Box::pin(async move {
                         if demo {
                             tokio::time::sleep(Duration::from_millis(180)).await;
-                            return Ok(demo::admin_log(chat, query, before));
+                            return Ok(demo::admin_log(chat, query, before, epoch));
                         }
                         client
                             .context("Нет подключения к Telegram")?
