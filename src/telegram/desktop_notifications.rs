@@ -22,6 +22,7 @@ pub(crate) struct PendingNotification {
 struct ChannelHint {
     member: Option<bool>,
     linked_group: bool,
+    forum: bool,
 }
 
 impl ChannelHint {
@@ -30,6 +31,7 @@ impl ChannelHint {
             // A minimal record does not carry reliable membership information.
             member: (!channel.min).then_some(!channel.left),
             linked_group: channel.megagroup && channel.has_link,
+            forum: channel.megagroup && channel.forum && !channel.monoforum,
         }
     }
 }
@@ -38,6 +40,7 @@ impl ChannelHint {
 struct ChannelAudience {
     member: bool,
     source: Option<i64>,
+    forum: bool,
 }
 
 #[derive(Default)]
@@ -127,6 +130,11 @@ fn candidate(
     Some(PendingNotification {
         message: IncomingMessage {
             chat,
+            topic: super::forum_topics::reply_topic(raw.reply_to.as_ref()).or_else(|| {
+                channel
+                    .is_some_and(|hint| hint.forum)
+                    .then_some(crate::model::GENERAL_TOPIC)
+            }),
             origin_channel: None,
             message: raw.id,
             title: title.to_owned(),
@@ -182,7 +190,7 @@ impl Telegram {
                         .await?
                         .map(|message| message.raw))
                 },
-                |chat, kind, root| self.notification_enabled(chat, kind, root),
+                |chat, kind, root, topic| self.notification_enabled(chat, kind, root, topic),
             )
             .await
     }
@@ -204,6 +212,7 @@ impl Telegram {
             })
             .context("Telegram не подтвердил участие в чате")?;
         let member = !raw.left;
+        let forum = raw.megagroup && raw.forum && !raw.monoforum;
         let linked = if raw.megagroup {
             details.linked_chat_id.and_then(PeerId::channel)
         } else {
@@ -233,6 +242,7 @@ impl Telegram {
         Ok(ChannelAudience {
             member,
             source: linked.and_then(PeerId::bot_api_dialog_id),
+            forum,
         })
     }
 
@@ -249,10 +259,11 @@ impl Telegram {
         chat: i64,
         kind: ChatKind,
         discussion_root: Option<(i64, i32)>,
+        topic: Option<i32>,
     ) -> Result<bool> {
         use grammers_client::tl::functions::account::GetNotifySettings;
 
-        let peer = match self.notification_peer(chat).await {
+        let peer: enums::InputPeer = match self.notification_peer(chat).await {
             Ok(peer) => peer.into(),
             Err(error) => {
                 let Some((group, msg_id)) = discussion_root else {
@@ -270,17 +281,46 @@ impl Telegram {
                 .into()
             }
         };
-        let enums::PeerNotifySettings::Settings(settings) = self
-            .client
-            .invoke(&GetNotifySettings {
-                peer: types::InputNotifyPeer { peer }.into(),
-            })
-            .await?;
-        let mute_until = match settings.mute_until {
-            Some(until) => until,
-            None => self.default_mute_until(kind).await?,
-        };
+        let mute_until = resolve_mute_until(
+            topic,
+            |topic| {
+                let peer = peer.clone();
+                async move {
+                    let peer = match topic {
+                        Some(top_msg_id) => {
+                            types::InputNotifyForumTopic { peer, top_msg_id }.into()
+                        }
+                        None => types::InputNotifyPeer { peer }.into(),
+                    };
+                    let enums::PeerNotifySettings::Settings(settings) =
+                        self.client.invoke(&GetNotifySettings { peer }).await?;
+                    Ok(settings.mute_until)
+                }
+            },
+            || self.default_mute_until(kind),
+        )
+        .await?;
         Ok(!is_muted(mute_until, SystemTime::now()))
+    }
+}
+
+async fn resolve_mute_until<Lookup, Default>(
+    topic: Option<i32>,
+    mut lookup: impl FnMut(Option<i32>) -> Lookup,
+    default: impl FnOnce() -> Default,
+) -> Result<i32>
+where
+    Lookup: Future<Output = Result<Option<i32>>>,
+    Default: Future<Output = Result<i32>>,
+{
+    if let Some(topic) = topic
+        && let Some(until) = lookup(Some(topic)).await?
+    {
+        return Ok(until);
+    }
+    match lookup(None).await? {
+        Some(until) => Ok(until),
+        None => default().await,
     }
 }
 
@@ -290,7 +330,7 @@ impl NotificationFilter {
         pending: PendingNotification,
         mut lookup_audience: impl FnMut(i64) -> Audience,
         mut fetch_root: impl FnMut(i64, i32) -> Fetch,
-        mut enabled: impl FnMut(i64, ChatKind, Option<(i64, i32)>) -> Enabled,
+        mut enabled: impl FnMut(i64, ChatKind, Option<(i64, i32)>, Option<i32>) -> Enabled,
     ) -> Result<Option<IncomingMessage>>
     where
         Audience: Future<Output = Result<ChannelAudience>>,
@@ -315,6 +355,9 @@ impl NotificationFilter {
                     audience
                 }
             };
+            if audience.forum && message.topic.is_none() {
+                message.topic = Some(crate::model::GENERAL_TOPIC);
+            }
             if !audience.member
                 && (audience.source.is_none() || !pending.addressed || pending.reply_root.is_none())
             {
@@ -363,13 +406,13 @@ impl NotificationFilter {
                 }
             }
             if let Some(source) = source {
-                if !enabled(source, ChatKind::Broadcast, source_context).await? {
+                if !enabled(source, ChatKind::Broadcast, source_context, None).await? {
                     return Ok(None);
                 }
                 message.origin_channel = Some(source);
             }
         }
-        Ok(enabled(message.chat, message.kind, None)
+        Ok(enabled(message.chat, message.kind, None, message.topic)
             .await?
             .then_some(message))
     }
@@ -389,6 +432,122 @@ mod tests {
     const GROUP: i64 = -1000000000140;
     const SOURCE: i64 = -1000000000120;
     const ROOT: i32 = 18;
+
+    #[tokio::test]
+    async fn topic_mute_overrides_parent_and_missing_values_inherit_lazily() {
+        use std::cell::{Cell, RefCell};
+        for (topic, specific, parent, default, expected, scopes) in [
+            (
+                Some(100),
+                Some(0),
+                Some(i32::MAX),
+                i32::MAX,
+                0,
+                vec![Some(100)],
+            ),
+            (
+                Some(100),
+                Some(i32::MAX),
+                Some(0),
+                0,
+                i32::MAX,
+                vec![Some(100)],
+            ),
+            (Some(100), None, Some(0), i32::MAX, 0, vec![Some(100), None]),
+            (Some(100), None, None, 123, 123, vec![Some(100), None]),
+            (None, Some(i32::MAX), Some(0), i32::MAX, 0, vec![None]),
+        ] {
+            let calls = RefCell::new(Vec::new());
+            let used_default = Cell::new(false);
+            let until = resolve_mute_until(
+                topic,
+                |scope| {
+                    calls.borrow_mut().push(scope);
+                    std::future::ready(Ok(if scope.is_some() { specific } else { parent }))
+                },
+                || {
+                    used_default.set(true);
+                    std::future::ready(Ok(default))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(until, expected);
+            assert_eq!(*calls.borrow(), scopes);
+            assert_eq!(
+                used_default.get(),
+                parent.is_none() && (topic.is_none() || specific.is_none())
+            );
+        }
+        let failure = resolve_mute_until(
+            Some(100),
+            |scope| async move {
+                assert_eq!(scope, Some(100));
+                anyhow::bail!("Synthetic unavailable topic settings")
+            },
+            || async { panic!("Unknown topic settings must not allow a notification") },
+        )
+        .await;
+        assert!(failure.is_err());
+    }
+
+    #[test]
+    fn forum_notices_keep_explicit_and_general_topics_distinct_from_discussions() {
+        let mut raw = reply(false, true);
+        if let Some(enums::MessageReplyHeader::Header(header)) = &mut raw.reply_to {
+            header.forum_topic = true;
+        }
+        let explicit = pending(&raw).unwrap();
+        assert_eq!(explicit.message.topic, Some(ROOT));
+        assert!(explicit.reply_root.is_none());
+        assert!(
+            pending(&reply(false, false))
+                .unwrap()
+                .message
+                .topic
+                .is_none()
+        );
+        let raw = raw_message(23);
+        let general = candidate(
+            &raw,
+            GROUP,
+            "Вымышленный форум",
+            ChatKind::Group,
+            Some(ChannelHint {
+                member: Some(true),
+                linked_group: false,
+                forum: true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(general.message.topic, Some(crate::model::GENERAL_TOPIC));
+    }
+
+    #[tokio::test]
+    async fn a_resolved_minimal_forum_uses_general_topic_notification_settings() {
+        let notice = NotificationFilter::default()
+            .resolve(
+                group_pending(&raw_message(23), None, false).unwrap(),
+                |_| async {
+                    Ok(ChannelAudience {
+                        member: true,
+                        source: None,
+                        forum: true,
+                    })
+                },
+                |_, _| async { panic!("General forum messages have no discussion root") },
+                |chat, _, root, topic| async move {
+                    assert_eq!(chat, GROUP);
+                    assert!(root.is_none());
+                    assert_eq!(topic, Some(crate::model::GENERAL_TOPIC));
+                    Ok(true)
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(notice.topic, Some(crate::model::GENERAL_TOPIC));
+    }
 
     fn raw_message(id: i32) -> types::Message {
         let client = Client::new(SenderPool::new(Arc::new(MemorySession::default()), 12345).handle);
@@ -486,6 +645,7 @@ mod tests {
             Some(ChannelHint {
                 member,
                 linked_group,
+                forum: false,
             }),
         )
     }
@@ -495,6 +655,7 @@ mod tests {
         Ok(ChannelAudience {
             member: true,
             source: Some(SOURCE),
+            forum: false,
         })
     }
 
@@ -508,7 +669,7 @@ mod tests {
                     assert_eq!((chat, root), (GROUP, ROOT));
                     Ok(Some(automatic_post().into()))
                 },
-                |chat, kind, root| async move {
+                |chat, kind, root, _| async move {
                     assert_eq!(chat, SOURCE);
                     assert!(kind == ChatKind::Broadcast);
                     assert_eq!(root, Some((GROUP, ROOT)));
@@ -534,7 +695,7 @@ mod tests {
                     assert_eq!(root, ROOT);
                     Ok(Some(automatic_post().into()))
                 },
-                |_, _, _| async { panic!("a comment to another user needs no mute lookup") },
+                |_, _, _, _| async { panic!("a comment to another user needs no mute lookup") },
             )
             .await
             .unwrap();
@@ -545,7 +706,7 @@ mod tests {
                 pending(&reply(false, false)).unwrap(),
                 linked_audience,
                 |_, root| async move { Ok(Some(raw_message(root).into())) },
-                |chat, kind, context| async move {
+                |chat, kind, context, _| async move {
                     assert!(
                         (chat == GROUP && kind == ChatKind::Group)
                             || (chat == SOURCE && kind == ChatKind::Broadcast)
@@ -591,7 +752,7 @@ mod tests {
                             .into(),
                         ))
                     },
-                    |chat, _, _| async move { Ok(chat != SOURCE) },
+                    |chat, _, _, _| async move { Ok(chat != SOURCE) },
                 )
                 .await
                 .unwrap();
@@ -615,7 +776,7 @@ mod tests {
                         fetches += 1;
                         async { Ok(Some(automatic_post().into())) }
                     },
-                    |chat, _, _| async move { Ok(muted != Some(chat)) },
+                    |chat, _, _, _| async move { Ok(muted != Some(chat)) },
                 )
                 .await
                 .unwrap();
@@ -638,10 +799,11 @@ mod tests {
                         Ok(ChannelAudience {
                             member: false,
                             source: Some(SOURCE),
+                            forum: false,
                         })
                     },
                     |_, _| async { panic!("unaddressed updates need no thread lookup") },
-                    |_, _, _| async { panic!("unaddressed updates need no mute lookup") },
+                    |_, _, _, _| async { panic!("unaddressed updates need no mute lookup") },
                 )
                 .await
                 .unwrap();
@@ -656,7 +818,7 @@ mod tests {
                 group_pending(&reply(false, false), Some(true), false).unwrap(),
                 |_| async { panic!("a full unlinked group needs no audience lookup") },
                 |_, _| async { panic!("ordinary groups need no thread lookup") },
-                |chat, kind, context| async move {
+                |chat, kind, context, _| async move {
                     assert_eq!(chat, GROUP);
                     assert!(kind == ChatKind::Group);
                     assert_eq!(context, None);

@@ -336,6 +336,10 @@ impl Ui {
             if ui.generation.get() != generation || ui.selection.get() != Some(chat)
                 || !ui.bot_menu_request.borrow().as_ref().is_some_and(|request| Rc::ptr_eq(&request.token, &token)) { return; }
             ui.bot_menu_request.take();
+            let Some(target) = ui.conversation() else {
+                ui.bot_menu_button.set_popover(None::<&gtk::Popover>);
+                return;
+            };
             let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
             let popover = crate::action_menu::popover(&content);
             let mut initial = None;
@@ -354,8 +358,7 @@ impl Ui {
                         let label = format!("{} · {}", command.name, command.description);
                         let button = crate::action_menu::button(&label, "system-run-symbolic");
                         button.set_widget_name(&format!("bot-command-{}", command.name.trim_start_matches('/')));
-                        button.set_sensitive(!ui.bot_send_requests.borrow().contains_key(&ui.conversation().unwrap()));
-                        let target = ui.conversation().unwrap();
+                        button.set_sensitive(!ui.bot_send_requests.borrow().contains_key(&target));
                         button.connect_clicked(glib::clone!(
                             #[weak] ui,
                             #[weak] popover,

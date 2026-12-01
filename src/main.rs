@@ -155,6 +155,28 @@ fn application(demo: bool) -> adw::Application {
         }
     });
     app.add_action(&open_chat);
+    // Keep the original action for notifications delivered by older versions.
+    let target_type = <(String, i64, i32)>::static_variant_type();
+    let open_conversation =
+        gtk::gio::SimpleAction::new("open-account-conversation", Some(target_type.as_ref()));
+    open_conversation.connect_activate({
+        let accounts = accounts.clone();
+        move |_, target| {
+            if let Some((key, chat, topic)) =
+                target.and_then(glib::Variant::get::<(String, i64, i32)>)
+                && topic >= 0
+            {
+                accounts.open_conversation(
+                    &key,
+                    model::Conversation {
+                        chat,
+                        topic: (topic > 0).then_some(topic),
+                    },
+                );
+            }
+        }
+    });
+    app.add_action(&open_conversation);
     app.connect_activate(move |app| {
         if let Err(error) = accounts.activate() {
             eprintln!("{error:#}");

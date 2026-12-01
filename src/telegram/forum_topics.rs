@@ -247,6 +247,10 @@ pub(super) fn message_topic(message: &enums::Message) -> Option<i32> {
         }
         _ => None,
     };
+    reply_topic(reply_to)
+}
+
+pub(super) fn reply_topic(reply_to: Option<&enums::MessageReplyHeader>) -> Option<i32> {
     match reply_to {
         Some(enums::MessageReplyHeader::Header(header)) if header.forum_topic => header
             .reply_to_top_id
