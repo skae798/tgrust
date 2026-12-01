@@ -76,6 +76,12 @@ impl Telegram {
                     actor,
                     action: description.action.into(),
                     subject: description.subject,
+                    deleted_text: match &event.action {
+                        enums::ChannelAdminLogEventAction::DeleteMessage(value) => {
+                            super::admin_log_copy::deleted_text_copy(chat, event.id, &value.message)
+                        }
+                        _ => None,
+                    },
                     details: description.details,
                 }
             })

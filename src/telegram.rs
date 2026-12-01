@@ -1,4 +1,5 @@
 mod admin_log;
+mod admin_log_copy;
 mod bot_controls;
 mod chat_addresses;
 mod create_chat;

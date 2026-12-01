@@ -1,3 +1,4 @@
+mod admin_log_copy;
 mod bot_controls;
 #[cfg(test)]
 mod bot_tests;
@@ -3898,16 +3899,18 @@ impl Ui {
         use crate::admin_log::{self, AdminLogContext};
         let demo = self.is_demo.get();
         let client = self.client.borrow().clone();
+        let epoch = demo::now();
         admin_log::open(
             anchor,
             AdminLogContext {
                 runtime: self.runtime.clone(),
+                copy: Some(self.admin_log_copy_context(chat, epoch)),
                 load: Box::new(move |query, before| {
                     let client = client.clone();
                     Box::pin(async move {
                         if demo {
                             tokio::time::sleep(Duration::from_millis(180)).await;
-                            return Ok(demo::admin_log(chat, query, before));
+                            return Ok(demo::admin_log(chat, query, before, epoch));
                         }
                         client
                             .context("Нет подключения к Telegram")?
