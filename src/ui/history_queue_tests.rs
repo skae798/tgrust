@@ -180,3 +180,59 @@ fn switching_chats_cancels_held_history_without_replacing_the_new_chat() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn received_update_reaches_history_while_an_older_page_is_held() {
+    gtk::test_synced(|| {
+        let (window, ui) = scene("io.github.skae798.tgrust.UpdateDelivery");
+        let before = *ui.messages.borrow().first_key_value().unwrap().0;
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        ui.load_history(Some(before));
+        add_incoming(&ui, 121);
+        let buffer = ui.input.buffer();
+        buffer.set_text("Несохранённый черновик");
+        let (changes, receive) = tokio::sync::watch::channel(UpdateStatus::default());
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let (notify, mut notifications) = tokio::sync::mpsc::channel(1);
+        let task = ui
+            .runtime
+            .spawn(super::update_delivery::forward(receive, stopping, notify));
+        let weak = Rc::downgrade(&ui);
+        glib::spawn_future_local(async move {
+            // The fake transport supplies history from the demo store; the bridge
+            // and refresh scheduler are the same ones used for received changes.
+            while notifications.recv().await.is_some() {
+                let Some(ui) = weak.upgrade() else { break };
+                ui.load_history(None);
+            }
+        });
+        let started = Instant::now();
+        changes.send_modify(|s| s.revision = 1);
+        let deadline = started + Duration::from_millis(250);
+        while !ui.messages.borrow().contains_key(&121) && Instant::now() < deadline {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let delivered = ui.messages.borrow().contains_key(&121);
+        let elapsed = started.elapsed();
+        stop.send(true).unwrap();
+        ui.runtime.block_on(task).unwrap();
+        let cancelled = release.send(()).is_err();
+        assert_eq!(
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+            "Несохранённый черновик"
+        );
+        window.close();
+        assert!(
+            delivered,
+            "Received update did not appear within 250 ms: {elapsed:?}"
+        );
+        assert!(
+            cancelled,
+            "Received update waited for the held older history"
+        );
+        eprintln!("Synthetic received-update to history model: {elapsed:?}");
+    });
+}
