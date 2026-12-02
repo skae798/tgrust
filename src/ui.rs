@@ -3874,26 +3874,6 @@ impl Ui {
                     self,
                     move |button| ui.open_admin_log(id, button)
                 )),
-                command: Box::new(glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    move |command| {
-                        if ui.selection.get() != Some(id) {
-                            ui.select_chat(id);
-                        }
-                        if ui.selection.get() == Some(id) && ui.input.is_sensitive() {
-                            let buffer = ui.input.buffer();
-                            let mut end = buffer.end_iter();
-                            let text = buffer.text(&buffer.start_iter(), &end, false);
-                            if !text.is_empty() && !text.ends_with('\n') {
-                                buffer.insert(&mut end, "\n");
-                            }
-                            buffer.insert(&mut end, &command);
-                            buffer.place_cursor(&end);
-                            ui.focus_composer();
-                        }
-                    }
-                )),
                 export: Box::new(glib::clone!(
                     #[weak(rename_to = ui)]
                     self,

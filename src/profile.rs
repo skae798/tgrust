@@ -42,7 +42,6 @@ pub struct ProfileContext {
     pub invites: Box<dyn Fn(&gtk::Button)>,
     pub join_requests: Box<dyn Fn(&gtk::Button)>,
     pub admin_log: Box<dyn Fn(&gtk::Button)>,
-    pub command: Box<dyn Fn(String)>,
 }
 
 struct ProfileDialog {
@@ -59,7 +58,6 @@ struct ProfileDialog {
     closed: Cell<bool>,
     edit_requested: Cell<bool>,
     export_requested: Cell<bool>,
-    selected_command: RefCell<Option<String>>,
     dialog: glib::WeakRef<adw::Dialog>,
 }
 
@@ -127,7 +125,6 @@ pub fn open(window: &adw::ApplicationWindow, context: ProfileContext) -> adw::Di
         closed: Cell::new(false),
         edit_requested: Cell::new(false),
         export_requested: Cell::new(false),
-        selected_command: RefCell::new(None),
         dialog: dialog.downgrade(),
     });
     state.retry.connect_clicked(glib::clone!(
@@ -146,9 +143,6 @@ pub fn open(window: &adw::ApplicationWindow, context: ProfileContext) -> adw::Di
         }
         if state.edit_requested.get() {
             (state.context.edit)();
-        }
-        if let Some(command) = state.selected_command.take() {
-            (state.context.command)(command);
         }
     });
     dialog.present(Some(window));
@@ -609,34 +603,6 @@ impl ProfileDialog {
                     ))
                 )
             ));
-        }
-        if !profile.bot_commands.is_empty() {
-            let commands = adw::PreferencesGroup::builder()
-                .title("Команды бота")
-                .build();
-            for command in &profile.bot_commands {
-                let row = adw::ActionRow::builder()
-                    .use_markup(false)
-                    .title(&command.description)
-                    .build();
-                let name = command.name.clone();
-                let button = gtk::Button::builder()
-                    .label(&name)
-                    .valign(gtk::Align::Center)
-                    .build();
-                button.connect_clicked(glib::clone!(
-                    #[weak(rename_to = state)]
-                    self,
-                    move |_| if let Some(dialog) = state.dialog.upgrade() {
-                        state.selected_command.replace(Some(name.clone()));
-                        dialog.close();
-                    }
-                ));
-                row.add_suffix(&button);
-                row.set_activatable_widget(Some(&button));
-                commands.add(&row);
-            }
-            self.body.append(&commands);
         }
     }
 
