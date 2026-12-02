@@ -1,7 +1,7 @@
 use super::*;
 
 #[track_caller]
-fn settle(mut ready: impl FnMut() -> bool) {
+pub(super) fn settle(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ready() && Instant::now() < deadline {
         glib::MainContext::default().iteration(false);
@@ -24,7 +24,7 @@ fn capture(window: &adw::ApplicationWindow, ui: &Ui, name: &str) {
     super::menu_tests::snapshot(window, name);
 }
 
-fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+pub(super) fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
     if widget.widget_name() == name {
         return Some(widget.clone());
     }
@@ -38,7 +38,7 @@ fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
     None
 }
 
-fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>, gtk::Widget) {
+pub(super) fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>, gtk::Widget) {
     let app = crate::application(true);
     app.set_application_id(Some(id));
     app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
@@ -967,6 +967,213 @@ fn stale_bot_menu_refresh_cannot_clear_commands_in_the_new_chat() {
                 .iter()
                 .all(|command| command.name.contains('@'))
         );
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn received_bot_metadata_replaces_open_commands_without_touching_the_conversation() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotMetadataUpdates");
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        ui.load_bot_commands_with(7, async {
+            Ok((
+                vec![crate::model::BotCommand {
+                    name: "/obsolete".into(),
+                    description: "Прежняя вымышленная команда".into(),
+                }],
+                crate::model::BotMenuKind::Commands,
+            ))
+        });
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        ui.input.buffer().set_text("/");
+        settle(|| named(&root, "bot-suggestion-obsolete").is_some_and(|w| w.is_mapped()));
+        let old_suggestion = named(&root, "bot-suggestion-obsolete")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        ui.bot_menu_button.popup();
+        let old_menu = ui.bot_menu_button.popover().unwrap();
+        settle(|| old_menu.is_mapped());
+        let old_command = named(old_menu.upcast_ref(), "bot-command-obsolete")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let target = Conversation::from(7);
+        let upload =
+            crate::uploads::fixture("draft.txt", UploadKind::File, b"Synthetic metadata draft");
+        ui.uploads.borrow_mut().insert(target, vec![upload.clone()]);
+        ui.replies.borrow_mut().insert(
+            target,
+            Reply {
+                id: 1,
+                preview: ui.messages.borrow()[&1].reply_preview(),
+            },
+        );
+        ui.cancel_visible_read();
+        ui.has_newer.set(true);
+        ui.unread_boundary.set(Some(1));
+        let ids = ui.messages.borrow().keys().copied().collect::<Vec<_>>();
+        let count = ui.demo_messages.borrow()[&7].len();
+        let (changes, received) = tokio::sync::watch::channel(UpdateStatus::default());
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let (notify, mut notifications) = tokio::sync::mpsc::channel(1);
+        let task = ui
+            .runtime
+            .spawn(super::update_delivery::forward(received, stopping, notify));
+        let applied = Rc::new(Cell::new(0));
+        glib::spawn_future_local({
+            let weak = Rc::downgrade(&ui);
+            let applied = applied.clone();
+            async move {
+                let mut previous = UpdateStatus::default();
+                while let Some(current) = notifications.recv().await {
+                    let Some(ui) = weak.upgrade() else { break };
+                    ui.refresh_bot_controls(previous, current);
+                    previous = current;
+                    applied.set(applied.get() + 1);
+                }
+            }
+        });
+        changes.send_modify(|status| status.revision = 1);
+        settle(|| applied.get() == 1);
+        assert_eq!(ui.bot_menu_commands.borrow()[0].name, "/obsolete");
+        changes.send_modify(|status| status.bot_controls_revision = 1);
+        settle(|| {
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .any(|command| command.name == "/help")
+        });
+        settle(|| named(&root, "bot-suggestion-help").is_some_and(|w| w.is_mapped()));
+        assert!(!old_menu.is_mapped());
+        old_command.emit_clicked();
+        old_suggestion.emit_clicked();
+        assert_eq!(ui.demo_messages.borrow()[&7].len(), count);
+        assert_eq!(editor_text(&ui.input.buffer()).text, "/");
+        assert!(ui.uploads.borrow()[&target][0] == upload);
+        assert_eq!(ui.replies.borrow()[&target].id, 1);
+        assert_eq!(
+            ui.messages.borrow().keys().copied().collect::<Vec<_>>(),
+            ids
+        );
+        assert!(ui.has_newer.get());
+        assert_eq!(ui.unread_boundary.get(), Some(1));
+        stop.send(true).unwrap();
+        ui.runtime.block_on(task).unwrap();
+
+        let (release, held) = oneshot::channel::<()>();
+        ui.load_bot_commands_with(7, async move {
+            let _ = held.await;
+            Ok((
+                vec![crate::model::BotCommand {
+                    name: "/stale".into(),
+                    description: "Запоздалый вымышленный ответ".into(),
+                }],
+                crate::model::BotMenuKind::Commands,
+            ))
+        });
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 2,
+                ..Default::default()
+            },
+        );
+        let _ = release.send(());
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .any(|command| command.name == "/help")
+        );
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .all(|command| command.name != "/stale")
+        );
+        ui.load_bot_commands_with(7, async {
+            Ok((
+                Vec::new(),
+                crate::model::BotMenuKind::WebApp {
+                    text: "Вымышленное веб-меню".into(),
+                    url: "https://example.org/".into(),
+                },
+            ))
+        });
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        let web_menu = ui.bot_menu_button.popover().unwrap();
+        assert!(
+            !super::menu_tests::find_button(&web_menu, "Вымышленное веб-меню")
+                .unwrap()
+                .is_sensitive()
+        );
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 3,
+                ..Default::default()
+            },
+        );
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .any(|command| command.name == "/help")
+        );
+        assert!(
+            super::menu_tests::find_button(
+                &ui.bot_menu_button.popover().unwrap(),
+                "Вымышленное веб-меню"
+            )
+            .is_none()
+        );
+        ui.show_chat(1, None);
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        ui.load_bot_commands_with(1, async {
+            Ok((Vec::new(), crate::model::BotMenuKind::Commands))
+        });
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(ui.bot_menu_commands.borrow().is_empty());
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 3,
+                ..Default::default()
+            },
+        );
+        settle(|| !ui.bot_menu_commands.borrow().is_empty());
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .all(|command| command.name.contains('@'))
+        );
+        ui.show_chat(2, None);
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 4,
+                ..Default::default()
+            },
+        );
+        assert!(ui.bot_menu_request.borrow().is_none());
+        assert!(!ui.bot_menu_button.is_visible());
+        ui.show_chat(demo::FORUM_CHAT, None);
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(ui.conversation().is_none());
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 5,
+                ..Default::default()
+            },
+        );
+        assert!(ui.bot_menu_request.borrow().is_none());
         window.close();
     });
 }

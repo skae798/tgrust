@@ -498,6 +498,7 @@ impl Telegram {
                 Ok(update) => {
                     retry_delay = Duration::from_secs(1);
                     self.record_history_change(&update, own);
+                    bot_controls::note_metadata_update(&self.changes, update.raw());
                     if let Update::NewMessage(message) = &update {
                         let message: &TelegramMessage = message;
                         if let Some(target) = poll_answers::changed_poll(&message.raw) {

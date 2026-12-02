@@ -298,6 +298,48 @@ impl Ui {
         });
     }
     pub(super) fn load_bot_commands(self: &Rc<Self>, chat: i64) {
+        let client = self.client.borrow().clone();
+        let demo = self.is_demo.get();
+        self.load_bot_commands_with(chat, async move {
+            let profile = if demo {
+                demo::peer_profile(chat).context("Бот недоступен")?
+            } else {
+                client
+                    .context("Нет подключения к Telegram")?
+                    .peer_profile(chat)
+                    .await?
+            };
+            anyhow::ensure!(
+                matches!(profile.kind, ChatKind::Bot | ChatKind::Group) && profile.id == chat,
+                "Бот больше недоступен"
+            );
+            Ok((profile.bot_commands, profile.bot_menu_kind))
+        });
+    }
+
+    pub(super) fn refresh_bot_controls(
+        self: &Rc<Self>,
+        previous: UpdateStatus,
+        current: UpdateStatus,
+    ) {
+        if current.bot_controls_revision != previous.bot_controls_revision
+            && let Some(target) = self.conversation()
+            && self
+                .chat_view(target.chat)
+                .is_some_and(|chat| matches!(chat.kind, ChatKind::Bot | ChatKind::Group))
+        {
+            self.load_bot_commands(target.chat);
+        }
+    }
+
+    pub(super) fn load_bot_commands_with(
+        self: &Rc<Self>,
+        chat: i64,
+        fetch: impl Future<Output = Result<(Vec<crate::model::BotCommand>, crate::model::BotMenuKind)>>
+        + Send
+        + 'static,
+    ) {
+        self.bot_menu_button.popdown();
         self.bot_menu_request.take();
         self.bot_menu_commands.borrow_mut().clear();
         self.update_bot_suggestions();
@@ -314,8 +356,6 @@ impl Ui {
         self.bot_menu_button
             .set_popover(Some(&crate::action_menu::popover(&loading)));
         self.update_send_button();
-        let client = self.client.borrow().clone();
-        let demo = self.is_demo.get();
         let generation = self.generation.get();
         let (cancel, cancelled) = oneshot::channel();
         let token = Rc::new(());
@@ -324,12 +364,6 @@ impl Ui {
             cancel: Some(cancel),
         }));
         self.job(async move {
-            let fetch = async move {
-                let profile = if demo { demo::peer_profile(chat).context("Бот недоступен")? }
-                    else { client.context("Нет подключения к Telegram")?.peer_profile(chat).await? };
-                anyhow::ensure!(matches!(profile.kind, ChatKind::Bot | ChatKind::Group) && profile.id == chat, "Бот больше недоступен");
-                Ok((profile.bot_commands, profile.bot_menu_kind))
-            };
             tokio::select! {
                 biased;
                 _ = cancelled => anyhow::bail!("Загрузка команд отменена"),
@@ -361,7 +395,8 @@ impl Ui {
                         let label = format!("{} · {}", command.name, command.description);
                         let button = crate::action_menu::button(&label, "system-run-symbolic");
                         button.set_widget_name(&format!("bot-command-{}", command.name.trim_start_matches('/')));
-                        button.set_sensitive(!ui.bot_send_requests.borrow().contains_key(&target));
+                        // The menu button gates pending sends and write access.
+                        // A child-level snapshot would stay disabled after ACK.
                         button.connect_clicked(glib::clone!(
                             #[weak] ui,
                             #[weak] popover,
@@ -980,5 +1015,74 @@ impl Ui {
         }
         self.bot_suggestion_scroll
             .set_visible(self.bot_suggestions.first_child().is_some());
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::super::bot_tests::{named, scene, settle};
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated graphical display"]
+    fn metadata_reload_during_a_send_keeps_commands_usable_after_acknowledgement() {
+        gtk::test_synced(|| {
+            let (window, ui, _) = scene("io.github.skae798.tgrust.BotMetadataPendingSend");
+            settle(|| ui.bot_menu_request.borrow().is_none());
+            let target = Conversation::from(7);
+            let (cancel, _cancelled) = oneshot::channel();
+            ui.bot_send_requests.borrow_mut().insert(
+                target,
+                Owned {
+                    token: Rc::new(()),
+                    cancel: Some(cancel),
+                },
+            );
+            ui.update_send_button();
+            assert!(!ui.bot_menu_button.is_sensitive());
+            ui.refresh_bot_controls(
+                UpdateStatus::default(),
+                UpdateStatus {
+                    bot_controls_revision: 1,
+                    ..Default::default()
+                },
+            );
+            settle(|| ui.bot_menu_request.borrow().is_none());
+            let menu = ui.bot_menu_button.popover().unwrap();
+            let command = named(menu.upcast_ref(), "bot-command-help")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            assert!(!command.is_sensitive());
+            ui.bot_send_requests.borrow_mut().remove(&target);
+            ui.update_send_button();
+            assert!(ui.bot_menu_button.is_sensitive());
+            assert!(
+                command.is_sensitive(),
+                "A refreshed command stayed disabled after the pending send completed"
+            );
+            ui.bot_menu_button.popup();
+            settle(|| menu.is_mapped());
+            assert!(command.grab_focus());
+            command.emit_clicked();
+            settle(|| {
+                ui.bot_send_requests.borrow().is_empty()
+                    && ui
+                        .messages
+                        .borrow()
+                        .values()
+                        .any(|message| message.outgoing && message.text == "/help")
+            });
+            assert_eq!(
+                ui.messages
+                    .borrow()
+                    .values()
+                    .filter(|message| message.outgoing && message.text == "/help")
+                    .count(),
+                1
+            );
+            assert_eq!(editor_text(&ui.input.buffer()).text, "Несвязанный черновик");
+            window.close();
+        });
     }
 }
