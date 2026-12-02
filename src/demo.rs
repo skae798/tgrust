@@ -1503,10 +1503,23 @@ pub fn history(chat: i64) -> Vec<Message> {
         keyboard.id = 2;
         keyboard.text = "Можно выбрать текстовый ответ; ваш черновик сохранится".into();
         keyboard.bot_markup = Some(BotMarkup::Reply {
-            rows: vec![vec![
-                button("Статус", BotButtonAction::SendText),
-                button("Помощь", BotButtonAction::SendText),
-            ]],
+            rows: vec![
+                vec![
+                    button("Статус", BotButtonAction::SendText),
+                    button("Помощь", BotButtonAction::SendText),
+                ],
+                vec![
+                    button("Создать опрос", BotButtonAction::RequestPoll { quiz: None }),
+                    button(
+                        "Викторина",
+                        BotButtonAction::RequestPoll { quiz: Some(true) },
+                    ),
+                ],
+                vec![button(
+                    "Обычный опрос",
+                    BotButtonAction::RequestPoll { quiz: Some(false) },
+                )],
+            ],
             resize: true,
             single_use: false,
             selective: false,
