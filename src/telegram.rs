@@ -1,5 +1,6 @@
 mod admin_log;
 mod admin_log_copy;
+mod bot_contact;
 mod bot_controls;
 mod chat_addresses;
 mod chat_export;
@@ -4817,6 +4818,12 @@ fn message_text(message: &TelegramMessage) -> String {
         }
     } else if let Some(sticker) = stickers::message_sticker(message) {
         sticker.label()
+    } else if let Some(Media::Contact(contact)) = message.media() {
+        crate::model::contact_text(
+            &contact.raw.first_name,
+            &contact.raw.last_name,
+            &contact.raw.phone_number,
+        )
     } else if let Some(Media::Poll(raw)) = message.media() {
         let kind = if raw.raw.quiz {
             "Викторина"
