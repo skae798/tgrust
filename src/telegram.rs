@@ -1,6 +1,7 @@
 mod admin_log;
 mod admin_log_copy;
 mod bot_controls;
+mod bot_profiles;
 mod chat_addresses;
 mod chat_export;
 mod create_chat;
@@ -943,29 +944,7 @@ impl Telegram {
                     id: reference.into(),
                 })
                 .await?;
-            let enums::UserFull::Full(full) = result.full_user;
-            ensure!(
-                Some(full.id) == reference.id.bare_id(),
-                "Telegram вернул другой профиль"
-            );
-            let raw = result
-                .users
-                .into_iter()
-                .find(|user| user.id() == full.id)
-                .context("Профиль пользователя недоступен")?;
-            let peer = Peer::User(grammers_client::peer::User::from_raw(&self.client, raw));
-            let mut profile = peer_profile_view(&peer)?;
-            if !matches!(&peer, Peer::User(user) if user.deleted()) {
-                profile.about = full.about.unwrap_or_default();
-                profile.blocked = (!profile.is_self).then_some(full.blocked);
-                if profile.kind == ChatKind::Bot {
-                    profile.bot_menu_kind =
-                        bot_controls::menu_kind(full.id, full.bot_info.as_ref());
-                    profile.bot_commands = bot_commands(full.id, full.bot_info);
-                }
-            }
-            ensure!(profile.id == id, "Telegram вернул другой профиль");
-            return Ok(profile);
+            return self.user_profile_result(id, result);
         }
         let result = self.full_chat(reference).await?;
         let infos = match &result.full_chat {
@@ -1024,6 +1003,28 @@ impl Telegram {
             enums::ChatFull::CommunityFull(full) => profile.about = full.about,
         }
         ensure!(profile.id == id, "Telegram вернул другой чат");
+        Ok(profile)
+    }
+
+    fn user_profile_result(&self, id: i64, result: types::users::UserFull) -> Result<PeerProfile> {
+        let enums::UserFull::Full(full) = result.full_user;
+        ensure!(full.id == id, "Telegram вернул другой профиль");
+        let raw = result
+            .users
+            .into_iter()
+            .find(|user| user.id() == full.id)
+            .context("Профиль пользователя недоступен")?;
+        let peer = Peer::User(grammers_client::peer::User::from_raw(&self.client, raw));
+        let mut profile = peer_profile_view(&peer)?;
+        if !matches!(&peer, Peer::User(user) if user.deleted()) {
+            profile.about = full.about.unwrap_or_default();
+            profile.blocked = (!profile.is_self).then_some(full.blocked);
+            if profile.kind == ChatKind::Bot {
+                profile.bot_menu_kind = bot_controls::menu_kind(full.id, full.bot_info.as_ref());
+                profile.bot_commands = bot_commands(full.id, full.bot_info);
+            }
+        }
+        ensure!(profile.id == id, "Telegram вернул другой профиль");
         Ok(profile)
     }
 

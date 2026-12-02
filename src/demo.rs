@@ -1497,6 +1497,7 @@ pub fn history(chat: i64) -> Vec<Message> {
                         BotButtonAction::Url("https://example.org".into()),
                     ),
                 ],
+                vec![button("Профиль Анны", BotButtonAction::UserProfile(10))],
             ],
         });
         let mut keyboard = messages[0].clone();

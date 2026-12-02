@@ -182,6 +182,18 @@ impl Ui {
         };
         match &button.action {
             BotButtonAction::Url(uri) => self.open_bot_link(uri),
+            BotButtonAction::UserProfile(user) if *user > 0 => {
+                self.open_bot_user_profile(
+                    *user,
+                    BotCallbackRequest {
+                        target,
+                        message: id,
+                        row,
+                        column,
+                        keyboard: snapshot.clone(),
+                    },
+                );
+            }
             BotButtonAction::CopyText(text) => {
                 gtk::prelude::WidgetExt::display(keyboard)
                     .clipboard()

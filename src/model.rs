@@ -1711,6 +1711,7 @@ pub enum BotButtonAction {
     },
     Url(String),
     CopyText(String),
+    UserProfile(i64),
     SendText,
     RequestPoll {
         quiz: Option<bool>,
