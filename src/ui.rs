@@ -17,6 +17,7 @@ mod menu_tests;
 #[cfg(test)]
 mod notification_tests;
 mod poll_answers;
+mod poll_attachments;
 mod send_attempts;
 mod update_delivery;
 
@@ -253,6 +254,9 @@ struct Ui {
     messages: RefCell<BTreeMap<i32, Message>>,
     revealed_spoilers: RefCell<HashMap<i32, FormattedText>>,
     revealed_media_spoilers: RefCell<HashMap<i32, AttachmentThumbnail>>,
+    poll_media_revealed: RefCell<VecDeque<crate::model::PollMediaRequest>>,
+    #[cfg(test)]
+    poll_save_hook: RefCell<Option<poll_attachments::SaveHook>>,
     history_cache: RefCell<HistoryCache>,
     history_revision: Cell<HistoryRevision>,
     history_refreshed: Cell<Option<Instant>>,
@@ -890,6 +894,9 @@ fn build_window(
         messages: RefCell::new(BTreeMap::new()),
         revealed_spoilers: RefCell::new(HashMap::new()),
         revealed_media_spoilers: RefCell::new(HashMap::new()),
+        poll_media_revealed: RefCell::new(VecDeque::new()),
+        #[cfg(test)]
+        poll_save_hook: RefCell::new(None),
         history_cache: RefCell::new(HistoryCache::default()),
         history_revision: Cell::new(HistoryRevision::default()),
         history_refreshed: Cell::new(None),
@@ -4538,6 +4545,7 @@ impl Ui {
             self.inline_audio.take();
         }
         if previous != Some(target) {
+            self.poll_media_revealed.borrow_mut().clear();
             self.cancel_poll_deadline();
             self.elapsed_polls.borrow_mut().clear();
         }
@@ -6137,6 +6145,15 @@ impl Ui {
         let Some(client) = self.client.borrow().clone() else {
             return;
         };
+        self.load_cached_image(image, async move { client.chat_image(image).await }, show);
+    }
+
+    fn load_cached_image(
+        self: &Rc<Self>,
+        image: ChatImage,
+        fetch: impl Future<Output = Result<Vec<u8>>> + Send + 'static,
+        show: impl FnOnce(&gtk::gdk::Texture) + 'static,
+    ) {
         let mut cache = self.images.borrow_mut();
         match cache.get_mut(&image) {
             Some(ImageCacheEntry::Ready(texture)) => show(texture),
@@ -6152,37 +6169,31 @@ impl Ui {
                 }
                 cache.insert(image, ImageCacheEntry::Loading(vec![Box::new(show)]));
                 drop(cache);
-                self.job(
-                    async move { client.chat_image(image).await },
-                    move |ui, result| {
-                        let mut cache = ui.images.borrow_mut();
-                        let Some(ImageCacheEntry::Loading(targets)) = cache.remove(&image) else {
-                            return;
-                        };
-                        let texture = result.ok().and_then(|bytes| {
-                            let texture =
-                                gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
-                                    .ok()?;
-                            match image {
-                                ChatImage::Avatar(_) | ChatImage::Sticker(_) => Some(texture),
-                                ChatImage::Attachment { .. } => scaled_thumbnail(&texture),
-                            }
-                        });
-                        if let Some(texture) = texture {
-                            for show in targets {
-                                show(&texture);
-                            }
-                            cache.insert(image, ImageCacheEntry::Ready(texture));
-                        } else {
-                            cache.insert(
-                                image,
-                                ImageCacheEntry::Unavailable(
-                                    Instant::now() + Duration::from_secs(30),
-                                ),
-                            );
+                self.job(fetch, move |ui, result| {
+                    let mut cache = ui.images.borrow_mut();
+                    let Some(ImageCacheEntry::Loading(targets)) = cache.remove(&image) else {
+                        return;
+                    };
+                    let texture = result.ok().and_then(|bytes| {
+                        let texture =
+                            gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()?;
+                        match image {
+                            ChatImage::Avatar(_) | ChatImage::Sticker(_) => Some(texture),
+                            ChatImage::Attachment { .. } => scaled_thumbnail(&texture),
                         }
-                    },
-                );
+                    });
+                    if let Some(texture) = texture {
+                        for show in targets {
+                            show(&texture);
+                        }
+                        cache.insert(image, ImageCacheEntry::Ready(texture));
+                    } else {
+                        cache.insert(
+                            image,
+                            ImageCacheEntry::Unavailable(Instant::now() + Duration::from_secs(30)),
+                        );
+                    }
+                });
             }
         }
     }
@@ -7307,7 +7318,10 @@ impl Ui {
 
     fn poll_card(self: &Rc<Self>, chat: i64, id: i32, poll: &Poll) -> gtk::Box {
         let display = poll.for_viewer(self.poll_viewer_id());
-        let card = crate::poll_dialog::card(&display);
+        let card = crate::poll_dialog::card_with_media(&display, |slot, media| {
+            self.poll_media_widget(chat, id, display.id, slot, media)
+                .upcast()
+        });
         if !poll.can_vote() {
             return card;
         }
@@ -7316,6 +7330,7 @@ impl Ui {
         } else {
             "Голосовать"
         });
+        button.set_widget_name(&format!("poll-vote-{id}"));
         button.set_halign(gtk::Align::Start);
         button.set_sensitive(!self.poll_actions.borrow().contains(&(chat, id)));
         button.connect_clicked(glib::clone!(
@@ -7334,7 +7349,7 @@ impl Ui {
                 }
                 let expected = poll.id;
                 let display = poll.for_viewer(ui.poll_viewer_id());
-                crate::poll_dialog::vote(
+                crate::poll_dialog::vote_with_media(
                     &window,
                     &display,
                     glib::clone!(
@@ -7342,6 +7357,10 @@ impl Ui {
                         ui,
                         move |options| ui.vote(chat, id, expected, options)
                     ),
+                    |slot, media| {
+                        ui.poll_media_widget(chat, id, expected, slot, media)
+                            .upcast()
+                    },
                 );
             }
         ));
@@ -7404,6 +7423,7 @@ impl Ui {
         if self.is_demo.get() {
             poll.closed = true;
             self.apply_poll_update(PollUpdate {
+                solution_media: None,
                 id: expected,
                 target: None,
                 definition: Some(poll),
@@ -7477,6 +7497,7 @@ impl Ui {
                 })
                 .collect();
             self.apply_poll_update(PollUpdate {
+                solution_media: None,
                 id: expected,
                 target: None,
                 definition: None,
@@ -7660,6 +7681,7 @@ impl Ui {
             for (_, mut poll) in elapsed {
                 poll.closed = true;
                 self.apply_poll_update(PollUpdate {
+                    solution_media: None,
                     id: poll.id,
                     target: None,
                     definition: Some(poll),
@@ -8427,6 +8449,24 @@ impl Ui {
     }
 
     fn save_file_from(self: &Rc<Self>, window: gtk::Window, chat: i64, id: i32, name: String) {
+        self.save_file_source_from(window, chat, id, name, None);
+    }
+
+    fn save_file_source_from(
+        self: &Rc<Self>,
+        window: gtk::Window,
+        chat: i64,
+        id: i32,
+        name: String,
+        poll_media: Option<crate::model::PollMediaRequest>,
+    ) {
+        #[cfg(test)]
+        if let Some(request) = poll_media.as_ref()
+            && let Some(hook) = self.poll_save_hook.borrow().clone()
+        {
+            hook(request, &name);
+            return;
+        }
         let toasts = window
             .downcast_ref::<adw::Window>()
             .and_then(|window| window.content().and_downcast::<adw::ToastOverlay>())
@@ -8453,13 +8493,18 @@ impl Ui {
                 return;
             };
             let client = ui.client.borrow().clone();
-            let selected_video = ui
-                .demo_poll_attachment(chat, id)
+            let selected_video = poll_media
+                .is_none()
+                .then(|| ui.demo_poll_attachment(chat, id))
+                .flatten()
                 .and_then(|media| media.as_video().cloned());
             let fixture = ui
                 .is_demo
                 .get()
                 .then(|| {
+                    if let Some(request) = poll_media.as_ref() {
+                        return ui.demo_poll_media_bytes(request).ok();
+                    }
                     if let Some(photo) = ui.demo_poll_photo(chat, id) {
                         return Some(photo.bytes().to_vec());
                     }
@@ -8499,7 +8544,11 @@ impl Ui {
             ui.job(
                 async move {
                     if let Some(client) = client {
-                        client.save(chat, id, path).await
+                        if let Some(request) = poll_media {
+                            client.save_poll_media(&request, path).await
+                        } else {
+                            client.save(chat, id, path).await
+                        }
                     } else if let Some(video) = selected_video {
                         video.save(path).await
                     } else {
@@ -9633,6 +9682,7 @@ mod tests {
             ui.elapsed_polls.borrow_mut().insert((902, renewed.id));
             renewed.closes_at = Some(crate::model::unix_now() + 7200);
             ui.apply_poll_update(PollUpdate {
+                solution_media: None,
                 id: renewed.id,
                 target: Some((1, 902)),
                 definition: Some(renewed),
@@ -9647,6 +9697,7 @@ mod tests {
             assert!(ui.poll_deadline_source.borrow().is_none());
             ui.input.buffer().set_text("Другой черновик");
             let old = PollUpdate {
+                solution_media: None,
                 id: expired.id,
                 target: Some((1, 902)),
                 definition: Some(expired),
@@ -9754,6 +9805,7 @@ mod tests {
             let mut closed = open.clone();
             closed.closed = true;
             let mut update = PollUpdate {
+                solution_media: None,
                 id: open.id,
                 target: Some((1, 900)),
                 definition: Some(closed),
