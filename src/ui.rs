@@ -7076,13 +7076,31 @@ impl Ui {
     }
 
     fn add_demo_poll(self: &Rc<Self>, target: Conversation, draft: crate::model::PollDraft) -> i32 {
+        self.add_demo_poll_reply(target, draft, None)
+    }
+
+    fn add_demo_poll_reply(
+        self: &Rc<Self>,
+        target: Conversation,
+        draft: crate::model::PollDraft,
+        reply_to: Option<i32>,
+    ) -> i32 {
         let id = self.next_demo_message();
         if let Some(quiz) = draft.quiz.clone() {
             self.demo_quizzes.borrow_mut().insert(i64::from(id), quiz);
         }
         let attachment = draft.attached_media.clone();
+        let reply_preview = reply_to.and_then(|id| {
+            self.demo_messages
+                .borrow()
+                .get(&target.chat)
+                .and_then(|history| history.iter().find(|message| message.id == id))
+                .map(Message::reply_preview)
+        });
         let mut message = Message {
             topic: target.topic,
+            reply_to,
+            reply_preview,
             ..demo::poll_message(id, draft)
         };
         if let Some(attachment) = attachment {
@@ -7110,6 +7128,10 @@ impl Ui {
     }
 
     fn create_poll(self: &Rc<Self>) {
+        self.create_poll_request(None);
+    }
+
+    fn create_poll_request(self: &Rc<Self>, request: Option<crate::model::BotReplyRequest>) {
         if !self.attach.is_sensitive() || self.chat_dialog_open() {
             return;
         }
@@ -7118,12 +7140,31 @@ impl Ui {
         };
         let chat = target.chat;
         let weak = Rc::downgrade(self);
-        let options = self
+        let mut options = self
             .chat_view(chat)
             .map(|chat| chat.poll_options())
             .unwrap_or_default();
+        let requested = request.is_some();
+        if let Some(request) = &request {
+            if request.target != target
+                || !self
+                    .chat_view(chat)
+                    .is_some_and(|chat| chat.kind == crate::model::ChatKind::Bot)
+            {
+                self.toast("Запрос опроса доступен только в личном чате с ботом");
+                return;
+            }
+            match request.poll_kind() {
+                Ok(kind) => options.requested_quiz = kind,
+                Err(error) => {
+                    self.toast(&error.to_string());
+                    return;
+                }
+            }
+        }
         let send = move |draft: crate::model::PollDraft, random_id| {
             let weak = weak.clone();
+            let request = request.clone();
             Box::pin(async move {
                 let ui = weak.upgrade().context("Аккаунт закрыт")?;
                 if ui.is_demo.get() {
@@ -7133,7 +7174,13 @@ impl Ui {
                     anyhow::bail!("{}", slow_mode_status(wait));
                 }
                 if ui.is_demo.get() {
-                    ui.add_demo_poll(target, draft);
+                    if let Some(request) = &request {
+                        ui.validate_demo_bot_poll(request, &draft)?;
+                        ui.add_demo_poll_reply(target, draft, Some(request.message));
+                        ui.consume_poll_reply(request);
+                    } else {
+                        ui.add_demo_poll(target, draft);
+                    }
                     return Ok(());
                 }
                 let client = ui
@@ -7150,19 +7197,24 @@ impl Ui {
                     .attached_media
                     .as_ref()
                     .is_some_and(|media| media.as_video().is_some());
+                let send_request = request.clone();
                 let task = ui.runtime.spawn(async move {
+                    let delivery = async move {
+                        if let Some(request) = send_request {
+                            client.send_bot_poll(request, draft, random_id).await
+                        } else {
+                            client.send_poll(chat, draft, random_id, target.topic).await
+                        }
+                    };
                     // Large immutable videos use the upload transport's progress/
                     // retry lifetime, like ordinary file sends. A wall-clock poll
                     // deadline is checked again after the upload by send_poll.
                     if video {
-                        return client.send_poll(chat, draft, random_id, target.topic).await;
+                        return delivery.await;
                     }
-                    tokio::time::timeout(
-                        Duration::from_secs(timeout),
-                        client.send_poll(chat, draft, random_id, target.topic),
-                    )
-                    .await
-                    .context("Telegram не подтвердил отправку вовремя")?
+                    tokio::time::timeout(Duration::from_secs(timeout), delivery)
+                        .await
+                        .context("Telegram не подтвердил отправку вовремя")?
                 });
                 drop(ui);
                 let result = task.await?;
@@ -7175,6 +7227,9 @@ impl Ui {
                     error
                 })?;
                 if let Some(ui) = weak.upgrade() {
+                    if let Some(request) = &request {
+                        ui.consume_poll_reply(request);
+                    }
                     ui.refresh_slow_mode_if_enabled(chat);
                     ui.history_cache.borrow_mut().remove_conversation(target);
                     if ui.conversation() == Some(target) && ui.search_anchor.get().is_none() {
@@ -7191,6 +7246,9 @@ impl Ui {
             }) as _
         };
         let dialog = poll_dialog::create(&window, options, self.runtime.clone(), send);
+        if requested {
+            dialog.set_title("Ответ боту: опрос");
+        }
         dialog.connect_closed(glib::clone!(
             #[weak(rename_to = ui)]
             self,

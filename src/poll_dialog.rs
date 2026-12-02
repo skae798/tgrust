@@ -499,6 +499,15 @@ fn build(
         let closed = closed.clone();
         move |_| closed.set(true)
     });
+    if let Some(required) = options.requested_quiz {
+        quiz.set_active(required);
+        quiz.set_sensitive(false);
+        quiz.set_subtitle(if required {
+            "Бот запросил викторину"
+        } else {
+            "Бот запросил обычный опрос"
+        });
+    }
     submit.connect_clicked(glib::clone!(
         #[weak]
         dialog,
@@ -564,6 +573,13 @@ fn build(
             };
             drop(rows);
             status.set_visible(true);
+            if options
+                .requested_quiz
+                .is_some_and(|required| required != draft.quiz.is_some())
+            {
+                status.set_text("Бот запросил другой тип опроса");
+                return;
+            }
             let draft = match draft.validate() {
                 Ok(draft) => draft,
                 Err(error) => {
@@ -790,6 +806,7 @@ mod tests {
             let dialog = create(
                 &window,
                 PollCreateOptions {
+                    requested_quiz: None,
                     open_answers: true,
                     public_voters: true,
                     subscribers_only: false,
@@ -930,6 +947,7 @@ mod tests {
                 let dialog = create(
                     &window,
                     PollCreateOptions {
+                        requested_quiz: None,
                         open_answers: !channel,
                         public_voters: !channel,
                         subscribers_only: channel,
@@ -1182,6 +1200,7 @@ mod tests {
             let (dialog, photo) = build(
                 &window,
                 PollCreateOptions {
+                    requested_quiz: None,
                     open_answers: true,
                     public_voters: true,
                     subscribers_only: true,
@@ -1357,6 +1376,7 @@ mod tests {
             let dialog = create(
                 &window,
                 PollCreateOptions {
+                    requested_quiz: None,
                     open_answers: true,
                     public_voters: true,
                     subscribers_only: true,

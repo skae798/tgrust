@@ -114,6 +114,9 @@ impl Ui {
                     BotButtonAction::Unsupported(kind) => {
                         Some(format!("Пока не поддерживается: {kind}"))
                     }
+                    BotButtonAction::RequestPoll { .. } => {
+                        Some("Запрос опроса доступен в личной клавиатуре бота".into())
+                    }
                     BotButtonAction::Callback {
                         requires_password: true,
                         ..
@@ -678,6 +681,16 @@ impl Ui {
                         button.set_sensitive(false);
                         button.set_tooltip_text(Some(&format!("Пока не поддерживается: {kind}")));
                     }
+                    if matches!(item.action, BotButtonAction::RequestPoll { .. })
+                        && !self
+                            .chat_view(target.chat)
+                            .is_some_and(|chat| chat.kind == ChatKind::Bot)
+                    {
+                        button.set_sensitive(false);
+                        button.set_tooltip_text(Some(
+                            "Запрос опроса доступен только в личном чате с ботом",
+                        ));
+                    }
                     let request = BotReplyRequest {
                         target,
                         message: source.id,
@@ -706,8 +719,18 @@ impl Ui {
                                 return;
                             };
                             let item = &rows[request.row][request.column];
-                            if current && item.action == BotButtonAction::SendText {
-                                ui.send_bot_text(target, item.text.clone(), Some(request.clone()));
+                            if current {
+                                match item.action {
+                                    BotButtonAction::SendText => ui.send_bot_text(
+                                        target,
+                                        item.text.clone(),
+                                        Some(request.clone()),
+                                    ),
+                                    BotButtonAction::RequestPoll { .. } => {
+                                        ui.create_poll_request(Some(request.clone()))
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     ));
@@ -753,6 +776,48 @@ impl Ui {
             .insert(target, (source.id, markup, open));
         self.bot_reply_panel.set_visible(true);
         self.bot_reply_scroll.set_visible(visible && open);
+    }
+
+    pub(super) fn validate_demo_bot_poll(
+        &self,
+        request: &BotReplyRequest,
+        draft: &crate::model::PollDraft,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.chat_view(request.target.chat)
+                .is_some_and(|chat| chat.kind == ChatKind::Bot),
+            "Опрос по кнопке доступен только в личном чате с ботом"
+        );
+        let histories = self.demo_messages.borrow();
+        let current = histories
+            .get(&request.target.chat)
+            .and_then(|history| {
+                history
+                    .iter()
+                    .filter(|message| {
+                        message.topic == request.target.topic && is_reply_source(message)
+                    })
+                    .max_by_key(|message| message.id)
+            })
+            .context("Клавиатура ответов больше недоступна")?;
+        anyhow::ensure!(
+            current.id == request.message && current.bot_markup.as_ref() == Some(&request.keyboard),
+            "Клавиатура бота изменилась. Откройте её снова"
+        );
+        request.validate_poll_kind(draft)
+    }
+
+    pub(super) fn consume_poll_reply(&self, request: &BotReplyRequest) {
+        let same = self
+            .bot_reply_visibility
+            .borrow()
+            .get(&request.target)
+            .is_some_and(|(id, keyboard, _)| {
+                *id == request.message && keyboard == &request.keyboard
+            });
+        if same {
+            self.consume_bot_reply(request.target);
+        }
     }
 
     pub(super) fn consume_bot_reply(&self, target: Conversation) {

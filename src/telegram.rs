@@ -2669,8 +2669,26 @@ impl Telegram {
         random_id: i64,
         topic: Option<i32>,
     ) -> Result<Option<Message>> {
+        self.send_poll_inner(
+            crate::model::Conversation { chat, topic },
+            draft,
+            random_id,
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn send_poll_inner(
+        &self,
+        target: crate::model::Conversation,
+        draft: PollDraft,
+        random_id: i64,
+        reply_to: Option<i32>,
+        bot_request: Option<&crate::model::BotReplyRequest>,
+    ) -> Result<Option<Message>> {
         let poll = draft.validate()?;
-        let peer = self.peer(chat).await?;
+        let peer = self.peer(target.chat).await?;
         validate_poll_target(&poll, peer.id.kind())?;
         let max_seconds = self.poll_close_limit(poll.deadline.is_some()).await;
         // Reject an invalid deadline before upload, then check it again afterwards.
@@ -2680,6 +2698,11 @@ impl Telegram {
         let attachment = self
             .upload_poll_attachment(peer, poll.attached_media.as_ref())
             .await?;
+        if poll.attached_media.is_some()
+            && let Some(request) = bot_request
+        {
+            self.validate_bot_poll(request, &poll).await?;
+        }
         let (close_period, close_date) =
             poll.close_fields(crate::model::unix_now(), max_seconds)?;
         let media = poll_media(poll, random_id, close_period, close_date, attachment);
@@ -2690,7 +2713,8 @@ impl Telegram {
                 InputMessage::new()
                     .media(media)
                     .random_id(random_id)
-                    .forum_topic(topic),
+                    .reply_to(reply_to)
+                    .forum_topic(target.topic),
             )
             .await;
         match message {
