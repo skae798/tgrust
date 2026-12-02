@@ -357,6 +357,202 @@ fn reply_message(id: i32, single_use: bool) -> Message {
     message
 }
 
+fn find_control<W: IsA<gtk::Widget> + Clone>(
+    root: &impl IsA<gtk::Widget>,
+    predicate: &impl Fn(&W) -> bool,
+) -> Option<W> {
+    if let Ok(widget) = root.as_ref().clone().downcast::<W>()
+        && predicate(&widget)
+    {
+        return Some(widget);
+    }
+    let mut child = root.as_ref().first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_control(&widget, predicate) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+fn install_poll_request(ui: &Rc<Ui>, target: Conversation, quiz: Option<bool>) {
+    settle(|| ui.bot_reply_request.borrow().is_none());
+    let mut message = reply_message(20, true);
+    message.topic = target.topic;
+    let Some(crate::model::BotMarkup::Reply { rows, .. }) = &mut message.bot_markup else {
+        unreachable!()
+    };
+    rows[0][0].action = crate::model::BotButtonAction::RequestPoll { quiz };
+    let mut histories = ui.demo_messages.borrow_mut();
+    let history = histories.entry(target.chat).or_default();
+    history.retain(|message| message.id != 20);
+    history.push(message.clone());
+    drop(histories);
+    ui.messages.borrow_mut().insert(20, message.clone());
+    ui.apply_bot_reply(target, message);
+    ui.bot_reply_toggle.set_active(true);
+}
+
+fn fill_requested_poll(dialog: &adw::Dialog, quiz: bool) -> gtk::Button {
+    for (title, text) in [
+        ("Вопрос", "Вымышленный вопрос бота"),
+        ("Вариант 1", "Первый"),
+        ("Вариант 2", "Второй"),
+    ] {
+        let row = find_control(dialog, &|row: &adw::EntryRow| row.title() == title).unwrap();
+        row.set_text(text);
+        if quiz && title == "Вариант 1" {
+            find_control(&row, &|_: &gtk::CheckButton| true)
+                .unwrap()
+                .set_active(true);
+        }
+    }
+    find_control(dialog, &|button: &gtk::Button| {
+        button.label().as_deref()
+            == Some(if quiz {
+                "Создать викторину"
+            } else {
+                "Создать опрос"
+            })
+    })
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_requested_polls_keep_the_type_source_reply_and_composer() {
+    gtk::test_synced(|| {
+        for (required, quiz, id) in [
+            (None, true, "io.github.skae798.tgrust.BotPollAny"),
+            (
+                Some(false),
+                false,
+                "io.github.skae798.tgrust.BotPollRegular",
+            ),
+            (Some(true), true, "io.github.skae798.tgrust.BotPollQuiz"),
+        ] {
+            let (window, ui, root) = scene(id);
+            let target = Conversation::from(7);
+            install_poll_request(&ui, target, required);
+            let reply = Reply {
+                id: 1,
+                preview: ui.messages.borrow()[&1].reply_preview(),
+            };
+            ui.replies.borrow_mut().insert(target, reply.clone());
+            let upload = crate::uploads::fixture("draft.txt", UploadKind::File, b"Synthetic draft");
+            ui.uploads.borrow_mut().insert(target, vec![upload.clone()]);
+            let before = ui.demo_messages.borrow()[&7].len();
+            settle(|| named(&root, "bot-reply-20-0-0").is_some_and(|w| w.is_mapped()));
+            let button = named(&root, "bot-reply-20-0-0")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            assert!(button.grab_focus());
+            button.emit_clicked();
+            button.emit_clicked();
+            let dialog = window.visible_dialog().unwrap();
+            settle(|| dialog.is_mapped());
+            assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+            let switch =
+                find_control(&dialog, &|row: &adw::SwitchRow| row.title() == "Викторина").unwrap();
+            assert_eq!(switch.is_sensitive(), required.is_none());
+            assert_eq!(switch.is_active(), required.unwrap_or(false));
+            if required.is_some() {
+                switch.set_active(!quiz);
+                fill_requested_poll(&dialog, !quiz).emit_clicked();
+                assert!(
+                    find_control(&dialog, &|label: &gtk::Label| label.text()
+                        == "Бот запросил другой тип опроса")
+                    .unwrap()
+                    .is_visible()
+                );
+                assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+            }
+            switch.set_active(quiz);
+            fill_requested_poll(&dialog, quiz).emit_clicked();
+            settle(|| window.visible_dialog().is_none());
+            let history = ui.demo_messages.borrow();
+            let sent: Vec<_> = history[&7]
+                .iter()
+                .filter(|m| m.outgoing && m.poll.is_some())
+                .collect();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].reply_to, Some(20));
+            assert_eq!(sent[0].poll.as_ref().unwrap().quiz, quiz);
+            drop(history);
+            assert_eq!(editor_text(&ui.input.buffer()).text, "Несвязанный черновик");
+            assert_eq!(ui.replies.borrow()[&target].id, reply.id);
+            assert!(ui.uploads.borrow()[&target][0] == upload);
+            assert!(!ui.bot_reply_visibility.borrow()[&target].2);
+            window.close();
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_requested_poll_cancellation_stale_keyboard_and_group_guard() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotPollStale");
+        install_poll_request(&ui, 7.into(), Some(false));
+        settle(|| named(&root, "bot-reply-20-0-0").is_some_and(|w| w.is_mapped()));
+        let button = named(&root, "bot-reply-20-0-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let before = ui.demo_messages.borrow()[&7].len();
+        button.emit_clicked();
+        let dialog = window.visible_dialog().unwrap();
+        settle(|| dialog.is_mapped());
+        dialog.close();
+        settle(|| window.visible_dialog().is_none());
+        assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+        assert!(ui.bot_reply_visibility.borrow()[&Conversation::from(7)].2);
+        button.emit_clicked();
+        let dialog = window.visible_dialog().unwrap();
+        settle(|| dialog.is_mapped());
+        let submit = fill_requested_poll(&dialog, false);
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&7)
+            .unwrap()
+            .iter_mut()
+            .find(|message| message.id == 20)
+            .unwrap()
+            .bot_markup = Some(crate::model::BotMarkup::Hide { selective: false });
+        submit.emit_clicked();
+        settle(|| submit.is_sensitive());
+        assert!(
+            find_control(&dialog, &|label: &gtk::Label| label
+                .text()
+                .contains("Клавиатура бота изменилась"))
+            .unwrap()
+            .is_visible()
+        );
+        assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+        assert_eq!(
+            find_control(&dialog, &|row: &adw::EntryRow| row.title() == "Вопрос")
+                .unwrap()
+                .text(),
+            "Вымышленный вопрос бота"
+        );
+        dialog.close();
+        settle(|| window.visible_dialog().is_none());
+        ui.show_chat(1, None);
+        install_poll_request(&ui, 1.into(), None);
+        settle(|| named(&root, "bot-reply-20-0-0").is_some_and(|w| w.is_mapped()));
+        let group_button = named(&root, "bot-reply-20-0-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(!group_button.is_sensitive());
+        group_button.emit_clicked();
+        assert!(window.visible_dialog().is_none());
+        window.close();
+    });
+}
+
 #[test]
 #[ignore = "requires an isolated graphical display"]
 fn bot_reply_keyboard_sends_source_bound_text_without_losing_the_draft() {

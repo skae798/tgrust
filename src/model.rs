@@ -136,6 +136,7 @@ impl Chat {
             open_answers: !self.broadcast,
             public_voters: !self.broadcast,
             subscribers_only: self.broadcast || self.supergroup,
+            requested_quiz: None,
         }
     }
 
@@ -1711,6 +1712,9 @@ pub enum BotButtonAction {
     Url(String),
     CopyText(String),
     SendText,
+    RequestPoll {
+        quiz: Option<bool>,
+    },
     Disabled,
     Unsupported(&'static str),
 }
@@ -1773,6 +1777,32 @@ pub struct BotReplyRequest {
     pub keyboard: BotMarkup,
     pub row: usize,
     pub column: usize,
+}
+
+impl BotReplyRequest {
+    pub fn poll_kind(&self) -> anyhow::Result<Option<bool>> {
+        anyhow::ensure!(self.message > 0, "Сообщение бота больше недоступно");
+        let BotMarkup::Reply { rows, .. } = &self.keyboard else {
+            anyhow::bail!("Это не клавиатура ответов");
+        };
+        match rows
+            .get(self.row)
+            .and_then(|row| row.get(self.column))
+            .map(|button| &button.action)
+        {
+            Some(BotButtonAction::RequestPoll { quiz }) => Ok(*quiz),
+            _ => anyhow::bail!("Кнопка больше не запрашивает опрос"),
+        }
+    }
+
+    pub fn validate_poll_kind(&self, draft: &PollDraft) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.poll_kind()?
+                .is_none_or(|quiz| quiz == draft.quiz.is_some()),
+            "Бот запросил другой тип опроса"
+        );
+        Ok(())
+    }
 }
 
 pub struct BotCallbackAnswer {
@@ -2554,6 +2584,7 @@ pub struct PollCreateOptions {
     pub open_answers: bool,
     pub public_voters: bool,
     pub subscribers_only: bool,
+    pub requested_quiz: Option<bool>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
