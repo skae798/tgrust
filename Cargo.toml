@@ -38,7 +38,7 @@ debug = 0
 
 [workspace]
 resolver = "3"
-members = ["patches/grammers-client"]
+members = ["patches/grammers-client", "patches/grammers-session"]
 default-members = ["."]
 exclude = ["patches/grammers-mtsender", "patches/rlottie-sys"]
 
@@ -46,3 +46,4 @@ exclude = ["patches/grammers-mtsender", "patches/rlottie-sys"]
 rlottie-sys = { path = "patches/rlottie-sys" }
 grammers-client = { path = "patches/grammers-client" }
 grammers-mtsender = { path = "patches/grammers-mtsender" }
+grammers-session = { path = "patches/grammers-session" }

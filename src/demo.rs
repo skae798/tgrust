@@ -1522,6 +1522,10 @@ pub fn history(chat: i64) -> Vec<Message> {
                     "Обычный опрос",
                     BotButtonAction::RequestPoll { quiz: Some(false) },
                 )],
+                vec![button(
+                    "Поделиться контактом",
+                    BotButtonAction::RequestContact,
+                )],
             ],
             resize: true,
             single_use: false,

@@ -1,0 +1,7 @@
+# Локальный патч / Local patch
+
+Исходники опубликованного crates.io `grammers-session 0.12.0`, upstream commit `e61cf8585e1e9969ab81eda9fb4725a1500e2d86`. Версии пакетов grammers и схема TL не обновлялись. Лицензии MIT/Apache-2.0 сохранены из того же проекта.
+
+`Eraser::cache_peers` передаёт пакет базовому хранилищу вместо обхода по одному участнику. SQLite возвращает ошибки создания/подготовки транзакции, не вызывая panic. Клиент отдельно пропускает пустые списки. Исходные тесты включены в workspace/CI; проверка списка зависимостей стала самостоятельной вместо ссылки на отсутствующий в опубликованном пакете monorepo helper. Убраны избыточные homepage/resolver и семь предупреждений Clippy в исходных тестах; применён rustfmt. Cargo.lock дополнен необязательными serde-зависимостями workspace-пакета; набор включённых runtime-функций не расширяется.
+
+English: Snapshot of published crates.io grammers-session 0.12.0 at the commit above. Grammers versions/TL schema remain unchanged. Preserve the backend bulk-cache override through type erasure and return SQLite transaction/prepare errors without panicking; the client skips empty cache lists. Include upstream tests in workspace/CI, make their dependency-documentation check self-contained, remove redundant manifest fields, fix seven upstream test lints and apply rustfmt. Optional serde dependencies enter the workspace lockfile without enabling additional runtime features. Retain the project's MIT/Apache-2.0 licenses.

@@ -1,4 +1,5 @@
 mod admin_log_copy;
+mod bot_contact;
 mod bot_controls;
 #[cfg(test)]
 mod bot_tests;
@@ -199,6 +200,9 @@ struct Ui {
     bot_suggestion_scroll: gtk::ScrolledWindow,
     bot_menu_request: RefCell<Option<bot_controls::Owned>>,
     bot_send_requests: RefCell<HashMap<Conversation, bot_controls::Owned>>,
+    bot_contact_prepare: RefCell<Option<bot_controls::Owned>>,
+    bot_contact_dialog: glib::WeakRef<adw::Dialog>,
+    bot_contact_attempts: RefCell<bot_contact::Attempts>,
     bot_send_attempts: RefCell<bot_controls::SendAttempts>,
     bot_reply_panel: gtk::Box,
     bot_reply_scroll: gtk::ScrolledWindow,
@@ -839,6 +843,9 @@ fn build_window(
         bot_menu_commands: RefCell::new(Vec::new()),
         bot_menu_request: RefCell::new(None),
         bot_send_requests: RefCell::new(HashMap::new()),
+        bot_contact_prepare: RefCell::new(None),
+        bot_contact_dialog: glib::WeakRef::new(),
+        bot_contact_attempts: RefCell::new(bot_contact::Attempts::default()),
         bot_send_attempts: RefCell::new(bot_controls::SendAttempts::default()),
         bot_reply_panel,
         bot_reply_scroll,
@@ -1480,6 +1487,11 @@ fn build_window(
             if let Some(dialog) = ui.export_dialog.upgrade() {
                 dialog.force_close();
             }
+            if let Some(dialog) = ui.bot_contact_dialog.upgrade() {
+                dialog.force_close();
+            }
+            ui.bot_contact_prepare.take();
+            ui.bot_contact_attempts.borrow_mut().clear();
             ui.inline_audio.take();
             ui.upload_preparations.borrow_mut().clear();
             ui.uploads.borrow_mut().clear();
@@ -2719,6 +2731,7 @@ impl Ui {
             &self.topic_picker,
             &self.profile_dialog,
             &self.export_dialog,
+            &self.bot_contact_dialog,
             &self.own_profile_dialog,
             &self.poll_dialog,
             &self.poll_voters_dialog,
@@ -4543,6 +4556,9 @@ impl Ui {
         }
         if previous != Some(target) || anchor.is_some() {
             self.inline_audio.take();
+            if let Some(dialog) = self.bot_contact_dialog.upgrade() {
+                dialog.force_close();
+            }
         }
         if previous != Some(target) {
             self.poll_media_revealed.borrow_mut().clear();
@@ -7169,7 +7185,7 @@ impl Ui {
                     if let Some(request) = &request {
                         ui.validate_demo_bot_poll(request, &draft)?;
                         ui.add_demo_poll_reply(target, draft, Some(request.message));
-                        ui.consume_poll_reply(request);
+                        ui.consume_bot_reply_source(request);
                     } else {
                         ui.add_demo_poll(target, draft);
                     }
@@ -7220,7 +7236,7 @@ impl Ui {
                 })?;
                 if let Some(ui) = weak.upgrade() {
                     if let Some(request) = &request {
-                        ui.consume_poll_reply(request);
+                        ui.consume_bot_reply_source(request);
                     }
                     ui.refresh_slow_mode_if_enabled(chat);
                     ui.history_cache.borrow_mut().remove_conversation(target);
