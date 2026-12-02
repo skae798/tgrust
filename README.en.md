@@ -24,6 +24,8 @@ UI checks also give the application and activated portals a temporary HOME. For 
 
 If video in the separate viewer freezes while audio and controls keep working ([#122](https://github.com/skae798/tgrust/issues/122)), close all tgrust windows and compare the same clips after launching `~/.local/bin/tgrust --software-video`. Add `--demo` for synthetic data, or use `flatpak run io.github.skae798.tgrust --software-video`. This selects software video decoders for that launch, requires installed software codecs and may increase CPU use. Normal launches retain automatic selection. The option reports an error if another instance is running because it cannot change that instance's decoding mode. The reported freeze's cause is still unknown; a successful software test alone does not establish it.
 
+Reply previews for older messages are reused for up to 30 seconds, avoiding repeated original-message lookups during history refreshes. The bounded cache is invalidated by received edits, deletions and name changes; uncached originals and history itself still require the network.
+
 ## Features
 
 - **Private chat export** — chat profile → actions menu → **Сохранить переписку** (Save conversation). Choose the last N days (24-hour periods), last N messages, or all available history. Readable HTML and JSON containing original Telegram fields are saved together in a new local folder. Available media can be downloaded separately, with sizes and SHA-256 hashes. Progress and cancellation are supported; existing destinations are never overwritten. Timed message content is omitted; deleted messages and earlier edits are unavailable. Archives are not encrypted. Verified with fictitious data; live test-account export remains unverified.

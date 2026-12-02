@@ -9,6 +9,7 @@ pub(crate) mod history_updates;
 mod history_window;
 pub(crate) mod playback_chunk;
 mod poll_voters;
+mod reply_previews;
 pub(crate) use desktop_notifications::NotificationFilter;
 use desktop_notifications::{PendingNotification, notification_for};
 mod forum_management;
@@ -131,6 +132,7 @@ pub struct Telegram {
     chat_authors: StdMutex<HashMap<PeerId, ChatAuthor>>,
     changes: watch::Sender<UpdateStatus>,
     history_changes: StdMutex<history_updates::State>,
+    reply_previews: StdMutex<reply_previews::Cache>,
     image_downloads: Semaphore,
     stickers: StdMutex<stickers::StickerCache>,
     sticker_settings: Mutex<()>,
@@ -224,6 +226,7 @@ impl Telegram {
                 chat_authors: StdMutex::new(HashMap::new()),
                 changes,
                 history_changes: StdMutex::default(),
+                reply_previews: StdMutex::default(),
                 image_downloads: Semaphore::new(4),
                 stickers: StdMutex::new(stickers::StickerCache::default()),
                 sticker_settings: Mutex::new(()),
@@ -528,6 +531,7 @@ impl Telegram {
                             | enums::Update::PeerSettings(_)
                     ) {
                         self.contacts_revision.fetch_add(1, Ordering::Relaxed);
+                        self.reply_previews.lock().unwrap().clear();
                     }
                     if matches!(
                         update,
@@ -549,6 +553,9 @@ impl Telegram {
                             | enums::Update::Channel(_)
                     ) {
                         self.invalidate_views();
+                    }
+                    if matches!(update.raw(), enums::Update::Channel(_)) {
+                        self.reply_previews.lock().unwrap().clear();
                     }
                     if matches!(
                         update.raw(),
@@ -2565,22 +2572,30 @@ impl Telegram {
         if ids.is_empty() {
             return;
         }
-        let Ok(Ok(originals)) = tokio::time::timeout(
-            Duration::from_secs(3),
-            self.client.get_messages_by_id(peer, &ids),
-        )
-        .await
-        else {
-            return;
-        };
-        self.resolve_chat_authors(peer, originals.iter().flatten())
-            .await;
-        let previews: HashMap<_, _> = originals.into_iter().flatten()
-            .filter(|message| matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_none()))
-            .map(|message| {
-                let original = self.message_view(&message, self_id, profile);
-                (original.id, original.reply_preview())
-            }).collect();
+        let chat = peer.id.bot_api_dialog_id();
+        let revision = chat.map_or_else(HistoryRevision::default, |id| self.history_revision(id));
+        let previews = reply_previews::resolve(
+            &self.reply_previews,
+            chat,
+            revision,
+            ids,
+            Instant::now(),
+            |ids| async move {
+                let originals = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.client.get_messages_by_id(peer, &ids),
+                ).await.ok()?.ok()?;
+                self.resolve_chat_authors(peer, originals.iter().flatten()).await;
+                let previews = originals.into_iter().flatten()
+                    .filter(|message| matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_none()))
+                    .filter_map(|message| {
+                        let original = self.message_view(&message, self_id, profile);
+                        reply_previews::preview(&original)
+                    }).collect();
+                Some(previews)
+            },
+            || chat.map_or_else(HistoryRevision::default, |id| self.history_revision(id)),
+        ).await;
         for message in messages {
             if let Some(original) = message.reply_to.and_then(|id| previews.get(&id)) {
                 let preview = message
