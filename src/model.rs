@@ -3129,6 +3129,7 @@ impl HistoryCache {
 
 pub struct IncomingMessage {
     pub chat: i64,
+    pub topic: Option<i32>,
     pub origin_channel: Option<i64>,
     pub message: i32,
     pub title: String,

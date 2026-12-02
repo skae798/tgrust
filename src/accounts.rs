@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use gtk::{gio, glib};
 use tokio::runtime::Runtime;
 
-use crate::model::{AccountIdentity, AccountProfile, ProxySettings};
+use crate::model::{AccountIdentity, AccountProfile, Conversation, ProxySettings};
 use crate::storage::SessionRemoval;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -176,6 +176,10 @@ impl Accounts {
     }
 
     pub fn open_chat(&self, key: &str, chat: i64) {
+        self.open_conversation(key, chat.into());
+    }
+
+    pub fn open_conversation(&self, key: &str, target: Conversation) {
         let window = self
             .windows
             .borrow()
@@ -187,8 +191,8 @@ impl Accounts {
         if let Some(window) = window {
             let _ = gtk::prelude::WidgetExt::activate_action(
                 &window,
-                "win.open-chat",
-                Some(&chat.to_variant()),
+                "win.open-conversation",
+                Some(&(target.chat, target.topic.unwrap_or(0)).to_variant()),
             );
         }
     }
@@ -574,6 +578,73 @@ fn checked_credentials(id: &str, hash: String) -> Result<(i32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated display; scripts/test-ui.sh"]
+    fn notification_actions_route_topics_to_the_matching_account_window() {
+        gtk::test_synced(|| {
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.NotificationAccounts"));
+            app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gio::Cancellable>).unwrap();
+            assert_eq!(
+                app.lookup_action("open-account-conversation")
+                    .unwrap()
+                    .parameter_type()
+                    .unwrap(),
+                <(String, i64, i32)>::static_variant_type().as_ref()
+            );
+            assert!(app.lookup_action("open-account-chat").is_some());
+            let accounts = Accounts::new(&app, true);
+            let received = [
+                Rc::new(std::cell::Cell::new(None)),
+                Rc::new(std::cell::Cell::new(None)),
+            ];
+            let windows: Vec<_> = received
+                .iter()
+                .enumerate()
+                .map(|(id, received)| {
+                    let window = adw::ApplicationWindow::new(&app);
+                    let action = gio::SimpleAction::new(
+                        "open-conversation",
+                        Some(<(i64, i32)>::static_variant_type().as_ref()),
+                    );
+                    let received = received.clone();
+                    action.connect_activate(move |_, value| {
+                        received.set(value.and_then(glib::Variant::get::<(i64, i32)>))
+                    });
+                    window.add_action(&action);
+                    accounts.windows.borrow_mut().insert(
+                        Account::Demo(id as u8),
+                        WindowState::Open(window.downgrade()),
+                    );
+                    window
+                })
+                .collect();
+            accounts.open_conversation(
+                "demo-1",
+                Conversation {
+                    chat: 14,
+                    topic: Some(100),
+                },
+            );
+            assert_eq!(received[0].get(), None);
+            assert_eq!(received[1].get(), Some((14, 100)));
+            accounts.open_chat("demo-0", 1);
+            assert_eq!(received[0].get(), Some((1, 0)));
+            accounts.open_conversation(
+                "unknown",
+                Conversation {
+                    chat: 14,
+                    topic: Some(200),
+                },
+            );
+            assert_eq!(received[1].get(), Some((14, 100)));
+            for window in windows {
+                window.close();
+            }
+        });
+    }
 
     #[test]
     fn default_account_slots_avoid_legacy_and_named_session_collisions() {

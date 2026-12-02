@@ -157,6 +157,28 @@ fn application(demo: bool) -> adw::Application {
         }
     });
     app.add_action(&open_chat);
+    // Keep the original action for notifications delivered by older versions.
+    let target_type = <(String, i64, i32)>::static_variant_type();
+    let open_conversation =
+        gtk::gio::SimpleAction::new("open-account-conversation", Some(target_type.as_ref()));
+    open_conversation.connect_activate({
+        let accounts = accounts.clone();
+        move |_, target| {
+            if let Some((key, chat, topic)) =
+                target.and_then(glib::Variant::get::<(String, i64, i32)>)
+                && topic >= 0
+            {
+                accounts.open_conversation(
+                    &key,
+                    model::Conversation {
+                        chat,
+                        topic: (topic > 0).then_some(topic),
+                    },
+                );
+            }
+        }
+    });
+    app.add_action(&open_conversation);
     app.connect_activate(move |app| {
         if let Err(error) = accounts.activate() {
             eprintln!("{error:#}");
@@ -203,11 +225,20 @@ mod tests {
     #[ignore = "requires a graphical display"]
     fn startup_registers_ui_styles() {
         gtk::test_synced(|| {
+            struct DestroyWindow(gtk::ApplicationWindow);
+            impl Drop for DestroyWindow {
+                fn drop(&mut self) {
+                    self.0.destroy();
+                }
+            }
+
             let app = application(true);
             app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
             app.register(None::<&gtk::gio::Cancellable>).unwrap();
 
             let window = gtk::ApplicationWindow::new(&app);
+            // GTK retains even hidden toplevels; also release this one on assertion failure.
+            let cleanup = DestroyWindow(window.clone());
             let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
             window.set_child(Some(&content));
             for (class, expected_padding) in
@@ -222,6 +253,14 @@ mod tests {
                     "startup styles for {class}"
                 );
             }
+            let window_weak = window.downgrade();
+            drop(content);
+            drop(window);
+            drop(cleanup);
+            assert!(
+                window_weak.upgrade().is_none(),
+                "The style fixture retained its hidden top-level window"
+            );
         });
     }
 }
