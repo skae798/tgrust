@@ -9079,6 +9079,26 @@ mod tests {
                 closed.get(),
                 "Closing the account window must close its export dialog"
             );
+            assert!(
+                window.is_visible(),
+                "The dialog host should keep its window open"
+            );
+            assert!(
+                ui.window.upgrade().is_some(),
+                "Dismissing a dialog shut down the still-visible chat window"
+            );
+            settle(|| closing.root().is_none());
+            ui.select_chat(2);
+            settle(|| ui.selection.get() == Some(2) && ui.loaded.get());
+            ui.select_chat(5);
+            settle(|| ui.selection.get() == Some(5) && ui.loaded.get());
+            assert_eq!(
+                buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+                "Вымышленный черновик экспорта"
+            );
+            window.close();
+            assert!(!window.is_visible());
+            assert!(ui.window.upgrade().is_none());
         });
     }
 

@@ -298,6 +298,7 @@ mod tests {
             assert_ne!(sent[0].id, 1041);
             drop(histories);
             window.close();
+            crate::test_windows::close_application_window(&window);
         });
     }
 }

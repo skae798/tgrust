@@ -212,6 +212,7 @@ fn affected_author_and_actor_are_visible_before_expanding_the_event() {
         dialog.close();
         settle(|| window.visible_dialog().is_none());
         window.close();
+        crate::test_windows::close_application_window(&window);
     });
 }
 
@@ -393,6 +394,7 @@ fn deleted_text_exposes_a_confirmed_copy_action() {
         assert!(!copy.is_sensitive());
         assert_eq!(copy.label().as_deref(), Some("Копия отправлена"));
         window.close();
+        crate::test_windows::close_application_window(&window);
     });
 }
 
@@ -559,5 +561,6 @@ fn closing_the_log_or_window_cancels_owned_copy_waits() {
         settle(|| started.load(std::sync::atomic::Ordering::SeqCst));
         window.close();
         settle(|| release.is_closed());
+        crate::test_windows::close_application_window(&window);
     });
 }
