@@ -952,3 +952,14 @@ Pure tests cover actual TL RequestPhone mapping, refusal to treat it as text, ow
 English: Integrate main after #151 into #152 without rewriting published history. The sole testing-log conflict retains both reports; source merges automatically. Static/unit/client/storage/full X11/targeted Wayland checks pass as listed. Previous green CI covers the old head, so the integration commit needs fresh CI. Synthetic/private testing does not establish live Telegram latency or #112's cause.
 
 Штатное Wayland-демо также прошло / Normal Wayland demo also passes.
+
+
+## Ревизия исходников Flatpak / Flatpak source revision
+
+Сборщик сохраняет 12 символов ревизии архивируемого HEAD в `.cargo/config.toml` через `TGRUST_SOURCE_REVISION` с force=true. `--version` и «О программе» показывают эту ревизию без номера нативного обновления. Проверка форматирования покрывает пакет с ревизией, обычную сборку без метаданных, пустую метку и прежний приоритет полного номера/ревизии нативного выпуска. Пройдены fmt/workspace Clippy/diff, 282 обычных теста (106 ignored, 2,24 s), синтаксис build-flatpak.sh и штатное Wayland-демо. Полная SDK-сборка пакета и проверка его версии выполняются отдельно; этот пункт не заявляет их завершёнными.
+
+Архив main 92ce36e со всеми patches отдельно прошёл cargo vendor --locked и cargo metadata --frozen. Прямая session/client/tl-types/mtsender и транспортные зависимости остаются 0.12.0. Первая попытка vendor --offline остановилась на отсутствующем iana-time-zone-haiku; штатный vendor загрузил недостающие публичные исходники, после чего автономные метаданные разрешаются. Отдельного устаревшего cargo-sources.json нет: сборщик получает зависимости из Cargo.lock автоматически.
+
+English: The builder stamps the archived HEAD's 12-character revision into offline Cargo configuration using force=true TGRUST_SOURCE_REVISION. CLI/About display it without assigning a native updater number. The formatter covers stamped/unstamped/empty-source builds and preserves native build/revision precedence. fmt/workspace Clippy/diff, 282 regular tests (106 ignored, 2.24 s), shell syntax and normal Wayland demo pass. Full SDK package compilation and its version check remain separate and are not claimed complete here.
+
+An archive of main 92ce36e including all patches also passes locked vendoring and frozen Cargo metadata. Direct grammers session/client/tl-types/mtsender and transport packages remain 0.12.0. The initial offline-only vendor attempt lacked iana-time-zone-haiku; normal vendoring fetched missing public sources and then frozen metadata resolves. Dependencies are generated from Cargo.lock rather than a manually maintained cargo-sources.json.

@@ -66,7 +66,7 @@ English: Flatpak builds also need Python 3, PyGObject, Flatpak and GdkPixbuf int
 
 Для этой проверки нужны зависимости частного Wayland из [инструкции тестирования](testing.md): Mutter, Xvfb, D-Bus и Bubblewrap при наличии GPU. Проверка использует отдельные HOME/XDG, дисплеи и шину, программный рендеринг и встроенное демо без сети; пользовательская установка Flatpak нужна только для чтения runtime.
 
-Скрипт принимает путь к выходному пакету. Он берёт исходники из `HEAD` и скачивает зависимости по `Cargo.lock`. Компиляция выполняется без сети. Для обновления перейдите на новый коммит, пересоберите пакет и установите его командой `flatpak install --user --reinstall ./tgrust.flatpak`. Ярлык доступен в меню GNOME.
+Скрипт принимает путь к выходному пакету. Он берёт исходники из `HEAD` и скачивает зависимости по `Cargo.lock`. Короткая ревизия этого `HEAD` записывается в конфигурацию автономной сборки и отображается в `--version` и «О программе». Она не назначает пакету номер сборки нативного канала обновлений. Компиляция выполняется без сети. Для обновления перейдите на новый коммит, пересоберите пакет и установите его командой `flatpak install --user --reinstall ./tgrust.flatpak`. Ярлык доступен в меню GNOME.
 
 Для проверки именно установки готового bundle используйте:
 
@@ -388,3 +388,6 @@ Export sends no read acknowledgements, excludes arrivals after traversal starts,
 Локальный `grammers-session 0.12.0` сохраняет пакетный вызов через стирание типа хранилища: SQLite записывает непустой список одной транзакцией вместо отдельных операций. Пустые списки и участники без пригодных данных авторизации не вызывают запись, но остаются в модели полученного обновления. Ошибка SQLite возвращается вызывающему коду. Версии всех пакетов grammers и TL-схема сохранены; источник и изменения указаны в `patches/grammers-session/UPSTREAM.md`. Обязательная проверка workspace включает хранилище, а CI отдельно запускает его тесты. Это проверено без Telegram; устранение задержки владельца не установлено.
 
 English: The local grammers-session 0.12.0 patch preserves bulk caching through storage type erasure, allowing SQLite to persist a nonempty peer list in one transaction. Empty lists/peers without reusable auth skip writes while remaining in the received model. SQLite errors return to the caller. All grammers versions and the TL schema remain unchanged; provenance and local differences are recorded in patches/grammers-session/UPSTREAM.md. Workspace linting includes the storage crate and CI runs its tests explicitly. Verified without Telegram; the owner's remaining latency is not established as resolved.
+
+
+English: `build-flatpak.sh` stamps the archived HEAD's short Git revision into the offline Cargo configuration. New packages display it in `--version` and About without assigning a native-updater build number. Dependencies remain locked and vendored before the network-free SDK build. Native release version labels retain their existing build number and revision.
