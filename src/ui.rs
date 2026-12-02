@@ -1935,6 +1935,7 @@ impl Ui {
                 if status.folders_revision != previous.folders_revision {
                     ui.refresh_folders();
                 }
+                ui.refresh_bot_controls(previous, status);
                 previous = status;
             }
         });

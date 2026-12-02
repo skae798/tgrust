@@ -2928,6 +2928,7 @@ pub struct UpdateStatus {
     pub revision: u64,
     pub folders_revision: u64,
     pub events_revision: u64,
+    pub bot_controls_revision: u64,
     pub reconnecting: bool,
 }
 

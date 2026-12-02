@@ -1,6 +1,22 @@
 use super::enums;
 use crate::model::{BotButton, BotButtonAction, BotButtonStyle, BotMarkup};
 
+pub(super) fn note_metadata_update(
+    changes: &tokio::sync::watch::Sender<crate::model::UpdateStatus>,
+    update: &enums::Update,
+) {
+    if matches!(
+        update,
+        enums::Update::BotCommands(_) | enums::Update::BotMenuButton(_)
+    ) {
+        // Keep a revision, rather than only the last target: coalescing updates
+        // for several bots must not lose an earlier change to the current chat.
+        changes.send_modify(|status| {
+            status.bot_controls_revision = status.bot_controls_revision.wrapping_add(1);
+        });
+    }
+}
+
 fn style(raw: &Option<enums::KeyboardButtonStyle>) -> (BotButtonStyle, Option<i64>) {
     let Some(enums::KeyboardButtonStyle::Style(raw)) = raw else {
         return (BotButtonStyle::Default, None);
@@ -822,5 +838,40 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn metadata_changes_notify_without_invalidating_history_or_losing_other_status() {
+        let initial = crate::model::UpdateStatus {
+            revision: 11,
+            folders_revision: 22,
+            events_revision: 33,
+            bot_controls_revision: u64::MAX,
+            reconnecting: true,
+        };
+        let (changes, mut updates) = tokio::sync::watch::channel(initial);
+        let commands = types::UpdateBotCommands {
+            peer: types::PeerUser { user_id: 7 }.into(),
+            bot_id: 7,
+            commands: Vec::new(),
+        }
+        .into();
+        let menu = types::UpdateBotMenuButton {
+            bot_id: 8,
+            button: types::BotMenuButtonDefault {}.into(),
+        }
+        .into();
+        note_metadata_update(&changes, &commands);
+        assert!(updates.has_changed().unwrap());
+        assert_eq!(updates.borrow_and_update().bot_controls_revision, 0);
+        note_metadata_update(&changes, &menu);
+        assert!(updates.has_changed().unwrap());
+        let current = *updates.borrow_and_update();
+        assert_eq!(current.bot_controls_revision, 1);
+        assert_eq!(current.revision, initial.revision);
+        assert_eq!(current.folders_revision, initial.folders_revision);
+        assert_eq!(current.events_revision, initial.events_revision);
+        assert!(current.reconnecting);
+        note_metadata_update(&changes, &types::UpdatePtsChanged {}.into());
+        assert!(!updates.has_changed().unwrap());
     }
 }

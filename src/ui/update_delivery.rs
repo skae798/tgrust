@@ -88,6 +88,7 @@ mod tests {
                     s.revision = revision;
                     s.folders_revision = revision * 2;
                     s.events_revision = revision * 3;
+                    s.bot_controls_revision = revision * 4;
                     s.reconnecting = revision == 1000;
                 });
             }
@@ -98,6 +99,7 @@ mod tests {
             assert_eq!(latest.revision, 1000);
             assert_eq!(latest.folders_revision, 2000);
             assert_eq!(latest.events_revision, 3000);
+            assert_eq!(latest.bot_controls_revision, 4000);
             assert!(latest.reconnecting);
             assert!(notifications.try_recv().is_err());
             tokio::time::sleep(Duration::from_millis(120)).await;
