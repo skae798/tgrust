@@ -1,5 +1,6 @@
 mod admin_log;
 mod admin_log_copy;
+mod bot_contact;
 mod bot_controls;
 mod bot_profiles;
 mod chat_addresses;
@@ -26,6 +27,7 @@ use invite_members::invite_restricted;
 mod poll_timing;
 
 mod poll_answers;
+mod poll_attachments;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -650,7 +652,7 @@ impl Telegram {
         self.history_changes
             .lock()
             .unwrap()
-            .publish(crate::model::ReceivedChange::Poll(update));
+            .publish(crate::model::ReceivedChange::Poll(Box::new(update)));
         self.changes
             .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
     }
@@ -659,7 +661,7 @@ impl Telegram {
         use crate::model::ReceivedChange;
         let mut state = self.history_changes.lock().unwrap();
         if state.poll_response_is_current(chat, id, poll, from) {
-            state.publish(ReceivedChange::Poll(update));
+            state.publish(ReceivedChange::Poll(Box::new(update)));
         } else {
             // The RPC snapshot has no ordering information relative to a pushed
             // result. Keep the received state and request fresh metadata instead.
@@ -3066,6 +3068,23 @@ impl Telegram {
     }
 
     pub async fn photo_preview(&self, chat: i64, id: i32) -> Result<Vec<u8>> {
+        self.photo_preview_at(chat, id, None).await
+    }
+
+    pub async fn poll_photo_preview(
+        &self,
+        request: &crate::model::PollMediaRequest,
+    ) -> Result<Vec<u8>> {
+        self.photo_preview_at(request.target.chat, request.message, Some(request))
+            .await
+    }
+
+    async fn photo_preview_at(
+        &self,
+        chat: i64,
+        id: i32,
+        request: Option<&crate::model::PollMediaRequest>,
+    ) -> Result<Vec<u8>> {
         let peer = self.peer(chat).await?;
         let mut previous = None;
         for attempt in 0..2 {
@@ -3073,7 +3092,13 @@ impl Telegram {
                 .message_by_id(peer, id)
                 .await?
                 .context("Сообщение больше недоступно")?;
-            let Some((Media::Photo(photo), _)) = attachment(&message) else {
+            let selected = match request {
+                Some(request) => poll_attachments::select(&message.raw, request, true)?,
+                None => attachment(&message)
+                    .map(|(media, _)| media)
+                    .context("Фотография больше недоступна")?,
+            };
+            let Media::Photo(photo) = selected else {
                 bail!("Фотография больше недоступна");
             };
             let identity = photo.id();
@@ -4450,6 +4475,10 @@ fn poll_definition(raw: &types::Poll) -> Poll {
                     chosen: false,
                     correct: false,
                     addition: poll_answers::answer_addition(answer),
+                    media: answer
+                        .media
+                        .as_ref()
+                        .map(|raw| Arc::new(poll_attachments::project(raw))),
                 })
             })
             .collect(),
@@ -4463,6 +4492,7 @@ fn poll_definition(raw: &types::Poll) -> Poll {
         shuffle_answers: raw.shuffle_answers,
         total: None,
         solution: None,
+        solution_media: None,
         closes_at: raw.close_date.filter(|date| *date > 0).map(i64::from),
     }
 }
@@ -4501,6 +4531,10 @@ fn poll_results(
             .solution
             .as_ref()
             .map(|text| quote_preview(text, raw.solution_entities.as_deref().unwrap_or_default())),
+        solution_media: raw
+            .solution_media
+            .as_ref()
+            .map(|raw| Arc::new(poll_attachments::project(raw))),
         partial: raw.min,
     }
 }
@@ -4818,6 +4852,12 @@ fn message_text(message: &TelegramMessage) -> String {
         }
     } else if let Some(sticker) = stickers::message_sticker(message) {
         sticker.label()
+    } else if let Some(Media::Contact(contact)) = message.media() {
+        crate::model::contact_text(
+            &contact.raw.first_name,
+            &contact.raw.last_name,
+            &contact.raw.phone_number,
+        )
     } else if let Some(Media::Poll(raw)) = message.media() {
         let kind = if raw.raw.quiz {
             "Викторина"

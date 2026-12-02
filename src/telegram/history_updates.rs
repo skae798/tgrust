@@ -164,15 +164,19 @@ mod tests {
         let mut state = State::default();
         state.invalidate(Some(1), false, change(1));
         let before = state.stamp(1);
-        state.publish(ReceivedChange::Poll(PollUpdate {
-            id: 7,
-            target: None,
-            definition: None,
-            results: None,
-            total: Some(3),
-            solution: None,
-            partial: true,
-        }));
+        state.publish(ReceivedChange::Poll(
+            PollUpdate {
+                solution_media: None,
+                id: 7,
+                target: None,
+                definition: None,
+                results: None,
+                total: Some(3),
+                solution: None,
+                partial: true,
+            }
+            .into(),
+        ));
         assert_eq!(state.revision(1), before.revision);
         state.invalidate(
             None,
@@ -219,15 +223,19 @@ mod tests {
         let start = state.stamp(1).cursor;
         state.invalidate(Some(2), true, change(2));
         assert!(state.poll_response_is_current(1, 10, 7, start));
-        state.publish(ReceivedChange::Poll(PollUpdate {
-            id: 7,
-            target: None,
-            definition: None,
-            results: None,
-            total: Some(5),
-            solution: None,
-            partial: true,
-        }));
+        state.publish(ReceivedChange::Poll(
+            PollUpdate {
+                solution_media: None,
+                id: 7,
+                target: None,
+                definition: None,
+                results: None,
+                total: Some(5),
+                solution: None,
+                partial: true,
+            }
+            .into(),
+        ));
         assert!(!state.poll_response_is_current(1, 10, 7, start));
         let latest = state.stamp(1).cursor;
         assert!(state.poll_response_is_current(1, 10, 7, latest));

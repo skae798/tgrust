@@ -46,6 +46,8 @@ jobs:
         run: ./scripts/test-ui.sh --wayland --demo
       - name: Test patched search pagination
         run: cargo test --locked -p grammers-client --lib --no-default-features
+      - name: Test patched session storage
+        run: cargo test --locked -p grammers-session --all-features --all-targets
       - name: Validate desktop entry
         run: desktop-file-validate data/io.github.skae798.tgrust.desktop
 

@@ -19,6 +19,9 @@ use super::Client;
 use crate::peer::PeerMap;
 use crate::update::Update;
 
+#[cfg(test)]
+mod peer_cache_tests;
+
 /// Iterator returned by [`Client::stream_updates`].
 pub struct UpdateStream {
     client: Client,

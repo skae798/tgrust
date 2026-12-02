@@ -27,6 +27,24 @@ pub(super) struct Owned {
     token: Rc<()>,
     cancel: Option<oneshot::Sender<()>>,
 }
+impl Owned {
+    pub(super) fn start() -> (Self, Rc<()>, oneshot::Receiver<()>) {
+        let (cancel, cancelled) = oneshot::channel();
+        let token = Rc::new(());
+        (
+            Self {
+                token: token.clone(),
+                cancel: Some(cancel),
+            },
+            token,
+            cancelled,
+        )
+    }
+
+    pub(super) fn matches(&self, token: &Rc<()>) -> bool {
+        Rc::ptr_eq(&self.token, token)
+    }
+}
 impl Drop for Owned {
     fn drop(&mut self) {
         if let Some(cancel) = self.cancel.take() {
@@ -116,6 +134,9 @@ impl Ui {
                     }
                     BotButtonAction::RequestPoll { .. } => {
                         Some("Запрос опроса доступен в личной клавиатуре бота".into())
+                    }
+                    BotButtonAction::RequestContact => {
+                        Some("Запрос контакта доступен в личной клавиатуре бота".into())
                     }
                     BotButtonAction::Callback {
                         requires_password: true,
@@ -728,15 +749,16 @@ impl Ui {
                         button.set_sensitive(false);
                         button.set_tooltip_text(Some(&format!("Пока не поддерживается: {kind}")));
                     }
-                    if matches!(item.action, BotButtonAction::RequestPoll { .. })
-                        && !self
-                            .chat_view(target.chat)
-                            .is_some_and(|chat| chat.kind == ChatKind::Bot)
+                    if matches!(
+                        item.action,
+                        BotButtonAction::RequestPoll { .. } | BotButtonAction::RequestContact
+                    ) && !self
+                        .chat_view(target.chat)
+                        .is_some_and(|chat| chat.kind == ChatKind::Bot)
                     {
                         button.set_sensitive(false);
-                        button.set_tooltip_text(Some(
-                            "Запрос опроса доступен только в личном чате с ботом",
-                        ));
+                        button
+                            .set_tooltip_text(Some("Запрос доступен только в личном чате с ботом"));
                     }
                     let request = BotReplyRequest {
                         target,
@@ -775,6 +797,9 @@ impl Ui {
                                     ),
                                     BotButtonAction::RequestPoll { .. } => {
                                         ui.create_poll_request(Some(request.clone()))
+                                    }
+                                    BotButtonAction::RequestContact => {
+                                        ui.share_bot_contact(request.clone())
                                     }
                                     _ => {}
                                 }
@@ -854,7 +879,7 @@ impl Ui {
         request.validate_poll_kind(draft)
     }
 
-    pub(super) fn consume_poll_reply(&self, request: &BotReplyRequest) {
+    pub(super) fn consume_bot_reply_source(&self, request: &BotReplyRequest) {
         let same = self
             .bot_reply_visibility
             .borrow()

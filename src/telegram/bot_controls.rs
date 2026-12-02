@@ -101,9 +101,7 @@ pub(super) fn project_markup(raw: Option<&enums::ReplyMarkup>) -> Option<BotMark
                         .map(|enums::KeyboardButton::Button(button)| {
                             let action = match &button.r#type {
                                 enums::ButtonType::Default => BotButtonAction::SendText,
-                                enums::ButtonType::RequestPhone => {
-                                    BotButtonAction::Unsupported("Запрос контакта")
-                                }
+                                enums::ButtonType::RequestPhone => BotButtonAction::RequestContact,
                                 enums::ButtonType::RequestGeoLocation => {
                                     BotButtonAction::Unsupported("Запрос геопозиции")
                                 }
@@ -185,12 +183,7 @@ fn reply_text(
     request: &crate::model::BotReplyRequest,
     current: &crate::model::Message,
 ) -> anyhow::Result<(String, Option<i32>)> {
-    anyhow::ensure!(
-        current.id == request.message
-            && current.topic == request.target.topic
-            && current.bot_markup.as_ref() == Some(&request.keyboard),
-        "Клавиатура бота изменилась. Откройте её снова"
-    );
+    validate_reply_source(request, current)?;
     let BotMarkup::Reply {
         rows, force_reply, ..
     } = &request.keyboard
@@ -213,13 +206,21 @@ fn validate_poll_reply(
     current: &crate::model::Message,
     draft: &crate::model::PollDraft,
 ) -> anyhow::Result<()> {
+    validate_reply_source(request, current)?;
+    request.validate_poll_kind(draft)
+}
+
+pub(super) fn validate_reply_source(
+    request: &crate::model::BotReplyRequest,
+    current: &crate::model::Message,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         current.id == request.message
             && current.topic == request.target.topic
             && current.bot_markup.as_ref() == Some(&request.keyboard),
         "Клавиатура бота изменилась. Откройте её снова"
     );
-    request.validate_poll_kind(draft)
+    Ok(())
 }
 
 impl super::Telegram {
@@ -309,18 +310,37 @@ impl super::Telegram {
         request: &crate::model::BotReplyRequest,
         draft: &crate::model::PollDraft,
     ) -> anyhow::Result<()> {
+        let (_, _, current) = self.private_bot_reply(request).await?;
+        validate_poll_reply(request, &current, draft)
+    }
+
+    pub(super) async fn private_bot_reply(
+        &self,
+        request: &crate::model::BotReplyRequest,
+    ) -> anyhow::Result<(
+        super::PeerRef,
+        grammers_client::peer::User,
+        crate::model::Message,
+    )> {
         use anyhow::Context;
-        let peer = self.peer(request.target.chat).await?;
-        let private_bot = matches!(self.client.resolve_peer(peer).await?, super::Peer::User(user) if user.is_bot());
         anyhow::ensure!(
-            private_bot,
-            "Опрос по кнопке доступен только в личном чате с ботом"
+            request.message > 0 && request.target.topic.is_none(),
+            "Запрос доступен только в личном чате с ботом"
+        );
+        let peer = self.peer(request.target.chat).await?;
+        let super::Peer::User(bot) = self.client.resolve_peer(peer).await? else {
+            anyhow::bail!("Запрос доступен только в личном чате с ботом");
+        };
+        anyhow::ensure!(
+            bot.is_bot() && bot.id() == peer.id,
+            "Запрос доступен только в личном чате с ботом"
         );
         let current = self
             .bot_reply_keyboard(request.target)
             .await?
             .context("Клавиатура ответов больше недоступна")?;
-        validate_poll_reply(request, &current, draft)
+        validate_reply_source(request, &current)?;
+        Ok((peer, bot, current))
     }
 
     pub async fn send_bot_poll(
@@ -876,5 +896,45 @@ mod tests {
         assert!(current.reconnecting);
         note_metadata_update(&changes, &types::UpdatePtsChanged {}.into());
         assert!(!updates.has_changed().unwrap());
+    }
+    #[test]
+    fn contact_button_projects_to_an_explicit_request_and_never_to_text() {
+        let raw: enums::ReplyMarkup = types::ReplyKeyboardMarkup {
+            resize: true,
+            single_use: true,
+            selective: false,
+            persistent: false,
+            force_reply: false,
+            placeholder: None,
+            rows: vec![
+                types::KeyboardButtonRow {
+                    buttons: vec![
+                        types::KeyboardButton {
+                            text: "Поделиться вымышленным контактом".into(),
+                            style: None,
+                            r#type: enums::ButtonType::RequestPhone,
+                        }
+                        .into(),
+                    ],
+                }
+                .into(),
+            ],
+        }
+        .into();
+        let request = crate::model::BotReplyRequest {
+            target: 7.into(),
+            message: 20,
+            row: 0,
+            column: 0,
+            keyboard: project_markup(Some(&raw)).unwrap(),
+        };
+        assert!(request.contact_request().is_ok());
+        let mut source = crate::demo::history(7).remove(0);
+        source.id = 20;
+        source.bot_markup = Some(request.keyboard.clone());
+        assert!(validate_reply_source(&request, &source).is_ok());
+        assert!(reply_text(&request, &source).is_err());
+        source.id += 1;
+        assert!(validate_reply_source(&request, &source).is_err());
     }
 }
