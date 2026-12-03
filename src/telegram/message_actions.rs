@@ -33,6 +33,38 @@ pub(super) fn peer_can_delete_others(peer: &Peer) -> bool {
     }
 }
 
+pub(super) fn can_moderate_sender(message: &super::TelegramMessage, own: Option<PeerId>) -> bool {
+    let Some(sender) = message
+        .sender_id()
+        .filter(|sender| sender.kind() == super::PeerKind::User)
+    else {
+        return false;
+    };
+    if message.outgoing() || Some(sender) == own || sender == PeerId::self_user() {
+        return false;
+    }
+    let Some(Peer::Group(group)) = message.peer() else {
+        return false;
+    };
+    let enums::Chat::Channel(channel) = &group.raw else {
+        return false;
+    };
+    channel_can_moderate(channel)
+}
+
+fn channel_can_moderate(channel: &types::Channel) -> bool {
+    channel.megagroup
+        && !channel.broadcast
+        && !channel.monoforum
+        && !channel.left
+        && !channel.min
+        && (channel.creator
+            || channel
+                .admin_rights
+                .as_ref()
+                .is_some_and(|enums::ChatAdminRights::Rights(rights)| rights.ban_users))
+}
+
 fn sender_input(
     target: Conversation,
     message: i32,
@@ -159,6 +191,26 @@ mod tests {
         basic.deactivated = true;
         assert!(!can_delete_others(&basic.into()));
         assert!(!can_delete_others(&types::ChatEmpty { id: 100 }.into()));
+    }
+
+    #[test]
+    fn muting_and_banning_use_ban_rights_independently_of_message_deletion() {
+        let mut channel = channel();
+        channel.megagroup = true;
+        assert!(!channel_can_moderate(&channel));
+        let mut rights = types::ChatAdminRights::from_bytes(&[0; 4]).unwrap();
+        rights.ban_users = true;
+        channel.admin_rights = Some(rights.into());
+        assert!(channel_can_moderate(&channel));
+        assert!(!can_delete_others(&channel.clone().into()));
+        channel.left = true;
+        assert!(!channel_can_moderate(&channel));
+        channel.left = false;
+        channel.broadcast = true;
+        assert!(!channel_can_moderate(&channel));
+        channel.broadcast = false;
+        channel.monoforum = true;
+        assert!(!channel_can_moderate(&channel));
     }
 
     #[test]
