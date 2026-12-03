@@ -1,3 +1,7 @@
+mod sender_moderation;
+pub use sender_moderation::{
+    MUTE_PERIODS, MessageSenderSource, SenderModerationContext, SenderModerationKind,
+};
 mod export;
 pub use export::{
     ChatExportCounts, ChatExportOptions, ChatExportPhase, ChatExportProgress, ChatExportReport,
@@ -2406,6 +2410,7 @@ pub struct Message {
     pub reply_preview: Option<ReplyPreview>,
     pub can_reply: bool,
     pub can_edit: bool,
+    pub can_moderate_sender: bool,
     pub can_delete: bool,
     pub can_close_poll: bool,
     pub can_forward: bool,
@@ -4037,6 +4042,7 @@ mod tests {
                 reply_preview: None,
                 can_reply: true,
                 can_edit: false,
+                can_moderate_sender: false,
                 can_delete: false,
                 can_close_poll: false,
                 can_forward: false,

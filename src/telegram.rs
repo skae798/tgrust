@@ -13,6 +13,7 @@ mod message_actions;
 pub(crate) mod playback_chunk;
 mod poll_voters;
 mod reply_previews;
+mod sender_moderation;
 pub(crate) use desktop_notifications::NotificationFilter;
 use desktop_notifications::{PendingNotification, notification_for};
 mod forum_management;
@@ -4319,6 +4320,7 @@ fn message_view(
         reply_preview,
         can_reply: matches!(message.raw, enums::Message::Message(_)),
         can_edit: can_edit_text(message),
+        can_moderate_sender: message_actions::can_moderate_sender(message, self_id),
         can_delete: can_delete(message, self_id),
         can_forward: can_forward(message),
         forwarded: matches!(&message.raw, enums::Message::Message(raw) if raw.fwd_from.is_some()),
