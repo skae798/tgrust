@@ -240,6 +240,7 @@ fn deleted_text_exposes_a_confirmed_copy_action() {
             .build()
             .unwrap();
         let source = crate::model::DeletedTextCopy {
+            original_sender: Some(7),
             target: (-1000000000100_i64).into(),
             event: 50,
             message: 10,
@@ -402,6 +403,7 @@ fn open_pending_copy(
     copy: CopyContext,
 ) -> adw::Dialog {
     let source = crate::model::DeletedTextCopy {
+        original_sender: Some(7),
         target: (-1000000000100_i64).into(),
         event: 50,
         message: 10,

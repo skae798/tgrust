@@ -68,12 +68,23 @@ struct Update {
 }
 
 pub fn version() -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    match (
+    format_version(
+        env!("CARGO_PKG_VERSION"),
         option_env!("TGRUST_UPDATE_BUILD"),
         option_env!("TGRUST_UPDATE_REVISION"),
-    ) {
-        (Some(build), Some(revision)) => format!("{version} · сборка {build} ({revision})"),
+        option_env!("TGRUST_SOURCE_REVISION"),
+    )
+}
+
+fn format_version(
+    version: &str,
+    build: Option<&str>,
+    native_revision: Option<&str>,
+    source_revision: Option<&str>,
+) -> String {
+    match (build, native_revision, source_revision) {
+        (Some(build), Some(revision), _) => format!("{version} · сборка {build} ({revision})"),
+        (_, _, Some(revision)) if !revision.is_empty() => format!("{version} ({revision})"),
         _ => version.into(),
     }
 }
@@ -282,6 +293,20 @@ fn select_update(release: Release, installed: u64) -> Result<Option<Update>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_revision_is_visible_without_a_native_updater_build_number() {
+        assert_eq!(
+            format_version("0.1.0", None, None, Some("abcdef012345")),
+            "0.1.0 (abcdef012345)"
+        );
+        assert_eq!(format_version("0.1.0", None, None, None), "0.1.0");
+        assert_eq!(format_version("0.1.0", None, None, Some("")), "0.1.0");
+        assert_eq!(
+            format_version("0.1.0", Some("323"), Some("92ce36e094f9"), Some("other")),
+            "0.1.0 · сборка 323 (92ce36e094f9)"
+        );
+    }
 
     fn release(data: &[u8]) -> Release {
         Release {

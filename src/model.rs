@@ -1,3 +1,7 @@
+mod sender_moderation;
+pub use sender_moderation::{
+    MUTE_PERIODS, MessageSenderSource, SenderModerationContext, SenderModerationKind,
+};
 mod export;
 pub use export::{
     ChatExportCounts, ChatExportOptions, ChatExportPhase, ChatExportProgress, ChatExportReport,
@@ -905,6 +909,8 @@ pub struct AdminLogEntry {
 /// Immutable account-visible source for a confirmed new copy, not an undelete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeletedTextCopy {
+    /// Original identity, distinct from the administrator deleting the message.
+    pub(crate) original_sender: Option<i64>,
     pub target: Conversation,
     pub event: i64,
     pub message: i32,
@@ -1712,6 +1718,7 @@ pub enum BotButtonAction {
     Url(String),
     CopyText(String),
     SendText,
+    RequestContact,
     RequestPoll {
         quiz: Option<bool>,
     },
@@ -1780,6 +1787,24 @@ pub struct BotReplyRequest {
 }
 
 impl BotReplyRequest {
+    pub fn contact_request(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.target.chat > 0 && self.target.topic.is_none(),
+            "Контакт по кнопке доступен только в личном чате с ботом"
+        );
+        anyhow::ensure!(self.message > 0, "Сообщение бота больше недоступно");
+        let BotMarkup::Reply { rows, .. } = &self.keyboard else {
+            anyhow::bail!("Это не клавиатура ответов");
+        };
+        anyhow::ensure!(
+            rows.get(self.row)
+                .and_then(|row| row.get(self.column))
+                .is_some_and(|button| button.action == BotButtonAction::RequestContact),
+            "Кнопка больше не запрашивает контакт"
+        );
+        Ok(())
+    }
+
     pub fn poll_kind(&self) -> anyhow::Result<Option<bool>> {
         anyhow::ensure!(self.message > 0, "Сообщение бота больше недоступно");
         let BotMarkup::Reply { rows, .. } = &self.keyboard else {
@@ -1809,6 +1834,45 @@ pub struct BotCallbackAnswer {
     pub message: Option<String>,
     pub alert: bool,
     pub url: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SharedContact {
+    pub user: i64,
+    pub phone: String,
+    pub first_name: String,
+    pub last_name: String,
+}
+
+impl SharedContact {
+    pub fn summary(&self) -> String {
+        contact_text(&self.first_name, &self.last_name, &self.phone)
+    }
+}
+
+pub fn contact_text(first: &str, last: &str, phone: &str) -> String {
+    let name = format!("{first} {last}").trim().to_owned();
+    let phone = if !phone.is_empty() && phone.bytes().all(|byte| byte.is_ascii_digit()) {
+        format!("+{phone}")
+    } else {
+        phone.to_owned()
+    };
+    format!(
+        "Контакт · {}\n{phone}",
+        if name.is_empty() {
+            "Без имени"
+        } else {
+            &name
+        }
+    )
+}
+
+#[derive(Clone)]
+pub struct BotContactOffer {
+    pub recipient: i64,
+    pub recipient_name: String,
+    pub recipient_username: Option<String>,
+    pub contact: SharedContact,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2306,6 +2370,8 @@ pub struct Message {
     pub id: i32,
     pub topic: Option<i32>,
     pub sender: String,
+    /// Original sender user ID, independent of the display name and avatar.
+    pub sender_peer: Option<i64>,
     pub sender_avatar: Option<Avatar>,
     pub self_authored: bool,
     pub timestamp: i64,
@@ -2327,6 +2393,7 @@ pub struct Message {
     pub reply_preview: Option<ReplyPreview>,
     pub can_reply: bool,
     pub can_edit: bool,
+    pub can_moderate_sender: bool,
     pub can_delete: bool,
     pub can_close_poll: bool,
     pub can_forward: bool,
@@ -3937,6 +4004,7 @@ mod tests {
                 id,
                 topic: None,
                 sender: "Тест".into(),
+                sender_peer: None,
                 sender_avatar: None,
                 self_authored: false,
                 timestamp: 0,
@@ -3957,6 +4025,7 @@ mod tests {
                 reply_preview: None,
                 can_reply: true,
                 can_edit: false,
+                can_moderate_sender: false,
                 can_delete: false,
                 can_close_poll: false,
                 can_forward: false,

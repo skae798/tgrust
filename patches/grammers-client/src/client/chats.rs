@@ -921,19 +921,19 @@ impl Client {
             .map(|peer| (peer.id(), peer))
             .collect::<HashMap<_, _>>();
 
-        if self.0.configuration.auto_cache_peers
-            && let Err(e) = self
-                .0
-                .session
-                .cache_peers(
-                    map.values()
-                        .filter(|peer| peer.auth().is_some())
-                        .map(grammers_session::types::PeerInfo::from)
-                        .collect(),
-                )
-                .await
-        {
-            warn!(?e, "cache_peer fail")
+        if self.0.configuration.auto_cache_peers {
+            let peers: Vec<_> = map
+                .values()
+                .filter(|peer| peer.auth().is_some())
+                .map(grammers_session::types::PeerInfo::from)
+                .collect();
+            // Short updates often have no reusable peer data. They must not
+            // wait for an unrelated session writer merely to cache an empty list.
+            if !peers.is_empty()
+                && let Err(e) = self.0.session.cache_peers(peers).await
+            {
+                warn!(?e, "cache_peer fail")
+            }
         }
 
         PeerMap {
