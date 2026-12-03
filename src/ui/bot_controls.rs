@@ -616,12 +616,52 @@ impl SendAttempts {
 }
 
 impl Ui {
+    pub(super) fn bot_input_hint(&self) -> Option<String> {
+        let target = self.conversation()?;
+        if !self.bot_reply_toggle.is_visible() || !self.bot_reply_toggle.is_active() {
+            return None;
+        }
+        let source = self.bot_reply_source.borrow();
+        let (current, source) = source.as_ref()?;
+        if *current != target {
+            return None;
+        }
+        let placeholder = match source.bot_markup.as_ref()? {
+            BotMarkup::Reply { placeholder, .. } => placeholder,
+            BotMarkup::ForceReply { placeholder, .. }
+                if self
+                    .replies
+                    .borrow()
+                    .get(&target)
+                    .is_some_and(|reply| reply.id == source.id) =>
+            {
+                placeholder
+            }
+            _ => return None,
+        };
+        let text: String = placeholder
+            .as_ref()?
+            .chars()
+            .take(64)
+            .map(|ch| {
+                if ch.is_whitespace() || ch.is_control() {
+                    ' '
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
     pub(super) fn load_bot_reply(self: &Rc<Self>) {
         self.bot_reply_request.take();
         self.bot_reply_source.take();
         self.bot_reply_toggle.set_visible(false);
         self.bot_reply_toggle.set_active(false);
         self.bot_reply_scroll.set_visible(false);
+        self.update_composer_placeholder();
         let Some(target) = self.conversation() else {
             return;
         };
@@ -728,18 +768,7 @@ impl Ui {
                 && self.slow_mode_remaining(target.chat).is_none()
                 && !self.bot_send_requests.borrow().contains_key(&target),
         );
-        if let BotMarkup::Reply {
-            rows, placeholder, ..
-        } = &markup
-        {
-            if let Some(placeholder) = placeholder.as_ref().filter(|text| !text.is_empty()) {
-                let hint = gtk::Label::builder()
-                    .label(placeholder)
-                    .wrap(true)
-                    .css_classes(["dim-label"])
-                    .build();
-                self.bot_reply_panel.append(&hint);
-            }
+        if let BotMarkup::Reply { rows, .. } = &markup {
             for (r, items) in rows.iter().enumerate() {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
                 row.set_homogeneous(true);
@@ -823,13 +852,8 @@ impl Ui {
                 }
                 self.bot_reply_panel.append(&row);
             }
-        } else if let BotMarkup::ForceReply { placeholder, .. } = &markup {
-            let button = gtk::Button::with_label(
-                placeholder
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or("Ответить боту"),
-            );
+        } else if let BotMarkup::ForceReply { .. } = &markup {
+            let button = gtk::Button::with_label("Ответить боту");
             let reply = crate::model::Reply {
                 id: source.id,
                 preview: source.reply_preview(),
@@ -861,6 +885,7 @@ impl Ui {
             .insert(target, (source.id, markup, open));
         self.bot_reply_panel.set_visible(true);
         self.bot_reply_scroll.set_visible(visible && open);
+        self.update_composer_placeholder();
     }
 
     pub(super) fn validate_demo_bot_poll(
