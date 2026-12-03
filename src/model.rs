@@ -1,3 +1,7 @@
+mod sender_moderation;
+pub use sender_moderation::{
+    MUTE_PERIODS, MessageSenderSource, SenderModerationContext, SenderModerationKind,
+};
 mod export;
 pub use export::{
     ChatExportCounts, ChatExportOptions, ChatExportPhase, ChatExportProgress, ChatExportReport,
@@ -905,6 +909,8 @@ pub struct AdminLogEntry {
 /// Immutable account-visible source for a confirmed new copy, not an undelete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeletedTextCopy {
+    /// Original identity, distinct from the administrator deleting the message.
+    pub(crate) original_sender: Option<i64>,
     pub target: Conversation,
     pub event: i64,
     pub message: i32,
@@ -2364,6 +2370,8 @@ pub struct Message {
     pub id: i32,
     pub topic: Option<i32>,
     pub sender: String,
+    /// Original sender user ID, independent of the display name and avatar.
+    pub sender_peer: Option<i64>,
     pub sender_avatar: Option<Avatar>,
     pub self_authored: bool,
     pub timestamp: i64,
@@ -2385,6 +2393,7 @@ pub struct Message {
     pub reply_preview: Option<ReplyPreview>,
     pub can_reply: bool,
     pub can_edit: bool,
+    pub can_moderate_sender: bool,
     pub can_delete: bool,
     pub can_close_poll: bool,
     pub can_forward: bool,
@@ -4045,6 +4054,7 @@ mod tests {
                 id,
                 topic: None,
                 sender: "Тест".into(),
+                sender_peer: None,
                 sender_avatar: None,
                 self_authored: false,
                 timestamp: 0,
@@ -4065,6 +4075,7 @@ mod tests {
                 reply_preview: None,
                 can_reply: true,
                 can_edit: false,
+                can_moderate_sender: false,
                 can_delete: false,
                 can_close_poll: false,
                 can_forward: false,
