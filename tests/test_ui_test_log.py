@@ -1,4 +1,4 @@
-"""Regression checks for UI runs whose detached task panic escaped libtest."""
+"""Regression checks for graphical test logs that can falsely report success."""
 
 import pathlib
 import subprocess
@@ -38,6 +38,23 @@ class UiTestLogTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Unexpected Rust panic", result.stderr)
 
+    def test_native_critical_rejects_an_otherwise_successful_run(self):
+        for diagnostic in (
+            # Captured failure pattern: a close on an unpresented alert dialog.
+            "(process:339): Adwaita-CRITICAL **: 04:07:57: Trying to close a dialog that's not presented",
+            "(tgrust:38): Gdk-CRITICAL **: 12:00:00: synthetic invalid surface",
+            "(tgrust:38): Gtk-CRITICAL **: 12:00:00: synthetic invalid widget",
+            "(tgrust:38): GLib-GObject-CRITICAL **: 12:00:00: synthetic invalid object",
+            "GLib-GIO-CRITICAL **: 12:00:00: synthetic invalid operation",
+            "(tgrust:38): GStreamer-CRITICAL **: 12:00:00: synthetic invalid state",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                result = self.check(
+                    "running 1 test\n" + diagnostic + "\ntest result: ok. 1 passed; 0 failed\n"
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Unexpected native critical", result.stderr)
+
     def test_empty_or_unmatched_selection_is_not_success(self):
         for output in ("", "running 0 tests\ntest result: ok. 0 passed\n"):
             with self.subTest(output=output):
@@ -46,6 +63,7 @@ class UiTestLogTests(unittest.TestCase):
     def test_normal_native_warnings_are_not_panics(self):
         result = self.check(
             "running 2 tests\n(process:38): Gdk-WARNING: synthetic warning\n"
+            "Gdk-Message: Lost connection to Wayland compositor.\n"
             "test result: ok. 2 passed\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
