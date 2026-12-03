@@ -113,6 +113,47 @@ fn contact_button_needs_explicit_consent_and_keeps_draft_reply_upload_and_unread
     gtk::test_synced(|| {
         let (window, ui, root) = scene("io.github.skae798.tgrust.BotContactConsent");
         let request = install(&ui, 7);
+        // Use a real unread page away from its forward-prefetch edge. A short
+        // latest page marked as older can legitimately fetch its tail on resize.
+        let template = source();
+        let history = (1..=120)
+            .map(|id| {
+                if id == request.message {
+                    return template.clone();
+                }
+                Message {
+                    id,
+                    text: format!("Вымышленное сообщение истории {id}"),
+                    bot_markup: None,
+                    ..template.clone()
+                }
+            })
+            .collect();
+        ui.selection.set(None);
+        ui.loaded.set(false);
+        ui.history_cache.borrow_mut().remove_conversation(7.into());
+        ui.demo_messages.borrow_mut().insert(7, history);
+        {
+            let mut chats = ui.chats.borrow_mut();
+            let chat = chats.iter_mut().find(|chat| chat.id == 7).unwrap();
+            chat.unread = 119;
+            chat.read_inbox_max_id = 1;
+            chat.last_message_id = 120;
+        }
+        ui.show_chat(7, None);
+        settle(|| {
+            ui.loaded.get()
+                && !ui.history_refresh.get()
+                && ui.history_scroll.get().is_none()
+                && ui.bot_reply_request.borrow().is_none()
+        });
+        assert!(ui.has_newer.get());
+        let adjustment = ui.scroll.vadjustment();
+        assert!(
+            adjustment.upper() - adjustment.page_size() - adjustment.value()
+                > (adjustment.page_size() * 1.5).clamp(360.0, 2400.0)
+        );
+        ui.input.buffer().set_text("Несвязанный черновик");
         let upload =
             crate::uploads::fixture("draft.txt", UploadKind::File, b"Synthetic contact draft");
         ui.uploads
@@ -126,8 +167,7 @@ fn contact_button_needs_explicit_consent_and_keeps_draft_reply_upload_and_unread
             },
         );
         ui.cancel_visible_read();
-        ui.has_newer.set(true);
-        ui.unread_boundary.set(Some(1));
+        assert_eq!(ui.unread_boundary.get(), Some(1));
         let ids = ui.messages.borrow().keys().copied().collect::<Vec<_>>();
         settle(|| named(&root, "bot-reply-20-0-0").is_some_and(|w| w.is_mapped()));
         let control = named(&root, "bot-reply-20-0-0")

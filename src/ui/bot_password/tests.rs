@@ -2,7 +2,7 @@ use super::super::bot_tests::{named, scene, settle};
 use super::*;
 
 fn button(root: &gtk::Widget) -> gtk::Button {
-    named(root, "bot-button-1-2-0").unwrap().downcast().unwrap()
+    named(root, "bot-button-1-3-0").unwrap().downcast().unwrap()
 }
 
 fn open(
@@ -97,7 +97,7 @@ fn stale_password_hints_and_replaced_buttons_close_and_clear_the_prompt() {
         ui.show_chat(1, None);
         settle(|| gates.borrow()[0].is_closed());
         ui.show_chat(7, None);
-        settle(|| named(&root, "bot-button-1-2-0").is_some_and(|widget| widget.is_mapped()));
+        settle(|| named(&root, "bot-button-1-3-0").is_some_and(|widget| widget.is_mapped()));
         button(&root).emit_clicked();
         assert_eq!(gates.borrow().len(), 2);
         let old = gates.borrow_mut().remove(0);
@@ -170,7 +170,7 @@ fn closing_the_window_cancels_password_delivery_and_releases_the_dialog() {
         assert_eq!(requests.borrow().len(), 1);
         assert_eq!(requests.borrow()[0].message, 1);
         assert_eq!(requests.borrow()[0].target, 7.into());
-        assert_eq!(requests.borrow()[0].row, 2);
+        assert_eq!(requests.borrow()[0].row, 3);
         assert!(entry.text().is_empty());
         settle(|| dialog.root().is_none());
         drop((dialog, entry, confirm, cancel));

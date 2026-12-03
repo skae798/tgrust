@@ -30,12 +30,21 @@ fn label(text: &str) -> gtk::Label {
         .build()
 }
 
+#[cfg(test)]
 pub fn card(poll: &Poll) -> gtk::Box {
+    card_with_media(poll, |_, media| label(&media.name).upcast())
+}
+
+pub fn card_with_media(
+    poll: &Poll,
+    render: impl Fn(crate::model::PollMediaSlot, &crate::model::PollMedia) -> gtk::Widget,
+) -> gtk::Box {
     let show_results = poll.results_visible();
     let masked = (!show_results).then(|| {
         let mut poll = poll.clone();
         poll.total = None;
         poll.solution = None;
+        poll.solution_media = None;
         for choice in &mut poll.choices {
             choice.correct = false;
             choice.votes = None;
@@ -78,9 +87,10 @@ pub fn card(poll: &Poll) -> gtk::Box {
         card.append(&hint);
     }
     let correct_known = poll.quiz && poll.choices.iter().any(|choice| choice.correct);
-    for choice in &poll.choices {
+    for (index, choice) in poll.choices.iter().enumerate() {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let answer = label(&choice.label);
+        let caption = choice_caption(choice, index);
+        let answer = label(&caption);
         answer.set_hexpand(true);
         if choice.chosen {
             answer.add_css_class("accent");
@@ -106,6 +116,12 @@ pub fn card(poll: &Poll) -> gtk::Box {
             row.append(&count);
         }
         card.append(&row);
+        if let Some(media) = &choice.media {
+            card.append(&render(
+                crate::model::PollMediaSlot::Choice(choice.option.clone()),
+                media,
+            ));
+        }
         if let Some(votes) = choice.votes
             && let Some(total) = poll.total.filter(|total| *total > 0)
         {
@@ -117,6 +133,10 @@ pub fn card(poll: &Poll) -> gtk::Box {
     }
     if let Some(solution) = &poll.solution {
         card.append(&label(solution));
+    }
+    if let Some(media) = &poll.solution_media {
+        card.append(&label("Медиа к пояснению"));
+        card.append(&render(crate::model::PollMediaSlot::Solution, media));
     }
     let closed = if poll.quiz {
         "Викторина завершена"
@@ -158,10 +178,28 @@ pub fn card(poll: &Poll) -> gtk::Box {
     card
 }
 
+#[cfg(test)]
 pub fn vote(
     window: &adw::ApplicationWindow,
     poll: &Poll,
     submit: impl FnOnce(Vec<Vec<u8>>) + 'static,
+) {
+    vote_with_media(window, poll, submit, |_, media| label(&media.name).upcast());
+}
+
+fn choice_caption(choice: &crate::model::PollChoice, index: usize) -> String {
+    if choice.label.trim().is_empty() {
+        format!("Вариант {}", index + 1)
+    } else {
+        choice.label.clone()
+    }
+}
+
+pub fn vote_with_media(
+    window: &adw::ApplicationWindow,
+    poll: &Poll,
+    submit: impl FnOnce(Vec<Vec<u8>>) + 'static,
+    render: impl Fn(crate::model::PollMediaSlot, &crate::model::PollMedia) -> gtk::Widget,
 ) {
     if !poll.can_vote() {
         return;
@@ -178,10 +216,11 @@ pub fn vote(
         body.append(&label(&text));
     }
     let mut controls: Vec<(gtk::CheckButton, Vec<u8>)> = Vec::new();
-    for choice in &poll.choices {
+    for (index, choice) in poll.choices.iter().enumerate() {
         let option = gtk::CheckButton::new();
-        option.set_child(Some(&label(&choice.label)));
-        option.update_property(&[gtk::accessible::Property::Label(&choice.label)]);
+        let caption = choice_caption(choice, index);
+        option.set_child(Some(&label(&caption)));
+        option.update_property(&[gtk::accessible::Property::Label(&caption)]);
         if !poll.multiple
             && let Some((first, _)) = controls.first()
         {
@@ -189,6 +228,12 @@ pub fn vote(
         }
         option.set_active(choice.chosen);
         body.append(&option);
+        if let Some(media) = &choice.media {
+            body.append(&render(
+                crate::model::PollMediaSlot::Choice(choice.option.clone()),
+                media,
+            ));
+        }
         controls.push((option, choice.option.clone()));
     }
     let scroll = gtk::ScrolledWindow::builder()
