@@ -28,6 +28,8 @@ Reply previews for older messages are reused for up to 30 seconds, avoiding repe
 
 Received peer lists are persisted in bulk; updates without reusable peer data skip empty storage writes. Local grammers patches and storage checks are described in the [guide](docs/guide.md). The effect on real-account Telegram latency remains unverified.
 
+New Flatpak packages show the short source revision in `--version` and About; install updates through the application manager.
+
 ## Features
 
 - **Private chat export** — chat profile → actions menu → **Сохранить переписку** (Save conversation). Choose the last N days (24-hour periods), last N messages, or all available history. Readable HTML and JSON containing original Telegram fields are saved together in a new local folder. Available media can be downloaded separately, with sizes and SHA-256 hashes. Progress and cancellation are supported; existing destinations are never overwritten. Timed message content is omitted; deleted messages and earlier edits are unavailable. Archives are not encrypted. Verified with fictitious data; live test-account export remains unverified.
