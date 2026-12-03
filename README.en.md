@@ -26,7 +26,7 @@ If video in the separate viewer freezes while audio and controls keep working ([
 
 Reply previews for older messages are reused for up to 30 seconds, avoiding repeated original-message lookups during history refreshes. The bounded cache is invalidated by received edits, deletions and name changes; uncached originals and history itself still require the network.
 
-Received peer lists are persisted in bulk; updates without reusable peer data skip empty storage writes. Local grammers patches and storage checks are described in the [guide](docs/guide.md). The effect on real-account Telegram latency remains unverified.
+Received peer lists are persisted in bulk; unchanged entries skip SQLite writes. Partial records for the same peer preserve previously received fields, including concurrent updates. Updates without reusable peer data skip empty storage writes. Local grammers patches and storage checks are described in the [guide](docs/guide.md). The effect on real-account Telegram latency remains unverified.
 
 New Flatpak packages show the short source revision in `--version` and About; install updates through the application manager.
 

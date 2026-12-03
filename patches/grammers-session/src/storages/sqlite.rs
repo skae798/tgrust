@@ -22,6 +22,7 @@ use crate::types::{
 use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
 
 const VERSION: i64 = 1;
+const CACHE_PEER_SQL: &str = "INSERT OR REPLACE INTO peer_info VALUES (:peer_id, :hash, :subtype)";
 
 struct Database(libsql::Connection);
 
@@ -80,6 +81,40 @@ enum PeerSubtype {
     Broadcast = 8,
     Gigagroup = 12,
     Community = 16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PeerRow {
+    id: i64,
+    hash: Option<i64>,
+    subtype: Option<i64>,
+}
+
+impl From<&PeerInfo> for PeerRow {
+    fn from(peer: &PeerInfo) -> Self {
+        let subtype = match peer {
+            PeerInfo::User { bot, is_self, .. } => {
+                match (bot.unwrap_or_default(), is_self.unwrap_or_default()) {
+                    (true, true) => Some(PeerSubtype::UserSelfBot),
+                    (true, false) => Some(PeerSubtype::UserBot),
+                    (false, true) => Some(PeerSubtype::UserSelf),
+                    (false, false) => None,
+                }
+            }
+            PeerInfo::Chat { .. } => None,
+            PeerInfo::Channel { kind, .. } => kind.map(|kind| match kind {
+                ChannelKind::Megagroup => PeerSubtype::Megagroup,
+                ChannelKind::Broadcast => PeerSubtype::Broadcast,
+                ChannelKind::Gigagroup => PeerSubtype::Gigagroup,
+                ChannelKind::Community => PeerSubtype::Community,
+            }),
+        };
+        Self {
+            id: peer.id().bot_api_dialog_id_unchecked(),
+            hash: peer.auth().map(|auth| auth.hash()),
+            subtype: subtype.map(|subtype| subtype as i64),
+        }
+    }
 }
 
 impl Database {
@@ -162,6 +197,57 @@ impl Database {
 
     async fn begin_transaction(&self) -> libsql::Result<libsql::Transaction> {
         self.0.transaction().await
+    }
+
+    async fn load_peer(&self, peer: PeerId) -> Result<Option<PeerInfo>, SqliteSessionError> {
+        let map_row = |row: libsql::Row| {
+            let subtype = row.get::<Option<i64>>(2)?.map(|s| s as u8);
+            Ok(match peer.kind() {
+                PeerKind::User => PeerInfo::User {
+                    id: PeerId::user_unchecked(row.get::<i64>(0)?).bare_id_unchecked(),
+                    auth: row.get::<Option<i64>>(1)?.map(PeerAuth::from_hash),
+                    bot: subtype.map(|s| s & PeerSubtype::UserBot as u8 != 0),
+                    is_self: subtype.map(|s| s & PeerSubtype::UserSelf as u8 != 0),
+                },
+                PeerKind::Chat => PeerInfo::Chat {
+                    id: peer.bare_id_unchecked(),
+                },
+                PeerKind::Channel => PeerInfo::Channel {
+                    id: peer.bare_id_unchecked(),
+                    auth: row.get::<Option<i64>>(1)?.map(PeerAuth::from_hash),
+                    kind: subtype.and_then(|s| {
+                        if s & PeerSubtype::Community as u8 != 0 {
+                            Some(ChannelKind::Community)
+                        } else if (s & PeerSubtype::Gigagroup as u8) == PeerSubtype::Gigagroup as u8
+                        {
+                            Some(ChannelKind::Gigagroup)
+                        } else if s & PeerSubtype::Broadcast as u8 != 0 {
+                            Some(ChannelKind::Broadcast)
+                        } else if s & PeerSubtype::Megagroup as u8 != 0 {
+                            Some(ChannelKind::Megagroup)
+                        } else {
+                            None
+                        }
+                    }),
+                },
+            })
+        };
+
+        Ok(if let Some(peer_id) = peer.bot_api_dialog_id() {
+            self.fetch_one(
+                "SELECT * FROM peer_info WHERE peer_id = :peer_id LIMIT 1",
+                named_params! {":peer_id": peer_id},
+                map_row,
+            )
+            .await?
+        } else {
+            self.fetch_one(
+                "SELECT * FROM peer_info WHERE subtype & :type LIMIT 1",
+                named_params! {":type": PeerSubtype::UserSelf as i64},
+                map_row,
+            )
+            .await?
+        })
     }
 
     async fn fetch_one<
@@ -329,147 +415,89 @@ impl Session for SqliteSession {
     fn peer(&self, peer: PeerId) -> BoxFuture<'_, Result<Option<PeerInfo>, SqliteSessionError>> {
         Box::pin(async move {
             let db = self.database.lock().await;
-            let map_row = |row: libsql::Row| {
-                let subtype = row.get::<Option<i64>>(2)?.map(|s| s as u8);
-                Ok(match peer.kind() {
-                    PeerKind::User => PeerInfo::User {
-                        id: PeerId::user_unchecked(row.get::<i64>(0)?).bare_id_unchecked(),
-                        auth: row.get::<Option<i64>>(1)?.map(PeerAuth::from_hash),
-                        bot: subtype.map(|s| s & PeerSubtype::UserBot as u8 != 0),
-                        is_self: subtype.map(|s| s & PeerSubtype::UserSelf as u8 != 0),
-                    },
-                    PeerKind::Chat => PeerInfo::Chat {
-                        id: peer.bare_id_unchecked(),
-                    },
-                    PeerKind::Channel => PeerInfo::Channel {
-                        id: peer.bare_id_unchecked(),
-                        auth: row.get::<Option<i64>>(1)?.map(PeerAuth::from_hash),
-                        kind: subtype.and_then(|s| {
-                            if (s & PeerSubtype::Gigagroup as u8) == PeerSubtype::Gigagroup as u8 {
-                                Some(ChannelKind::Gigagroup)
-                            } else if s & PeerSubtype::Broadcast as u8 != 0 {
-                                Some(ChannelKind::Broadcast)
-                            } else if s & PeerSubtype::Megagroup as u8 != 0 {
-                                Some(ChannelKind::Megagroup)
-                            } else {
-                                None
-                            }
-                        }),
-                    },
-                })
-            };
-
-            Ok(if let Some(peer_id) = peer.bot_api_dialog_id() {
-                db.fetch_one(
-                    "SELECT * FROM peer_info WHERE peer_id = :peer_id LIMIT 1",
-                    named_params! {":peer_id": peer_id},
-                    map_row,
-                )
-                .await?
-            } else {
-                db.fetch_one(
-                    "SELECT * FROM peer_info WHERE subtype & :type LIMIT 1",
-                    named_params! {":type": PeerSubtype::UserSelf as i64},
-                    map_row,
-                )
-                .await?
-            })
+            db.load_peer(peer).await
         })
     }
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
         Box::pin(async move {
-            let peer = if let Some(mut existing_peer) = self.peer(peer.id()).await? {
-                existing_peer.extend_info(&peer);
-                existing_peer
+            let db = self.database.lock().await;
+            let previous = db.load_peer(peer.id()).await?;
+            let merged = if let Some(mut existing) = previous.clone() {
+                existing.extend_info(&peer);
+                existing
             } else {
                 peer
             };
-
-            let db = self.database.lock().await;
-            let stmt =
-                db.0.prepare("INSERT OR REPLACE INTO peer_info VALUES (:peer_id, :hash, :subtype)")
-                    .await?;
-            let subtype = match peer {
-                PeerInfo::User { bot, is_self, .. } => {
-                    match (bot.unwrap_or_default(), is_self.unwrap_or_default()) {
-                        (true, true) => Some(PeerSubtype::UserSelfBot),
-                        (true, false) => Some(PeerSubtype::UserBot),
-                        (false, true) => Some(PeerSubtype::UserSelf),
-                        (false, false) => None,
-                    }
-                }
-                PeerInfo::Chat { .. } => None,
-                PeerInfo::Channel { kind, .. } => kind.map(|kind| match kind {
-                    ChannelKind::Megagroup => PeerSubtype::Megagroup,
-                    ChannelKind::Broadcast => PeerSubtype::Broadcast,
-                    ChannelKind::Gigagroup => PeerSubtype::Gigagroup,
-                    ChannelKind::Community => PeerSubtype::Community,
-                }),
-            };
-            let mut params = vec![];
-            let peer_id = peer.id().bot_api_dialog_id_unchecked();
-            params.push((":peer_id".to_owned(), peer_id));
-            let hash = peer.auth().unwrap_or_default().hash();
-            if peer.auth().is_some() {
-                params.push((":hash".to_owned(), hash));
+            let row = PeerRow::from(&merged);
+            // Missing and false user flags have the same SQLite representation.
+            if previous.as_ref().map(PeerRow::from) == Some(row) {
+                return Ok(());
             }
-            if let Some(subtype) = subtype.map(|s| s as i64) {
-                params.push((":subtype".to_owned(), subtype));
-            }
-            stmt.execute(params).await?;
+            db.0.execute(
+                CACHE_PEER_SQL,
+                named_params! {
+                    ":peer_id": row.id, ":hash": row.hash, ":subtype": row.subtype,
+                },
+            )
+            .await?;
             Ok(())
         })
     }
 
     fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
         Box::pin(async move {
-            let mut result = Ok(());
-            let mut extended_peers = Vec::with_capacity(peers.len());
-            for peer in peers {
-                extended_peers.push(match self.peer(peer.id()).await {
-                    Ok(Some(mut existing_peer)) => {
-                        existing_peer.extend_info(&peer);
-                        existing_peer
-                    }
-                    Ok(None) => peer,
-                    Err(e) => {
-                        result = Err(e);
-                        peer
-                    }
-                });
+            if peers.is_empty() {
+                return Ok(());
             }
-
+            // Serialize the read/merge/write operation with other cache writers.
             let db = self.database.lock().await;
-            let tx = db.0.transaction().await?;
-            let stmt = tx
-                .prepare("INSERT OR REPLACE INTO peer_info VALUES (:peer_id, :hash, :subtype)")
-                .await?;
-            for peer in extended_peers {
-                let subtype = match peer {
-                    PeerInfo::User { bot, is_self, .. } => {
-                        match (bot.unwrap_or_default(), is_self.unwrap_or_default()) {
-                            (true, true) => Some(PeerSubtype::UserSelfBot),
-                            (true, false) => Some(PeerSubtype::UserBot),
-                            (false, true) => Some(PeerSubtype::UserSelf),
-                            (false, false) => None,
-                        }
+            let mut result = Ok(());
+            let mut extended_peers = Vec::<(PeerInfo, Option<PeerRow>)>::with_capacity(peers.len());
+            let mut indices = HashMap::<PeerId, usize>::new();
+            for peer in peers {
+                let id = peer.id();
+                if let Some(&index) = indices.get(&id) {
+                    extended_peers[index].0.extend_info(&peer);
+                    continue;
+                }
+                let previous = match db.load_peer(id).await {
+                    Ok(previous) => previous,
+                    Err(error) => {
+                        result = Err(error);
+                        None
                     }
-                    PeerInfo::Chat { .. } => None,
-                    PeerInfo::Channel { kind, .. } => kind.map(|kind| match kind {
-                        ChannelKind::Megagroup => PeerSubtype::Megagroup,
-                        ChannelKind::Broadcast => PeerSubtype::Broadcast,
-                        ChannelKind::Gigagroup => PeerSubtype::Gigagroup,
-                        ChannelKind::Community => PeerSubtype::Community,
-                    }),
                 };
-                let mut params = vec![];
-                let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                params.push((":peer_id".to_owned(), Some(peer_id)));
-                params.push((":hash".to_owned(), peer.auth().map(|a| a.hash())));
-                params.push((":subtype".to_owned(), subtype.map(|s| s as i64)));
-                if let Err(err) = stmt.execute(params).await {
-                    result = Err(err.into());
+                let previous_row = previous.as_ref().map(PeerRow::from);
+                let merged = if let Some(mut existing) = previous {
+                    existing.extend_info(&peer);
+                    existing
+                } else {
+                    peer
+                };
+                indices.insert(id, extended_peers.len());
+                extended_peers.push((merged, previous_row));
+            }
+            let changed = extended_peers
+                .into_iter()
+                .filter_map(|(peer, previous)| {
+                    let row = PeerRow::from(&peer);
+                    (previous != Some(row)).then_some(row)
+                })
+                .collect::<Vec<_>>();
+            if changed.is_empty() {
+                return result;
+            }
+            let tx = db.0.transaction().await?;
+            let stmt = tx.prepare(CACHE_PEER_SQL).await?;
+            for row in changed {
+                if let Err(error) = stmt
+                    .execute(named_params! {
+                        ":peer_id": row.id, ":hash": row.hash, ":subtype": row.subtype,
+                    })
+                    .await
+                {
+                    result = Err(error.into());
                 }
                 stmt.reset();
             }
@@ -680,6 +708,287 @@ mod tests {
                     );
                     if let Some(transaction) = transaction {
                         transaction.rollback().await.unwrap();
+                    }
+                }
+            });
+    }
+
+    #[test]
+    fn peer_cache_preserves_ordered_duplicates() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for seeded in [false, true] {
+                    let bulk = SqliteSession::open(":memory:").await.unwrap();
+                    let sequential = SqliteSession::open(":memory:").await.unwrap();
+                    if seeded {
+                        let peers = vec![
+                            PeerInfo::User {
+                                id: 7,
+                                auth: Some(PeerAuth::from_hash(11)),
+                                bot: Some(false),
+                                is_self: None,
+                            },
+                            PeerInfo::Channel {
+                                id: 7,
+                                auth: Some(PeerAuth::from_hash(12)),
+                                kind: None,
+                            },
+                        ];
+                        bulk.cache_peers(peers.clone()).await.unwrap();
+                        sequential.cache_peers(peers).await.unwrap();
+                    }
+                    let updates = vec![
+                        PeerInfo::User {
+                            id: 7,
+                            auth: Some(PeerAuth::from_hash(42)),
+                            bot: Some(true),
+                            is_self: None,
+                        },
+                        PeerInfo::Channel {
+                            id: 7,
+                            auth: Some(PeerAuth::from_hash(84)),
+                            kind: Some(ChannelKind::Broadcast),
+                        },
+                        PeerInfo::Chat { id: 7 },
+                        PeerInfo::User {
+                            id: 7,
+                            auth: None,
+                            bot: None,
+                            is_self: Some(false),
+                        },
+                        PeerInfo::Channel {
+                            id: 7,
+                            auth: None,
+                            kind: Some(ChannelKind::Megagroup),
+                        },
+                    ];
+                    for peer in &updates {
+                        sequential.cache_peer(peer.clone()).await.unwrap();
+                    }
+                    bulk.cache_peers(updates).await.unwrap();
+                    for id in [
+                        PeerId::user_unchecked(7),
+                        PeerId::chat_unchecked(7),
+                        PeerId::channel_unchecked(7),
+                    ] {
+                        assert_eq!(
+                            bulk.peer(id).await.unwrap(),
+                            sequential.peer(id).await.unwrap()
+                        );
+                    }
+                }
+            });
+    }
+
+    #[test]
+    fn peer_cache_reuses_unchanged_rows_without_a_writer() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let session = std::sync::Arc::new(SqliteSession::open(":memory:").await.unwrap());
+                let peers = vec![
+                    PeerInfo::User {
+                        id: 7,
+                        auth: Some(PeerAuth::from_hash(42)),
+                        bot: Some(false),
+                        is_self: Some(false),
+                    },
+                    PeerInfo::User {
+                        id: 8,
+                        auth: Some(PeerAuth::from_hash(43)),
+                        bot: Some(true),
+                        is_self: Some(false),
+                    },
+                    PeerInfo::Chat { id: 7 },
+                    PeerInfo::Channel {
+                        id: 7,
+                        auth: Some(PeerAuth::from_hash(84)),
+                        kind: Some(ChannelKind::Megagroup),
+                    },
+                ];
+                session.cache_peers(peers.clone()).await.unwrap();
+                session
+                    .database
+                    .lock()
+                    .await
+                    .0
+                    .execute("PRAGMA query_only = ON", params![])
+                    .await
+                    .unwrap();
+                let erased = crate::storages::erase(session.clone());
+                erased
+                    .cache_peers(peers.clone())
+                    .await
+                    .expect("Unchanged peers attempted a write");
+                for peer in peers {
+                    erased
+                        .cache_peer(peer)
+                        .await
+                        .expect("Unchanged peer attempted a write");
+                }
+                erased
+                    .cache_peers(vec![PeerInfo::User {
+                        id: 7,
+                        auth: None,
+                        bot: None,
+                        is_self: None,
+                    }])
+                    .await
+                    .unwrap();
+                let changed = PeerInfo::User {
+                    id: 7,
+                    auth: Some(PeerAuth::from_hash(44)),
+                    bot: Some(false),
+                    is_self: Some(false),
+                };
+                let changed_batch = vec![
+                    PeerInfo::User {
+                        id: 7,
+                        auth: Some(PeerAuth::from_hash(42)),
+                        bot: Some(false),
+                        is_self: Some(false),
+                    },
+                    changed.clone(),
+                    PeerInfo::User {
+                        id: 7,
+                        auth: None,
+                        bot: None,
+                        is_self: None,
+                    },
+                ];
+                assert!(erased.cache_peers(changed_batch.clone()).await.is_err());
+                assert!(erased.cache_peer(changed.clone()).await.is_err());
+                assert_eq!(
+                    session
+                        .peer(changed.id())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .auth()
+                        .unwrap()
+                        .hash(),
+                    42
+                );
+                session
+                    .database
+                    .lock()
+                    .await
+                    .0
+                    .execute("PRAGMA query_only = OFF", params![])
+                    .await
+                    .unwrap();
+                erased.cache_peers(changed_batch).await.unwrap();
+                assert_eq!(
+                    session
+                        .peer(changed.id())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .auth()
+                        .unwrap()
+                        .hash(),
+                    44
+                );
+            });
+    }
+
+    #[test]
+    fn peer_cache_merges_concurrent_single_and_bulk_updates() {
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let session =
+            std::sync::Arc::new(runtime().block_on(SqliteSession::open(":memory:")).unwrap());
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for bulk in [false, true] {
+                let session = &session;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    runtime().block_on(async {
+                        for id in 1..=64 {
+                            barrier.wait();
+                            if bulk {
+                                session
+                                    .cache_peers(vec![PeerInfo::User {
+                                        id,
+                                        auth: None,
+                                        bot: Some(true),
+                                        is_self: None,
+                                    }])
+                                    .await
+                                    .unwrap();
+                            } else {
+                                session
+                                    .cache_peer(PeerInfo::User {
+                                        id,
+                                        auth: Some(PeerAuth::from_hash(100 + id)),
+                                        bot: None,
+                                        is_self: None,
+                                    })
+                                    .await
+                                    .unwrap();
+                            }
+                        }
+                    })
+                });
+            }
+        });
+        runtime().block_on(async {
+            for id in 1..=64 {
+                assert_eq!(
+                    session.peer(PeerId::user_unchecked(id)).await.unwrap(),
+                    Some(PeerInfo::User {
+                        id,
+                        auth: Some(PeerAuth::from_hash(100 + id)),
+                        bot: Some(true),
+                        is_self: Some(false),
+                    })
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn peer_cache_roundtrips_all_channel_kinds() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for bulk in [false, true] {
+                    let session = SqliteSession::open(":memory:").await.unwrap();
+                    let peers = [
+                        ChannelKind::Megagroup,
+                        ChannelKind::Broadcast,
+                        ChannelKind::Gigagroup,
+                        ChannelKind::Community,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, kind)| PeerInfo::Channel {
+                        id: 10 + index as i64,
+                        auth: Some(PeerAuth::from_hash(100 + index as i64)),
+                        kind: Some(kind),
+                    })
+                    .collect::<Vec<_>>();
+                    if bulk {
+                        session.cache_peers(peers.clone()).await.unwrap();
+                    } else {
+                        for peer in &peers {
+                            session.cache_peer(peer.clone()).await.unwrap();
+                        }
+                    }
+                    for peer in peers {
+                        assert_eq!(session.peer(peer.id()).await.unwrap(), Some(peer));
                     }
                 }
             });
