@@ -678,9 +678,11 @@ fn build_window(
     input_box.set_hexpand(true);
     input_box.set_child(Some(&input_scroll));
     let input_placeholder = label("Сообщение", "dim-label");
-    input_placeholder.set_halign(gtk::Align::Start);
+    input_placeholder.set_halign(gtk::Align::Fill);
+    input_placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
     input_placeholder.set_valign(gtk::Align::Start);
     input_placeholder.set_margin_start(10);
+    input_placeholder.set_margin_end(10);
     input_placeholder.set_margin_top(8);
     input_placeholder.set_can_target(false);
     input_placeholder.set_accessible_role(gtk::AccessibleRole::Presentation);
@@ -982,6 +984,7 @@ fn build_window(
                     .borrow_mut()
                     .insert(*target, (source.id, markup.clone(), toggle.is_active()));
             }
+            ui.update_composer_placeholder();
         }
     ));
 
@@ -6734,18 +6737,36 @@ impl Ui {
             .is_some_and(|topic| topic.closed);
         self.input
             .set_sensitive(writable && !closed && self.conversation().is_some());
-        self.input_placeholder.set_text(if closed {
-            "Тема закрыта"
-        } else if writable {
-            "Сообщение"
-        } else {
-            "Канал только для чтения"
-        });
         self.update_send_button();
+    }
+
+    fn update_composer_placeholder(&self) {
+        let closed = self
+            .selected_topic
+            .borrow()
+            .as_ref()
+            .is_some_and(|topic| topic.closed);
+        let hint = if closed {
+            "Тема закрыта".to_owned()
+        } else if self.conversation().is_some() && !self.input.is_sensitive() {
+            "Канал только для чтения".to_owned()
+        } else {
+            self.bot_input_hint().unwrap_or_else(|| "Сообщение".into())
+        };
+        self.input_placeholder.set_text(&hint);
+        self.input
+            .update_property(&[gtk::accessible::Property::Description(
+                if hint == "Сообщение" {
+                    ""
+                } else {
+                    &hint
+                },
+            )]);
     }
 
     fn update_send_button(&self) {
         let text = self.composer_text();
+        self.update_composer_placeholder();
         self.input_placeholder.set_visible(text.is_empty());
         let uploads = self.uploads.borrow();
         let pending = self.conversation().and_then(|target| uploads.get(&target));
