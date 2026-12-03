@@ -2,6 +2,7 @@ mod admin_log;
 mod admin_log_copy;
 mod bot_contact;
 mod bot_controls;
+mod bot_password;
 mod chat_addresses;
 mod chat_export;
 mod create_chat;

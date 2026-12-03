@@ -1826,6 +1826,23 @@ impl BotReplyRequest {
     }
 }
 
+pub struct BotPasswordHint {
+    pub hint: Option<String>,
+}
+
+// Intentionally has no Debug/Clone/serialization implementation.
+pub struct CloudPassword(zeroize::Zeroizing<String>);
+
+impl CloudPassword {
+    pub fn new(value: String) -> Self {
+        Self(zeroize::Zeroizing::new(value))
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
 pub struct BotCallbackAnswer {
     pub message: Option<String>,
     pub alert: bool,

@@ -1,6 +1,7 @@
 mod admin_log_copy;
 mod bot_contact;
 mod bot_controls;
+mod bot_password;
 #[cfg(test)]
 mod bot_tests;
 #[cfg(test)]
@@ -203,6 +204,12 @@ struct Ui {
     bot_send_requests: RefCell<HashMap<Conversation, bot_controls::Owned>>,
     bot_contact_prepare: RefCell<Option<bot_controls::Owned>>,
     bot_contact_dialog: glib::WeakRef<adw::Dialog>,
+    bot_password_dialog: glib::WeakRef<adw::Dialog>,
+    bot_password_prompt: RefCell<Option<bot_password::Prompt>>,
+    #[cfg(test)]
+    bot_password_hint_hook: RefCell<Option<bot_password::HintHook>>,
+    #[cfg(test)]
+    bot_password_send_hook: RefCell<Option<bot_password::SendHook>>,
     bot_contact_attempts: RefCell<bot_contact::Attempts>,
     bot_send_attempts: RefCell<bot_controls::SendAttempts>,
     bot_reply_panel: gtk::Box,
@@ -843,6 +850,12 @@ fn build_window(
         bot_send_requests: RefCell::new(HashMap::new()),
         bot_contact_prepare: RefCell::new(None),
         bot_contact_dialog: glib::WeakRef::new(),
+        bot_password_dialog: glib::WeakRef::new(),
+        bot_password_prompt: RefCell::new(None),
+        #[cfg(test)]
+        bot_password_hint_hook: RefCell::new(None),
+        #[cfg(test)]
+        bot_password_send_hook: RefCell::new(None),
         bot_contact_attempts: RefCell::new(bot_contact::Attempts::default()),
         bot_send_attempts: RefCell::new(bot_controls::SendAttempts::default()),
         bot_reply_panel,
@@ -1486,6 +1499,7 @@ fn build_window(
                 dialog.force_close();
             }
             ui.bot_contact_prepare.take();
+            ui.cancel_bot_password();
             ui.bot_contact_attempts.borrow_mut().clear();
             ui.inline_audio.take();
             ui.upload_preparations.borrow_mut().clear();
@@ -1685,6 +1699,9 @@ impl Ui {
     }
 
     fn show_step(self: &Rc<Self>, step: LoginStep) {
+        if step != LoginStep::Authorized {
+            self.cancel_bot_password();
+        }
         self.hide_qr();
         self.login_step.set(step);
         self.login_entry
@@ -2727,6 +2744,7 @@ impl Ui {
             &self.profile_dialog,
             &self.export_dialog,
             &self.bot_contact_dialog,
+            &self.bot_password_dialog,
             &self.own_profile_dialog,
             &self.poll_dialog,
             &self.poll_voters_dialog,
@@ -4559,6 +4577,7 @@ impl Ui {
             self.refresh_slow_mode(id);
         }
         if previous != Some(target) || anchor.is_some() {
+            self.cancel_bot_password();
             self.inline_audio.take();
             if let Some(dialog) = self.bot_contact_dialog.upgrade() {
                 dialog.force_close();

@@ -971,3 +971,13 @@ English: The copy and confirmation include the original sender’s name and avai
 
 Интеграция после #157 сохраняет оба изменения README и оба отчёта проверок; конфликты были только в документации. fmt, Clippy, diff, 285 обычных тестов и два совместных Wayland-сценария (копия с автором и действия отправителя, 1,80 s) прошли; штатное Wayland-демо также прошло. / Integration after #157 preserves both README changes and test reports; conflicts affected documentation only. Format/lint/diff, 285 ordinary tests, both combined Wayland scenes (1.80 s) and the normal Wayland demo pass.
 Все 100 X11-сцен объединённого исходного кода прошли (96,08 s). / All 100 X11 scenes pass on the integrated source (96.08 s).
+
+## Подтверждение защищённой кнопки бота / Password-protected bot callbacks
+
+2026-12-03: fmt, all-target Clippy с запретом предупреждений, diff check и 289 обычных тестов (110 ignored, 11,24 s) прошли. Четыре backend-теста проверяют неизменный источник/флаг requires_password/бинарные данные, отклонение некорректных параметров, свежие публичные значения SRP без исходного пароля в RPC и удержание физического CPU-слота после отмены async-ожидания. Три Wayland-сценария прошли (1,45 s): отмена, неверный/верный вымышленный пароль, Enter/двойное нажатие, неизменный черновик и число сообщений, смена чата, замена кнопок и закрытие окна при задержанном ответе. Штатное Wayland-демо и все 103 X11-сцены (98,43 s) прошли.
+
+Минимальный тест до правки воспроизводимо падал на немедленной проверке dialog.root().is_none() (0,88 s). Только добавление ожидания завершения закрытия GTK исправило все три сценария, без изменения обработчика отправки. Это ошибка синхронизации теста; она не объясняет #112.
+
+English: Format/lint/diff checks, 289 ordinary tests and four backend proof/source/cancellation tests pass. Three isolated Wayland scenes (1.45 s), all 103 X11 scenes (98.43 s) and the normal Wayland demo pass. Coverage includes cancelled/wrong/correct fictional input, Enter/double-click, unchanged draft/message count, stale hints, replaced keyboards and window-close cancellation. The minimized pre-fix scene reproducibly failed on an immediate root-detachment assertion (0.88 s); waiting for GTK close completion fixes the three scenes without changing submission logic. This test synchronization error does not explain #112.
+
+Проверки используют только вымышленные данные, частные профили/дисплеи и не используют личную сессию владельца. Настоящий callback с паролем на тестовом аккаунте ещё не проверен. / Synthetic/private profiles and displays only; no owner session. Live password-protected callbacks remain unverified.

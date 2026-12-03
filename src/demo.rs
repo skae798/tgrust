@@ -1507,6 +1507,13 @@ pub fn history(chat: i64) -> Vec<Message> {
                         BotButtonAction::Url("https://example.org".into()),
                     ),
                 ],
+                vec![button(
+                    "Подтвердить паролем",
+                    BotButtonAction::Callback {
+                        data: vec![0, 255, 3],
+                        requires_password: true,
+                    },
+                )],
             ],
         });
         let mut keyboard = messages[0].clone();

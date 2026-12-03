@@ -390,6 +390,14 @@ fn callback_data(
     request: &crate::model::BotCallbackRequest,
     current: &BotMarkup,
 ) -> anyhow::Result<Vec<u8>> {
+    callback_payload(request, current, false)
+}
+
+pub(super) fn callback_payload(
+    request: &crate::model::BotCallbackRequest,
+    current: &BotMarkup,
+    password: bool,
+) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
         request.message > 0 && request.keyboard == *current,
         "Кнопки сообщения изменились. Откройте сообщение снова"
@@ -404,27 +412,35 @@ fn callback_data(
     match &button.action {
         BotButtonAction::Callback {
             data,
-            requires_password: false,
-        } => Ok(data.clone()),
+            requires_password,
+        } if *requires_password == password => Ok(data.clone()),
         BotButtonAction::Callback {
             requires_password: true,
             ..
         } => anyhow::bail!("Этой кнопке требуется проверка облачного пароля"),
+        BotButtonAction::Callback { .. } => {
+            anyhow::bail!("Эта кнопка не требует подтверждения паролем")
+        }
         _ => anyhow::bail!("Это не callback-кнопка"),
     }
 }
 
 impl super::Telegram {
-    pub async fn bot_callback(
+    pub(super) async fn bot_callback_source(
         &self,
-        request: crate::model::BotCallbackRequest,
-    ) -> anyhow::Result<crate::model::BotCallbackAnswer> {
+        request: &crate::model::BotCallbackRequest,
+        password: bool,
+    ) -> anyhow::Result<(super::PeerRef, Vec<u8>)> {
         use anyhow::Context;
         let peer = self.peer(request.target.chat).await?;
         let message = self
             .message_by_id(peer, request.message)
             .await?
             .context("Сообщение с кнопками больше недоступно")?;
+        anyhow::ensure!(
+            message.id() == request.message && message.peer_id() == peer.id,
+            "Источник кнопки изменился"
+        );
         anyhow::ensure!(
             match request.target.topic {
                 Some(topic) =>
@@ -437,7 +453,19 @@ impl super::Telegram {
         );
         let current = project_markup(message.reply_markup().as_ref())
             .context("Кнопки сообщения больше недоступны")?;
-        let data = callback_data(&request, &current)?;
+        let data = if password {
+            callback_payload(request, &current, true)?
+        } else {
+            callback_data(request, &current)?
+        };
+        Ok((peer, data))
+    }
+
+    pub async fn bot_callback(
+        &self,
+        request: crate::model::BotCallbackRequest,
+    ) -> anyhow::Result<crate::model::BotCallbackAnswer> {
+        let (peer, data) = self.bot_callback_source(&request, false).await?;
         let enums::messages::BotCallbackAnswer::Answer(answer) = self
             .client
             .invoke(

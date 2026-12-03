@@ -402,3 +402,15 @@ English: Click or keyboard-activate a sender’s name to open the standard profi
 Проверки живого тестового аккаунта ещё не проводились. / Live test-account validation remains pending.
 
 API: [inputUserFromMessage](https://core.telegram.org/constructor/inputUserFromMessage), [channels.deleteMessages](https://core.telegram.org/method/channels.deleteMessages), [messages.deleteMessages](https://core.telegram.org/method/messages.deleteMessages).
+
+## Защищённые кнопки бота / Password-protected bot callbacks
+
+Inline-кнопка callback с requires_password открывает подтверждение Telegram с именем чата, названием кнопки, подсказкой аккаунта и скрытым полем облачного пароля. Пустое поле не подтверждается; Enter в поле равнозначен кнопке «Подтвердить», а отмена выбрана по умолчанию. Пароль не отправляется сообщением и не передаётся боту: Telegram получает вычисленное SRP-подтверждение. При отмене, замене клавиатуры, смене чата и закрытии окна поле очищается, устаревшие результаты не применяются. Ошибка не вызывает автоматический повтор; нажмите исходную кнопку снова. Черновик сохраняется.
+
+Для каждого подтверждения перечитываются исходная кнопка и свежие параметры аккаунта; используется новый случайный показатель. Проверка группы и вычисления grammers-crypto выполняются вне потока GLib. Одновременно допускается одна физическая задача без очереди; отмена ожидания не освобождает её слот раньше завершения вычисления. Собственная строка пароля очищается через zeroize после использования; это не обещание очистки всех внутренних буферов GTK или криптографической библиотеки. API-функции настройки/сброса пароля не вызываются. Другие неподдерживаемые виды кнопок, включая login URL, остаются недоступными. В деморежиме вымышленный пароль — demo-pass.
+
+English: An inline callback marked requires_password opens Telegram confirmation identifying the chat/button and account hint with a masked cloud-password field. Empty input cannot confirm; Enter activates Confirm, while Cancel is the default action. The password is not sent as a message or to the bot: Telegram receives an SRP proof. Cancellation, replaced keyboards, chat switches and window closure clear the field and discard stale results. Errors are not retried automatically; click the original button again. Drafts remain intact.
+
+Each confirmation rereads the source and fresh account challenge, using new local OS randomness. Grammers group validation and proof computation run outside GLib with one physical CPU job and no waiting queue; cancelling its caller does not release that slot before the computation ends. The owned password string uses zeroize after use; this does not promise erasing every internal GTK/library buffer. No password-setting/reset API is invoked. Unsupported button types, including login URLs, remain unavailable. Demo uses the fictional password demo-pass. No live Telegram test account has been used.
+
+API: [messages.getBotCallbackAnswer](https://core.telegram.org/method/messages.getBotCallbackAnswer), [SRP](https://core.telegram.org/api/srp).
