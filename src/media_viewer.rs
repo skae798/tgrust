@@ -684,6 +684,8 @@ mod tests {
             assert!(parent.is_visible());
             viewer.close();
             parent.close();
+            crate::test_windows::close_plain_window(&viewer);
+            crate::test_windows::close_application_window(&parent);
         });
     }
 

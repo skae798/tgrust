@@ -136,5 +136,6 @@ fn forum_notification_identity_and_foreground_checks_keep_other_topics_separate(
             no_overview_commands,
             "Commands were rendered without a conversation in the forum overview"
         );
+        crate::test_windows::close_application_window(&window);
     });
 }

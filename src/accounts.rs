@@ -642,6 +642,7 @@ mod tests {
             assert_eq!(received[1].get(), Some((14, 100)));
             for window in windows {
                 window.close();
+                crate::test_windows::close_application_window(&window);
             }
         });
     }

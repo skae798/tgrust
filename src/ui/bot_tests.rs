@@ -357,6 +357,105 @@ fn reply_message(id: i32, single_use: bool) -> Message {
     message
 }
 
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_input_hint_follows_keyboard_reply_target_and_write_permissions() {
+    use crate::model::BotMarkup;
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotInputHint");
+        settle(|| ui.bot_reply_request.borrow().is_none());
+        let target = Conversation::from(7);
+        let source = reply_message(20, true);
+        ui.demo_messages
+            .borrow_mut()
+            .entry(7)
+            .or_insert_with(|| demo::history(7))
+            .push(source.clone());
+        ui.messages.borrow_mut().insert(20, source.clone());
+        ui.apply_bot_reply(target, source);
+        ui.input.buffer().set_text("");
+        ui.bot_reply_toggle.set_active(true);
+        assert!(ui.input_placeholder.is_visible());
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+        ui.bot_reply_toggle.set_active(false);
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        ui.bot_reply_toggle.set_active(true);
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+        ui.input.buffer().set_text("Сохранить черновик");
+        assert!(!ui.input_placeholder.is_visible());
+        ui.set_chat_writability(false);
+        assert_eq!(ui.input_placeholder.text(), "Канал только для чтения");
+        ui.set_chat_writability(true);
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Сохранить черновик");
+        ui.input.buffer().set_text("");
+        named(&root, "bot-reply-20-0-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        settle(|| ui.bot_send_requests.borrow().is_empty() && !ui.bot_reply_toggle.is_active());
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        ui.bot_reply_toggle.set_active(true);
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+
+        let mut source = reply_message(21, true);
+        source.bot_markup = Some(BotMarkup::ForceReply {
+            single_use: true,
+            selective: false,
+            placeholder: Some("Уточните ответ".into()),
+        });
+        ui.apply_bot_reply(target, source.clone());
+        ui.replies.borrow_mut().remove(&target);
+        ui.update_send_button();
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        let reply = find_control(&ui.bot_reply_panel, &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Ответить боту")
+        })
+        .unwrap();
+        assert!(reply.grab_focus());
+        reply.emit_clicked();
+        assert_eq!(ui.replies.borrow()[&target].id, 21);
+        assert_eq!(ui.input_placeholder.text(), "Уточните ответ");
+        ui.replies.borrow_mut().remove(&target);
+        ui.update_send_button();
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+
+        let mut source = reply_message(22, false);
+        if let Some(BotMarkup::Reply { placeholder, .. }) = &mut source.bot_markup {
+            *placeholder = Some(format!("<b>Текст</b>\n{}", "Длинный".repeat(40)));
+        }
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&7)
+            .unwrap()
+            .push(source.clone());
+        ui.messages.borrow_mut().insert(22, source.clone());
+        ui.apply_bot_reply(target, source);
+        ui.update_send_button();
+        assert!(ui.input_placeholder.text().starts_with("<b>Текст</b> "));
+        assert!(ui.input_placeholder.text().chars().count() <= 64);
+        assert_eq!(
+            ui.input_placeholder.ellipsize(),
+            gtk::pango::EllipsizeMode::End
+        );
+        let long_hint = ui.input_placeholder.text();
+        ui.apply_bot_reply(target, reply_message(20, false));
+        assert_eq!(ui.input_placeholder.text(), long_hint);
+        ui.show_chat(1, None);
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        ui.show_chat(7, None);
+        settle(|| ui.bot_reply_request.borrow().is_none());
+        assert_eq!(ui.input_placeholder.text(), long_hint);
+        let mut hidden = reply_message(23, false);
+        hidden.bot_markup = Some(BotMarkup::Hide { selective: false });
+        ui.apply_bot_reply(target, hidden);
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        assert!(window.width() <= 360);
+        window.close();
+    });
+}
+
 fn find_control<W: IsA<gtk::Widget> + Clone>(
     root: &impl IsA<gtk::Widget>,
     predicate: &impl Fn(&W) -> bool,
@@ -1174,7 +1273,9 @@ fn received_bot_metadata_replaces_open_commands_without_touching_the_conversatio
             },
         );
         assert!(ui.bot_menu_request.borrow().is_none());
-        window.close();
+        // Selecting a forum without a topic leaves its chooser hosted by the window.
+        assert!(window.visible_dialog().is_some());
+        crate::test_windows::close_application_window(&window);
     });
 }
 
