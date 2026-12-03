@@ -3239,7 +3239,9 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "flate2",
+ "getrandom 0.4.3",
  "grammers-client",
+ "grammers-crypto",
  "grammers-session",
  "grammers-tl-types",
  "gstreamer",
@@ -3249,6 +3251,7 @@ dependencies = [
  "gtk4",
  "image",
  "libadwaita",
+ "num-bigint",
  "qrcodegen",
  "rlottie",
  "rustix 1.1.6",
@@ -3259,6 +3262,7 @@ dependencies = [
  "tokio",
  "ureq",
  "url",
+ "zeroize",
 ]
 
 [[package]]

@@ -73,7 +73,17 @@ mod imp {
                 return (width.min(64), width, -1, -1);
             }
             // Downloaded textures never participate in the frame's requisition.
-            let height = height_for_width(aspect, if for_size < 0 { width } else { for_size });
+            if for_size < 0 {
+                // GTK also queries the opposite request direction before a
+                // width is known. Do not turn natural height into a minimum.
+                return (
+                    height_for_width(aspect, width.min(64)),
+                    height_for_width(aspect, width),
+                    -1,
+                    -1,
+                );
+            }
+            let height = height_for_width(aspect, for_size);
             (height, height, -1, -1)
         }
 
@@ -118,6 +128,23 @@ impl MediaPreviewFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated graphical display"]
+    fn unconstrained_minimum_allows_the_frame_to_shrink_to_its_minimum_width() {
+        gtk::test_synced(|| {
+            let child = gtk::Picture::new();
+            let frame = MediaPreviewFrame::new(&child, Some((96, 64)));
+            let (minimum_width, _, _, _) = frame.measure(gtk::Orientation::Horizontal, -1);
+            let (minimum_height, _, _, _) = frame.measure(gtk::Orientation::Vertical, -1);
+            let (height_at_minimum_width, _, _, _) =
+                frame.measure(gtk::Orientation::Vertical, minimum_width);
+            assert!(
+                minimum_height <= height_at_minimum_width,
+                "Unconstrained minimum {minimum_height} prevents allocation at the valid minimum width {minimum_width}, height {height_at_minimum_width}"
+            );
+        });
+    }
 
     #[test]
     fn metadata_reserves_the_same_bounded_box_as_scaled_thumbnails() {

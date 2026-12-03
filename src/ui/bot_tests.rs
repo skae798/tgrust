@@ -1276,3 +1276,59 @@ fn received_bot_metadata_replaces_open_commands_without_touching_the_conversatio
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_profile_button_opens_the_user_without_changing_chat_or_sending_text() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotUserProfile");
+        let button = named(&root, "bot-button-1-2-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        settle(|| button.is_mapped());
+        assert!(button.is_sensitive());
+        assert!(button.grab_focus());
+        let before = ui.messages.borrow().len();
+        button.emit_clicked();
+        settle(|| {
+            ui.profile_dialog.upgrade().is_some_and(|dialog| {
+                fn has_name(widget: &gtk::Widget) -> bool {
+                    if widget
+                        .clone()
+                        .downcast::<gtk::Label>()
+                        .is_ok_and(|label| label.text() == "Анна Соколова")
+                    {
+                        return true;
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(widget) = child {
+                        if has_name(&widget) {
+                            return true;
+                        }
+                        child = widget.next_sibling();
+                    }
+                    false
+                }
+                has_name(dialog.upcast_ref())
+            })
+        });
+        assert_eq!(ui.conversation(), Some(7.into()));
+        assert_eq!(ui.messages.borrow().len(), before);
+        assert_eq!(ui.demo_bot_callback_count.get(), 0);
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Несвязанный черновик");
+        let profile = ui.profile_dialog.upgrade().unwrap();
+        profile.close();
+        settle(|| profile.root().is_none());
+        drop(profile);
+        // A retained button cannot open a profile after its markup was replaced.
+        ui.messages.borrow_mut().get_mut(&1).unwrap().bot_markup = None;
+        button.emit_clicked();
+        assert!(window.visible_dialog().is_none());
+        ui.show_chat(1, None);
+        button.emit_clicked();
+        assert!(window.visible_dialog().is_none());
+        assert_eq!(ui.conversation(), Some(1.into()));
+        window.close();
+    });
+}
