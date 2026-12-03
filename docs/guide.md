@@ -385,6 +385,13 @@ Optional media downloads save the largest available photo variants and original 
 Export sends no read acknowledgements, excludes arrivals after traversal starts, and pages history without retaining the whole conversation in memory. It is not an atomic server snapshot: messages can change or disappear during export. Earlier deletions and edit history are unavailable through this API. Timed messages retain only omission markers, without text, raw objects or media; manual saving of an available attachment is a separate action. Cancellation, closing the window or history-fetch errors remove the unfinished archive; successful output appears as one completed folder. Directories use 0700 and files 0600. Archives are unencrypted personal data; do not attach them to public Issues or PRs. Interrupted exports cannot be resumed; retry starts traversal again. Live test-account export and Flatpak portal behavior remain unverified.
 
 
+## Профиль по кнопке бота / Bot user-profile buttons
+
+Inline-кнопка профиля пользователя открывает стандартную информацию о выбранном пользователе внутри tgrust. Чат и набранный текст сохраняются; кнопка не отправляет сообщение или callback боту. В демочате «Бот проекта» есть «Профиль Анны». Перед загрузкой из Telegram проверяются исходное сообщение, тема и неизменность кнопки. Профиль запрашивается с контекстом сообщения, включая пользователя без открытого диалога; недоступный источник или профиль показывает ошибку. Реальный серверный сценарий требует отдельного тестового аккаунта и пока не проверен.
+
+English: An inline user-profile button opens the standard profile inside tgrust, preserving the current chat and composed text. It sends no message or bot callback. The demo bot includes “Профиль Анны”. Before loading from Telegram, the source message, topic and exact button are checked. The request carries the message context to resolve a user without an existing dialog; unavailable sources/profiles produce an error. Live server behavior requires a separate test account and remains unverified. See [inputUserFromMessage](https://core.telegram.org/constructor/inputUserFromMessage).
+
+
 ## Вложения вариантов и пояснения опроса / Poll choice and explanation attachments
 
 Входящие фото и видео под вариантами видны в карточке и в окне голосования. Откройте нужное вложение с клавиатуры или мышью; отдельная кнопка сохранения относится именно к этому варианту либо пояснению. Обычные файлы можно сохранить без предпросмотра. Изображение пояснения показывается вместе с доступными результатами; при скрытых до завершения итогах оно скрыто. Спойлер раскрывается явно, а таймерные вложения не запрашивают предпросмотр. Ручное сохранение доступного файла сохраняет ограничения частной сборки, описанные в README.

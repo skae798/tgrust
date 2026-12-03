@@ -66,6 +66,9 @@ pub(super) fn project_markup(raw: Option<&enums::ReplyMarkup>) -> Option<BotMark
                                 I::UrlAuth(_) | I::InputInlineButtonTypeUrlAuth(_) => {
                                     BotButtonAction::Unsupported("Авторизация по ссылке")
                                 }
+                                I::UserProfile(value) if value.user_id > 0 => {
+                                    BotButtonAction::UserProfile(value.user_id)
+                                }
                                 I::UserProfile(_) | I::InputInlineButtonTypeUserProfile(_) => {
                                     BotButtonAction::Unsupported("Профиль пользователя")
                                 }

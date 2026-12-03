@@ -1717,6 +1717,7 @@ pub enum BotButtonAction {
     },
     Url(String),
     CopyText(String),
+    UserProfile(i64),
     SendText,
     RequestContact,
     RequestPoll {

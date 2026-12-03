@@ -100,6 +100,12 @@ impl Drop for HistoryRequest {
     }
 }
 
+#[derive(Clone)]
+enum ProfileSource {
+    MessageSender { target: Conversation, message: i32 },
+    BotButton(crate::model::BotCallbackRequest),
+}
+
 struct Ui {
     runtime: Handle,
     stop: watch::Receiver<bool>,
@@ -3578,7 +3584,11 @@ impl Ui {
         self.open_profile_source(id, None);
     }
 
-    fn open_profile_source(self: &Rc<Self>, id: i64, source: Option<(Conversation, i32)>) {
+    fn open_bot_user_profile(self: &Rc<Self>, id: i64, source: crate::model::BotCallbackRequest) {
+        self.open_profile_source(id, Some(ProfileSource::BotButton(source)));
+    }
+
+    fn open_profile_source(self: &Rc<Self>, id: i64, source: Option<ProfileSource>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -3611,6 +3621,7 @@ impl Ui {
                     let blocked = demo && demo_blocked.borrow().contains(&id);
                     let own = demo.then(|| demo_profile.borrow().clone());
                     let client = client.clone();
+                    let source = source.clone();
                     let chat_info = demo_chat_info.borrow().get(&id).cloned();
                     let chat_addresses = demo_chat_addresses.borrow().get(&id).cloned();
                     let group_permissions = demo_group_permissions.borrow().get(&id).copied();
@@ -3673,7 +3684,10 @@ impl Ui {
                         } else {
                             let client = client.context("Нет подключения к Telegram")?;
                             match source {
-                                Some((target, message)) => {
+                                Some(ProfileSource::BotButton(source)) => {
+                                    client.bot_button_profile(id, source).await
+                                }
+                                Some(ProfileSource::MessageSender { target, message }) => {
                                     client.message_sender_profile(target, message, id).await
                                 }
                                 None => client.peer_profile(id).await,
@@ -5667,7 +5681,13 @@ impl Ui {
                                 .get(&id)
                                 .is_some_and(|message| message.sender_peer == Some(sender))
                         {
-                            ui.open_profile_source(sender, Some((target, id)));
+                            ui.open_profile_source(
+                                sender,
+                                Some(ProfileSource::MessageSender {
+                                    target,
+                                    message: id,
+                                }),
+                            );
                         }
                     }
                 ));
