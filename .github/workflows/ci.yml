@@ -70,6 +70,8 @@ jobs:
     container: fedora:45
     permissions:
       contents: write
+    outputs:
+      release_tag: ${{ steps.publish.outputs.tag }}
     concurrency:
       group: native-fedora45-release
       cancel-in-progress: false
@@ -96,6 +98,7 @@ jobs:
       - name: Verify release Wayland startup
         run: ./scripts/test-ui.sh --wayland --demo --binary "$PWD/dist/tgrust-fedora45-x86_64"
       - name: Publish the verified build
+        id: publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,9 +112,57 @@ jobs:
           fi
           tag="native-fedora45-$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:12}"
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           gh release create "$tag" dist/tgrust-fedora45-x86_64 \
             --target "$GITHUB_SHA" --latest \
             --title "tgrust для Fedora 45 x86_64, сборка $GITHUB_RUN_NUMBER" \
             --notes "Проверенная сборка коммита $GITHUB_SHA для нативного клиента Fedora 45 x86_64."
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+  flatpak-release:
+    if: github.event_name == 'push' && github.repository == 'skae798/tgrust' && needs['native-release'].outputs.release_tag != ''
+    needs: [checks, bundle-checks, native-release]
+    runs-on: ubuntu-24.04
+    container: fedora:45
+    permissions:
+      contents: write
+    concurrency:
+      group: flatpak-gnome51-release
+      cancel-in-progress: false
+    env:
+      XDG_CACHE_HOME: ${{ runner.temp }}/tgrust-flatpak-cache
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Install Flatpak build and isolated UI dependencies
+        run: dnf install -y appstream appstream-compose bubblewrap ca-certificates curl dbus-daemon dbus-tools desktop-file-utils flatpak flatpak-builder flatpak-libs gdk-pixbuf2 gh git gzip mesa-dri-drivers mesa-libEGL mutter python3 python3-gobject tar util-linux-core xorg-x11-server-Xvfb xorg-x11-xauth
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust for locked vendoring
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/tgrust-rustup.sh
+          sh /tmp/tgrust-rustup.sh -y --profile minimal --default-toolchain 1.100.0
+          printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install GNOME 51 SDK and Platform
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --assumeyes --noninteractive flathub org.gnome.Platform//51 org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.llvm22//26.08
+      - name: Build and verify the Flatpak bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p dist
+          cpus=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          taskset -c "$cpus" ./scripts/build-flatpak.sh "$PWD/dist/tgrust-x86_64.flatpak"
+      - name: Test finished Flatpak and isolated installation
+        run: |
+          ./scripts/test-flatpak.sh "$XDG_CACHE_HOME/tgrust-flatpak/build" "$GITHUB_SHA"
+          ./scripts/test-installed-flatpak.sh "$PWD/dist/tgrust-x86_64.flatpak" "$GITHUB_SHA"
+      - name: Publish the verified Flatpak without replacing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/publish-flatpak.py dist/tgrust-x86_64.flatpak --source "$GITHUB_SHA" --build "$GITHUB_RUN_NUMBER"

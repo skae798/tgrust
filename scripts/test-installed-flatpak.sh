@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='Usage: scripts/test-installed-flatpak.sh PACKAGE.flatpak'
+usage='Usage: scripts/test-installed-flatpak.sh PACKAGE.flatpak [EXPECTED_REVISION]'
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     printf '%s\n' "$usage"
     exit 0
 fi
-if (( $# != 1 )); then
+if (( $# < 1 || $# > 2 )); then
     printf '%s\n' "$usage" >&2
+    exit 2
+fi
+export TGRUST_FLATPAK_EXPECT_REVISION=${2:-}
+if [[ -n $TGRUST_FLATPAK_EXPECT_REVISION && ! $TGRUST_FLATPAK_EXPECT_REVISION =~ ^[0-9a-f]{12,40}$ ]]; then
+    printf '%s\n' 'Expected a 12–40 character lowercase source revision.' >&2
     exit 2
 fi
 for tool in bwrap flatpak python3 realpath desktop-file-validate; do
@@ -62,7 +67,7 @@ set -euo pipefail
 # test-ui.sh supplies the private HOME, displays, bus and GPU isolation.
 test_home=$XDG_RUNTIME_DIR/home
 mkdir -p -- "$test_home"
-exec env HOME="$test_home" flatpak --user run --die-with-parent --unshare=network --nodevice=all \
+launch=(env HOME="$test_home" flatpak --user run --die-with-parent --unshare=network --nodevice=all \
     --nofilesystem=host --nofilesystem=home --socket=wayland --socket=x11 \
     --socket=session-bus --nosocket=pulseaudio --no-a11y-bus \
     --filesystem="$XDG_RUNTIME_DIR" --env=HOME="$test_home" \
@@ -70,10 +75,23 @@ exec env HOME="$test_home" flatpak --user run --die-with-parent --unshare=networ
     --env=XDG_CACHE_HOME="$XDG_CACHE_HOME" --env=XDG_STATE_HOME="$XDG_STATE_HOME" \
     --env=GSK_RENDERER=cairo --env=LIBGL_ALWAYS_SOFTWARE=1 --env=GTK_A11Y=none \
     --env=GIO_USE_VFS=local --env=GSETTINGS_BACKEND=memory --env=WAYLAND_DEBUG=client \
-    io.github.skae798.tgrust --demo
+    io.github.skae798.tgrust )
+if [[ -n ${TGRUST_FLATPAK_EXPECT_REVISION:-} ]]; then
+    version=$("${launch[@]}" --version)
+    printf '%s\n' "$version"
+    short=${TGRUST_FLATPAK_EXPECT_REVISION:0:12}
+    if [[ ! $version =~ ^tgrust[[:space:]][^[:space:]]+[[:space:]]\($short\)$ ]]; then
+        printf '%s\n' 'Flatpak CLI version does not match the expected source revision.' >&2
+        exit 1
+    fi
+fi
+exec "${launch[@]}" --demo
 DEMO
 chmod 700 "$profile/demo"
 "$root/scripts/test-ui.sh" --wayland --demo --binary "$profile/demo" > "$profile/wayland.log" 2>&1
 cat "$profile/bundle.json" "$profile/installed.txt"
 printf '%s\n' 'Installed bundle preferred Wayland with X11 available.'
+if [[ -n $TGRUST_FLATPAK_EXPECT_REVISION ]]; then
+    printf 'Verified installed Flatpak CLI source: %s\n' "$TGRUST_FLATPAK_EXPECT_REVISION"
+fi
 CHECK
