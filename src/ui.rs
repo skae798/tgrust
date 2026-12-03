@@ -16,6 +16,8 @@ mod live_history_tests;
 #[cfg(test)]
 mod menu_tests;
 #[cfg(test)]
+mod message_actions_tests;
+#[cfg(test)]
 mod notification_tests;
 mod poll_answers;
 mod send_attempts;
@@ -3547,6 +3549,10 @@ impl Ui {
     }
 
     fn open_profile(self: &Rc<Self>, id: i64) {
+        self.open_profile_source(id, None);
+    }
+
+    fn open_profile_source(self: &Rc<Self>, id: i64, source: Option<(Conversation, i32)>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -3640,7 +3646,12 @@ impl Ui {
                             Ok(profile)
                         } else {
                             let client = client.context("Нет подключения к Telegram")?;
-                            client.peer_profile(id).await
+                            match source {
+                                Some((target, message)) => {
+                                    client.message_sender_profile(target, message, id).await
+                                }
+                                None => client.peer_profile(id).await,
+                            }
                         }
                     })
                 }),
@@ -5600,7 +5611,36 @@ impl Ui {
             author.append(&avatar);
             let name = label(sender, "message-name");
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            author.append(&name);
+            if let Some((sender, target)) = message
+                .sender_peer
+                .filter(|id| *id > 0)
+                .zip(self.conversation())
+            {
+                let button = gtk::Button::builder().child(&name).has_frame(false).build();
+                button.set_widget_name(&format!("message-sender-{}", message.id));
+                button.set_tooltip_text(Some("Открыть профиль отправителя"));
+                button.add_css_class("flat");
+                button.add_css_class("message-author-button");
+                let id = message.id;
+                button.connect_clicked(glib::clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    move |_| {
+                        if ui.conversation() == Some(target)
+                            && ui
+                                .messages
+                                .borrow()
+                                .get(&id)
+                                .is_some_and(|message| message.sender_peer == Some(sender))
+                        {
+                            ui.open_profile_source(sender, Some((target, id)));
+                        }
+                    }
+                ));
+                author.append(&button);
+            } else {
+                author.append(&name);
+            }
             bubble.append(&author);
             if message.forwarded {
                 bubble.append(&label("Пересланное сообщение", "dim-label"));
@@ -7756,6 +7796,7 @@ impl Ui {
                 styles: text.spans,
                 links: Vec::new(),
                 sender: demo::OWN_NAME.into(),
+                sender_peer: None,
                 sender_avatar: Some(demo::OWN_AVATAR),
                 self_authored: true,
                 outgoing: true,
@@ -8145,6 +8186,7 @@ impl Ui {
                     topic: target.topic,
                     timestamp: demo::now(),
                     sender: demo::OWN_NAME.into(),
+                    sender_peer: None,
                     sender_avatar: Some(demo::OWN_AVATAR),
                     self_authored: true,
                     outgoing: true,
@@ -8238,6 +8280,15 @@ impl Ui {
     }
 
     fn delete_message(self: &Rc<Self>, chat: i64, id: i32) {
+        if self.selection.get() != Some(chat)
+            || !self
+                .messages
+                .borrow()
+                .get(&id)
+                .is_some_and(|message| message.can_delete)
+        {
+            return;
+        }
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -8278,6 +8329,19 @@ impl Ui {
             }
             let Some(ui) = weak.upgrade() else { return };
             if ui.is_demo.get() {
+                if !ui
+                    .demo_messages
+                    .borrow()
+                    .get(&chat)
+                    .is_some_and(|messages| {
+                        messages
+                            .iter()
+                            .any(|message| message.id == id && message.can_delete)
+                    })
+                {
+                    ui.toast("Право удаления сообщения больше недоступно");
+                    return;
+                }
                 ui.apply_deletion(chat, id);
                 return;
             }

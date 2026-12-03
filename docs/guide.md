@@ -390,3 +390,15 @@ Export sends no read acknowledgements, excludes arrivals after traversal starts,
 Локальный `grammers-session 0.12.0` сохраняет пакетный вызов через стирание типа хранилища: SQLite записывает непустой список одной транзакцией вместо отдельных операций. Пустые списки и участники без пригодных данных авторизации не вызывают запись, но остаются в модели полученного обновления. Ошибка SQLite возвращается вызывающему коду. Версии всех пакетов grammers и TL-схема сохранены; источник и изменения указаны в `patches/grammers-session/UPSTREAM.md`. Обязательная проверка workspace включает хранилище, а CI отдельно запускает его тесты. Это проверено без Telegram; устранение задержки владельца не установлено.
 
 English: The local grammers-session 0.12.0 patch preserves bulk caching through storage type erasure, allowing SQLite to persist a nonempty peer list in one transaction. Empty lists/peers without reusable auth skip writes while remaining in the received model. SQLite errors return to the caller. All grammers versions and the TL schema remain unchanged; provenance and local differences are recorded in patches/grammers-session/UPSTREAM.md. Workspace linting includes the storage crate and CI runs its tests explicitly. Verified without Telegram; the owner's remaining latency is not established as resolved.
+
+## Профиль отправителя и удаление / Sender profiles and deletion
+
+Нажмите имя отправителя в сообщении или выберите его с клавиатуры, чтобы открыть стандартный профиль без перехода из группы. Используется ID исходного отправителя, а не имя, аватар или автор пересланной записи. Для отсутствующего в диалогах пользователя профиль запрашивается через исходное сообщение. Недоступные и анонимные отправители остаются обычной подписью.
+
+В контекстном меню сообщения пункт «Удалить» доступен для своих сообщений, «Избранного», а также для чужих сообщений при праве delete_messages или владении группой/каналом. По умолчанию выбрана отмена. Перед удалением чужого сообщения повторно загружаются само сообщение и права чата; Telegram принимает окончательное решение. Ошибка не удаляет карточку локально.
+
+English: Click or keyboard-activate a sender’s name to open the standard profile without leaving the group. The source sender ID is used, rather than the name, avatar or original author of forwarded content. A user absent from dialogs is resolved through the source message. Unavailable/anonymous senders remain labels. Message menus offer Delete for outgoing messages, Saved Messages and incoming messages when the account owns the group/channel or has delete_messages rights. Confirmation defaults to Cancel. The message and current chat permissions are fetched again before deleting someone else’s message; Telegram makes the final decision. Failures retain the local message.
+
+Проверки живого тестового аккаунта ещё не проводились. / Live test-account validation remains pending.
+
+API: [inputUserFromMessage](https://core.telegram.org/constructor/inputUserFromMessage), [channels.deleteMessages](https://core.telegram.org/method/channels.deleteMessages), [messages.deleteMessages](https://core.telegram.org/method/messages.deleteMessages).
