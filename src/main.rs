@@ -51,12 +51,16 @@ mod sticker_video;
 mod stickers;
 mod storage;
 mod telegram;
+#[cfg(test)]
+mod test_windows;
 mod tgs;
 mod ui;
 mod update_dialog;
 mod updater;
 mod uploads;
 mod video_decoding;
+#[cfg(test)]
+mod zz_gtk_lifecycle;
 
 use std::env;
 use std::process::ExitCode;
