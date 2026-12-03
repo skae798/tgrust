@@ -35,17 +35,19 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Test patched search pagination
+        run: cargo test --locked -p grammers-client --lib --no-default-features
+      - name: Test patched session storage
+        run: cargo test --locked -p grammers-session --all-features --all-targets
       - name: Test GTK and media playback
         run: ./scripts/test-ui.sh
-      - name: Test video viewer frames on Wayland
+      - name: Test GTK and media playback on Wayland
         if: ${{ !cancelled() }}
-        run: ./scripts/test-ui.sh --wayland media_viewer::playback_tests
+        run: ./scripts/test-ui.sh --wayland
       - name: Test inline stickers and delayed thumbnails at HiDPI
         run: env GDK_SCALE=2 ./scripts/test-ui.sh inline_sticker::tests ui::history_tests::delayed_
       - name: Test GNOME Wayland startup
         run: ./scripts/test-ui.sh --wayland --demo
-      - name: Test patched search pagination
-        run: cargo test --locked -p grammers-client --lib --no-default-features
       - name: Validate desktop entry
         run: desktop-file-validate data/io.github.skae798.tgrust.desktop
 
@@ -54,12 +56,12 @@ jobs:
     container: fedora:45
     steps:
       - name: Install metadata test dependencies
-        run: dnf install -y ca-certificates flatpak flatpak-libs git python3 python3-gobject gdk-pixbuf2
+        run: dnf install -y appstream ca-certificates flatpak flatpak-libs git python3 python3-gobject gdk-pixbuf2
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Test exported bundle validation without an SDK
-        run: python3 -m unittest discover -s tests -p test_flatpak_bundle.py -v
+      - name: Test metadata and exported bundles without an SDK
+        run: python3 -m unittest discover -s tests -p 'test_flatpak_*.py' -v
 
   native-release:
     if: github.event_name == 'push' && github.repository == 'skae798/tgrust'

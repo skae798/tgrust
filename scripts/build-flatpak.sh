@@ -38,10 +38,16 @@ trap 'rm -rf -- "$stage"' EXIT
 mkdir -- "$stage/source"
 git -C "$root" archive "$revision" Cargo.toml Cargo.lock LICENSE data src patches | tar -x -C "$stage/source"
 git -C "$root" show "$revision:packaging/flatpak/$app_id.yml" > "$stage/$app_id.yml"
+# Reject invalid source metadata before vendoring dependencies or starting the SDK.
+appstreamcli validate --no-net "$stage/source/data/$app_id.metainfo.xml"
 (
     cd -- "$stage/source"
     mkdir -p .cargo
     cargo vendor --locked vendor > .cargo/config.toml
+    # Keep source provenance in the offline SDK build without assigning a native
+    # updater build number to the Flatpak package.
+    printf '\n[env]\nTGRUST_SOURCE_REVISION = { value = "%s", force = true }\n' \
+        "${revision:0:12}" >> .cargo/config.toml
 )
 
 flatpak-builder --user --disable-rofiles-fuse --force-clean \

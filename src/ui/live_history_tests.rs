@@ -236,10 +236,9 @@ fn evicted_received_events_reconcile_instead_of_retrying_an_unusable_cursor() {
             .unwrap()
             .retain(|message| message.id != 120);
         for _ in 0..140 {
-            state
-                .lock()
-                .unwrap()
-                .publish(ReceivedChange::Poll(PollUpdate {
+            state.lock().unwrap().publish(ReceivedChange::Poll(
+                PollUpdate {
+                    solution_media: None,
                     id: -1,
                     target: None,
                     definition: None,
@@ -247,7 +246,9 @@ fn evicted_received_events_reconcile_instead_of_retrying_an_unusable_cursor() {
                     total: Some(1),
                     solution: None,
                     partial: true,
-                }));
+                }
+                .into(),
+            ));
         }
         ui.refresh_received_history();
         assert!(ui.received_gap.get());

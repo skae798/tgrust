@@ -1,6 +1,22 @@
 use super::enums;
 use crate::model::{BotButton, BotButtonAction, BotButtonStyle, BotMarkup};
 
+pub(super) fn note_metadata_update(
+    changes: &tokio::sync::watch::Sender<crate::model::UpdateStatus>,
+    update: &enums::Update,
+) {
+    if matches!(
+        update,
+        enums::Update::BotCommands(_) | enums::Update::BotMenuButton(_)
+    ) {
+        // Keep a revision, rather than only the last target: coalescing updates
+        // for several bots must not lose an earlier change to the current chat.
+        changes.send_modify(|status| {
+            status.bot_controls_revision = status.bot_controls_revision.wrapping_add(1);
+        });
+    }
+}
+
 fn style(raw: &Option<enums::KeyboardButtonStyle>) -> (BotButtonStyle, Option<i64>) {
     let Some(enums::KeyboardButtonStyle::Style(raw)) = raw else {
         return (BotButtonStyle::Default, None);
@@ -50,6 +66,9 @@ pub(super) fn project_markup(raw: Option<&enums::ReplyMarkup>) -> Option<BotMark
                                 I::UrlAuth(_) | I::InputInlineButtonTypeUrlAuth(_) => {
                                     BotButtonAction::Unsupported("Авторизация по ссылке")
                                 }
+                                I::UserProfile(value) if value.user_id > 0 => {
+                                    BotButtonAction::UserProfile(value.user_id)
+                                }
                                 I::UserProfile(_) | I::InputInlineButtonTypeUserProfile(_) => {
                                     BotButtonAction::Unsupported("Профиль пользователя")
                                 }
@@ -82,14 +101,12 @@ pub(super) fn project_markup(raw: Option<&enums::ReplyMarkup>) -> Option<BotMark
                         .map(|enums::KeyboardButton::Button(button)| {
                             let action = match &button.r#type {
                                 enums::ButtonType::Default => BotButtonAction::SendText,
-                                enums::ButtonType::RequestPhone => {
-                                    BotButtonAction::Unsupported("Запрос контакта")
-                                }
+                                enums::ButtonType::RequestPhone => BotButtonAction::RequestContact,
                                 enums::ButtonType::RequestGeoLocation => {
                                     BotButtonAction::Unsupported("Запрос геопозиции")
                                 }
-                                enums::ButtonType::RequestPoll(_) => {
-                                    BotButtonAction::Unsupported("Запрос опроса")
+                                enums::ButtonType::RequestPoll(request) => {
+                                    BotButtonAction::RequestPoll { quiz: request.quiz }
                                 }
                                 enums::ButtonType::RequestPeer(_)
                                 | enums::ButtonType::InputButtonTypeRequestPeer(_) => {
@@ -166,12 +183,7 @@ fn reply_text(
     request: &crate::model::BotReplyRequest,
     current: &crate::model::Message,
 ) -> anyhow::Result<(String, Option<i32>)> {
-    anyhow::ensure!(
-        current.id == request.message
-            && current.topic == request.target.topic
-            && current.bot_markup.as_ref() == Some(&request.keyboard),
-        "Клавиатура бота изменилась. Откройте её снова"
-    );
+    validate_reply_source(request, current)?;
     let BotMarkup::Reply {
         rows, force_reply, ..
     } = &request.keyboard
@@ -187,6 +199,28 @@ fn reply_text(
         "Для этой кнопки нужен отдельный способ ответа"
     );
     Ok((button.text.clone(), force_reply.then_some(current.id)))
+}
+
+fn validate_poll_reply(
+    request: &crate::model::BotReplyRequest,
+    current: &crate::model::Message,
+    draft: &crate::model::PollDraft,
+) -> anyhow::Result<()> {
+    validate_reply_source(request, current)?;
+    request.validate_poll_kind(draft)
+}
+
+pub(super) fn validate_reply_source(
+    request: &crate::model::BotReplyRequest,
+    current: &crate::model::Message,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        current.id == request.message
+            && current.topic == request.target.topic
+            && current.bot_markup.as_ref() == Some(&request.keyboard),
+        "Клавиатура бота изменилась. Откройте её снова"
+    );
+    Ok(())
 }
 
 impl super::Telegram {
@@ -271,6 +305,64 @@ impl super::Telegram {
         Ok(Some(message))
     }
 
+    pub(super) async fn validate_bot_poll(
+        &self,
+        request: &crate::model::BotReplyRequest,
+        draft: &crate::model::PollDraft,
+    ) -> anyhow::Result<()> {
+        let (_, _, current) = self.private_bot_reply(request).await?;
+        validate_poll_reply(request, &current, draft)
+    }
+
+    pub(super) async fn private_bot_reply(
+        &self,
+        request: &crate::model::BotReplyRequest,
+    ) -> anyhow::Result<(
+        super::PeerRef,
+        grammers_client::peer::User,
+        crate::model::Message,
+    )> {
+        use anyhow::Context;
+        anyhow::ensure!(
+            request.message > 0 && request.target.topic.is_none(),
+            "Запрос доступен только в личном чате с ботом"
+        );
+        let peer = self.peer(request.target.chat).await?;
+        let super::Peer::User(bot) = self.client.resolve_peer(peer).await? else {
+            anyhow::bail!("Запрос доступен только в личном чате с ботом");
+        };
+        anyhow::ensure!(
+            bot.is_bot() && bot.id() == peer.id,
+            "Запрос доступен только в личном чате с ботом"
+        );
+        let current = self
+            .bot_reply_keyboard(request.target)
+            .await?
+            .context("Клавиатура ответов больше недоступна")?;
+        validate_reply_source(request, &current)?;
+        Ok((peer, bot, current))
+    }
+
+    pub async fn send_bot_poll(
+        &self,
+        request: crate::model::BotReplyRequest,
+        draft: crate::model::PollDraft,
+        random_id: i64,
+    ) -> anyhow::Result<Option<crate::model::Message>> {
+        anyhow::ensure!(random_id != 0, "Отсутствует идентификатор отправки");
+        let draft = draft.validate()?;
+        request.validate_poll_kind(&draft)?;
+        self.validate_bot_poll(&request, &draft).await?;
+        self.send_poll_inner(
+            request.target,
+            draft,
+            random_id,
+            Some(request.message),
+            Some(&request),
+        )
+        .await
+    }
+
     pub async fn bot_reply(
         &self,
         request: crate::model::BotReplyRequest,
@@ -301,6 +393,14 @@ fn callback_data(
     request: &crate::model::BotCallbackRequest,
     current: &BotMarkup,
 ) -> anyhow::Result<Vec<u8>> {
+    callback_payload(request, current, false)
+}
+
+pub(super) fn callback_payload(
+    request: &crate::model::BotCallbackRequest,
+    current: &BotMarkup,
+    password: bool,
+) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
         request.message > 0 && request.keyboard == *current,
         "Кнопки сообщения изменились. Откройте сообщение снова"
@@ -315,27 +415,35 @@ fn callback_data(
     match &button.action {
         BotButtonAction::Callback {
             data,
-            requires_password: false,
-        } => Ok(data.clone()),
+            requires_password,
+        } if *requires_password == password => Ok(data.clone()),
         BotButtonAction::Callback {
             requires_password: true,
             ..
         } => anyhow::bail!("Этой кнопке требуется проверка облачного пароля"),
+        BotButtonAction::Callback { .. } => {
+            anyhow::bail!("Эта кнопка не требует подтверждения паролем")
+        }
         _ => anyhow::bail!("Это не callback-кнопка"),
     }
 }
 
 impl super::Telegram {
-    pub async fn bot_callback(
+    pub(super) async fn bot_callback_source(
         &self,
-        request: crate::model::BotCallbackRequest,
-    ) -> anyhow::Result<crate::model::BotCallbackAnswer> {
+        request: &crate::model::BotCallbackRequest,
+        password: bool,
+    ) -> anyhow::Result<(super::PeerRef, Vec<u8>)> {
         use anyhow::Context;
         let peer = self.peer(request.target.chat).await?;
         let message = self
             .message_by_id(peer, request.message)
             .await?
             .context("Сообщение с кнопками больше недоступно")?;
+        anyhow::ensure!(
+            message.id() == request.message && message.peer_id() == peer.id,
+            "Источник кнопки изменился"
+        );
         anyhow::ensure!(
             match request.target.topic {
                 Some(topic) =>
@@ -348,7 +456,19 @@ impl super::Telegram {
         );
         let current = project_markup(message.reply_markup().as_ref())
             .context("Кнопки сообщения больше недоступны")?;
-        let data = callback_data(&request, &current)?;
+        let data = if password {
+            callback_payload(request, &current, true)?
+        } else {
+            callback_data(request, &current)?
+        };
+        Ok((peer, data))
+    }
+
+    pub async fn bot_callback(
+        &self,
+        request: crate::model::BotCallbackRequest,
+    ) -> anyhow::Result<crate::model::BotCallbackAnswer> {
+        let (peer, data) = self.bot_callback_source(&request, false).await?;
         let enums::messages::BotCallbackAnswer::Answer(answer) = self
             .client
             .invoke(
@@ -664,5 +784,185 @@ mod tests {
             ..request
         };
         assert!(reply_text(&changed, &message).is_err());
+    }
+
+    #[test]
+    fn requested_poll_buttons_preserve_all_optional_quiz_values() {
+        for quiz in [None, Some(false), Some(true)] {
+            let raw: enums::ReplyMarkup = types::ReplyKeyboardMarkup {
+                resize: true,
+                single_use: true,
+                selective: false,
+                persistent: false,
+                force_reply: false,
+                placeholder: None,
+                rows: vec![
+                    types::KeyboardButtonRow {
+                        buttons: vec![
+                            types::KeyboardButton {
+                                text: "Вымышленный запрос опроса".into(),
+                                style: None,
+                                r#type: types::ButtonTypeRequestPoll { quiz }.into(),
+                            }
+                            .into(),
+                        ],
+                    }
+                    .into(),
+                ],
+            }
+            .into();
+            let markup = project_markup(Some(&raw)).unwrap();
+            let request = crate::model::BotReplyRequest {
+                target: 7.into(),
+                message: 77,
+                row: 0,
+                column: 0,
+                keyboard: markup,
+            };
+            assert_eq!(request.poll_kind().unwrap(), quiz);
+        }
+    }
+
+    #[test]
+    fn requested_poll_checks_source_kind_and_quiz_without_turning_it_into_text() {
+        use crate::model::{BotButton, BotReplyRequest, PollDraft, PollQuizDraft};
+        for required in [None, Some(false), Some(true)] {
+            let keyboard = BotMarkup::Reply {
+                rows: vec![vec![BotButton {
+                    text: "Создать опрос".into(),
+                    action: BotButtonAction::RequestPoll { quiz: required },
+                    style: Default::default(),
+                    icon: None,
+                }]],
+                resize: true,
+                single_use: true,
+                selective: false,
+                persistent: false,
+                force_reply: false,
+                placeholder: None,
+            };
+            let request = BotReplyRequest {
+                target: 7.into(),
+                message: 77,
+                row: 0,
+                column: 0,
+                keyboard: keyboard.clone(),
+            };
+            let mut current = crate::demo::history(7).remove(0);
+            current.id = 77;
+            current.topic = None;
+            current.bot_markup = Some(keyboard);
+            assert!(reply_text(&request, &current).is_err());
+            for quiz in [false, true] {
+                let draft = PollDraft {
+                    question: "Вымышленный вопрос".into(),
+                    choices: vec!["Первый".into(), "Второй".into()],
+                    quiz: quiz.then(|| PollQuizDraft {
+                        correct: vec![0],
+                        solution: String::new(),
+                    }),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    validate_poll_reply(&request, &current, &draft).is_ok(),
+                    required.is_none_or(|expected| expected == quiz)
+                );
+                let mut stale = current.clone();
+                stale.id += 1;
+                assert!(validate_poll_reply(&request, &stale, &draft).is_err());
+                stale = current.clone();
+                stale.bot_markup = Some(BotMarkup::Hide { selective: false });
+                assert!(validate_poll_reply(&request, &stale, &draft).is_err());
+                stale = current.clone();
+                stale.topic = Some(100);
+                assert!(validate_poll_reply(&request, &stale, &draft).is_err());
+                assert!(
+                    validate_poll_reply(
+                        &BotReplyRequest {
+                            column: 10,
+                            ..request.clone()
+                        },
+                        &current,
+                        &draft
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
+    #[test]
+    fn metadata_changes_notify_without_invalidating_history_or_losing_other_status() {
+        let initial = crate::model::UpdateStatus {
+            revision: 11,
+            folders_revision: 22,
+            events_revision: 33,
+            bot_controls_revision: u64::MAX,
+            reconnecting: true,
+        };
+        let (changes, mut updates) = tokio::sync::watch::channel(initial);
+        let commands = types::UpdateBotCommands {
+            peer: types::PeerUser { user_id: 7 }.into(),
+            bot_id: 7,
+            commands: Vec::new(),
+        }
+        .into();
+        let menu = types::UpdateBotMenuButton {
+            bot_id: 8,
+            button: types::BotMenuButtonDefault {}.into(),
+        }
+        .into();
+        note_metadata_update(&changes, &commands);
+        assert!(updates.has_changed().unwrap());
+        assert_eq!(updates.borrow_and_update().bot_controls_revision, 0);
+        note_metadata_update(&changes, &menu);
+        assert!(updates.has_changed().unwrap());
+        let current = *updates.borrow_and_update();
+        assert_eq!(current.bot_controls_revision, 1);
+        assert_eq!(current.revision, initial.revision);
+        assert_eq!(current.folders_revision, initial.folders_revision);
+        assert_eq!(current.events_revision, initial.events_revision);
+        assert!(current.reconnecting);
+        note_metadata_update(&changes, &types::UpdatePtsChanged {}.into());
+        assert!(!updates.has_changed().unwrap());
+    }
+    #[test]
+    fn contact_button_projects_to_an_explicit_request_and_never_to_text() {
+        let raw: enums::ReplyMarkup = types::ReplyKeyboardMarkup {
+            resize: true,
+            single_use: true,
+            selective: false,
+            persistent: false,
+            force_reply: false,
+            placeholder: None,
+            rows: vec![
+                types::KeyboardButtonRow {
+                    buttons: vec![
+                        types::KeyboardButton {
+                            text: "Поделиться вымышленным контактом".into(),
+                            style: None,
+                            r#type: enums::ButtonType::RequestPhone,
+                        }
+                        .into(),
+                    ],
+                }
+                .into(),
+            ],
+        }
+        .into();
+        let request = crate::model::BotReplyRequest {
+            target: 7.into(),
+            message: 20,
+            row: 0,
+            column: 0,
+            keyboard: project_markup(Some(&raw)).unwrap(),
+        };
+        assert!(request.contact_request().is_ok());
+        let mut source = crate::demo::history(7).remove(0);
+        source.id = 20;
+        source.bot_markup = Some(request.keyboard.clone());
+        assert!(validate_reply_source(&request, &source).is_ok());
+        assert!(reply_text(&request, &source).is_err());
+        source.id += 1;
+        assert!(validate_reply_source(&request, &source).is_err());
     }
 }

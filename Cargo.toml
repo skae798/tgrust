@@ -12,7 +12,9 @@ adw = { package = "libadwaita", version = "0.8", features = ["v1_6"] }
 anyhow = "1"
 base64 = "0.22"
 bytes = "1"
+getrandom = "0.4"
 grammers-client = { version = "0.12", default-features = false, features = ["proxy"] }
+grammers-crypto = "0.12"
 grammers-session = "0.12"
 grammers-tl-types = { version = "0.12", features = ["impl-serde"] }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_16"] }
@@ -22,6 +24,7 @@ gstreamer-app = { version = "0.24", features = ["v1_24"] }
 gstreamer-pbutils = { version = "0.24", features = ["v1_24"] }
 gstreamer-video = { version = "0.24", features = ["v1_24"] }
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
+num-bigint = "0.5"
 qrcodegen = "1.8"
 rustix = { version = "1.1", features = ["fs"] }
 rlottie = { version = "0.5.4", default-features = false, features = ["vendor-telegram"] }
@@ -32,13 +35,14 @@ tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 url = "2.5.8"
+zeroize = "1.9"
 
 [profile.dev]
 debug = 0
 
 [workspace]
 resolver = "3"
-members = ["patches/grammers-client"]
+members = ["patches/grammers-client", "patches/grammers-session"]
 default-members = ["."]
 exclude = ["patches/grammers-mtsender", "patches/rlottie-sys"]
 
@@ -46,3 +50,4 @@ exclude = ["patches/grammers-mtsender", "patches/rlottie-sys"]
 rlottie-sys = { path = "patches/rlottie-sys" }
 grammers-client = { path = "patches/grammers-client" }
 grammers-mtsender = { path = "patches/grammers-mtsender" }
+grammers-session = { path = "patches/grammers-session" }

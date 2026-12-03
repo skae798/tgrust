@@ -29,5 +29,11 @@ fn finish(window: &gtk::Window, visible_dialog: impl Fn() -> Option<adw::Dialog>
     }
     assert!(!window.is_visible(), "Test window close was inhibited");
     // A never-presented toplevel can retain GTK's reference after close().
-    window.destroy();
+    // Only drop that reference when GTK still lists this test-owned window.
+    let windows = gtk::Window::toplevels();
+    let retained = (0..windows.n_items())
+        .any(|index| windows.item(index).and_downcast::<gtk::Window>().as_ref() == Some(window));
+    if retained {
+        window.destroy();
+    }
 }

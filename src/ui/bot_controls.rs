@@ -9,10 +9,10 @@ use crate::model::{
 pub(super) type LinkHook = Rc<dyn Fn(&str)>;
 
 pub(super) struct Pending {
-    token: Rc<()>,
-    request: BotCallbackRequest,
-    keyboard: glib::WeakRef<gtk::Box>,
-    cancel: Option<oneshot::Sender<()>>,
+    pub(super) token: Rc<()>,
+    pub(super) request: BotCallbackRequest,
+    pub(super) keyboard: glib::WeakRef<gtk::Box>,
+    pub(super) cancel: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Pending {
@@ -26,6 +26,24 @@ impl Drop for Pending {
 pub(super) struct Owned {
     token: Rc<()>,
     cancel: Option<oneshot::Sender<()>>,
+}
+impl Owned {
+    pub(super) fn start() -> (Self, Rc<()>, oneshot::Receiver<()>) {
+        let (cancel, cancelled) = oneshot::channel();
+        let token = Rc::new(());
+        (
+            Self {
+                token: token.clone(),
+                cancel: Some(cancel),
+            },
+            token,
+            cancelled,
+        )
+    }
+
+    pub(super) fn matches(&self, token: &Rc<()>) -> bool {
+        Rc::ptr_eq(&self.token, token)
+    }
 }
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -61,6 +79,8 @@ impl Ui {
                         message.bot_markup.as_ref() == Some(&pending.request.keyboard)
                     })
             });
+        drop(messages);
+        self.retain_bot_password_prompt();
     }
 
     pub(super) fn inline_bot_keyboard(
@@ -114,10 +134,12 @@ impl Ui {
                     BotButtonAction::Unsupported(kind) => {
                         Some(format!("Пока не поддерживается: {kind}"))
                     }
-                    BotButtonAction::Callback {
-                        requires_password: true,
-                        ..
-                    } => Some("Проверка облачного пароля для кнопки пока недоступна".to_owned()),
+                    BotButtonAction::RequestPoll { .. } => {
+                        Some("Запрос опроса доступен в личной клавиатуре бота".into())
+                    }
+                    BotButtonAction::RequestContact => {
+                        Some("Запрос контакта доступен в личной клавиатуре бота".into())
+                    }
                     _ => None,
                 };
                 if let Some(reason) = unavailable {
@@ -178,7 +200,34 @@ impl Ui {
             return;
         };
         match &button.action {
+            BotButtonAction::Callback {
+                requires_password: true,
+                ..
+            } => {
+                self.prompt_bot_password(
+                    keyboard,
+                    BotCallbackRequest {
+                        target,
+                        message: id,
+                        row,
+                        column,
+                        keyboard: snapshot.clone(),
+                    },
+                );
+            }
             BotButtonAction::Url(uri) => self.open_bot_link(uri),
+            BotButtonAction::UserProfile(user) if *user > 0 => {
+                self.open_bot_user_profile(
+                    *user,
+                    BotCallbackRequest {
+                        target,
+                        message: id,
+                        row,
+                        column,
+                        keyboard: snapshot.clone(),
+                    },
+                );
+            }
             BotButtonAction::CopyText(text) => {
                 gtk::prelude::WidgetExt::display(keyboard)
                     .clipboard()
@@ -295,6 +344,48 @@ impl Ui {
         });
     }
     pub(super) fn load_bot_commands(self: &Rc<Self>, chat: i64) {
+        let client = self.client.borrow().clone();
+        let demo = self.is_demo.get();
+        self.load_bot_commands_with(chat, async move {
+            let profile = if demo {
+                demo::peer_profile(chat).context("Бот недоступен")?
+            } else {
+                client
+                    .context("Нет подключения к Telegram")?
+                    .peer_profile(chat)
+                    .await?
+            };
+            anyhow::ensure!(
+                matches!(profile.kind, ChatKind::Bot | ChatKind::Group) && profile.id == chat,
+                "Бот больше недоступен"
+            );
+            Ok((profile.bot_commands, profile.bot_menu_kind))
+        });
+    }
+
+    pub(super) fn refresh_bot_controls(
+        self: &Rc<Self>,
+        previous: UpdateStatus,
+        current: UpdateStatus,
+    ) {
+        if current.bot_controls_revision != previous.bot_controls_revision
+            && let Some(target) = self.conversation()
+            && self
+                .chat_view(target.chat)
+                .is_some_and(|chat| matches!(chat.kind, ChatKind::Bot | ChatKind::Group))
+        {
+            self.load_bot_commands(target.chat);
+        }
+    }
+
+    pub(super) fn load_bot_commands_with(
+        self: &Rc<Self>,
+        chat: i64,
+        fetch: impl Future<Output = Result<(Vec<crate::model::BotCommand>, crate::model::BotMenuKind)>>
+        + Send
+        + 'static,
+    ) {
+        self.bot_menu_button.popdown();
         self.bot_menu_request.take();
         self.bot_menu_commands.borrow_mut().clear();
         self.update_bot_suggestions();
@@ -311,8 +402,6 @@ impl Ui {
         self.bot_menu_button
             .set_popover(Some(&crate::action_menu::popover(&loading)));
         self.update_send_button();
-        let client = self.client.borrow().clone();
-        let demo = self.is_demo.get();
         let generation = self.generation.get();
         let (cancel, cancelled) = oneshot::channel();
         let token = Rc::new(());
@@ -321,12 +410,6 @@ impl Ui {
             cancel: Some(cancel),
         }));
         self.job(async move {
-            let fetch = async move {
-                let profile = if demo { demo::peer_profile(chat).context("Бот недоступен")? }
-                    else { client.context("Нет подключения к Telegram")?.peer_profile(chat).await? };
-                anyhow::ensure!(matches!(profile.kind, ChatKind::Bot | ChatKind::Group) && profile.id == chat, "Бот больше недоступен");
-                Ok((profile.bot_commands, profile.bot_menu_kind))
-            };
             tokio::select! {
                 biased;
                 _ = cancelled => anyhow::bail!("Загрузка команд отменена"),
@@ -358,7 +441,8 @@ impl Ui {
                         let label = format!("{} · {}", command.name, command.description);
                         let button = crate::action_menu::button(&label, "system-run-symbolic");
                         button.set_widget_name(&format!("bot-command-{}", command.name.trim_start_matches('/')));
-                        button.set_sensitive(!ui.bot_send_requests.borrow().contains_key(&target));
+                        // The menu button gates pending sends and write access.
+                        // A child-level snapshot would stay disabled after ACK.
                         button.connect_clicked(glib::clone!(
                             #[weak] ui,
                             #[weak] popover,
@@ -532,12 +616,52 @@ impl SendAttempts {
 }
 
 impl Ui {
+    pub(super) fn bot_input_hint(&self) -> Option<String> {
+        let target = self.conversation()?;
+        if !self.bot_reply_toggle.is_visible() || !self.bot_reply_toggle.is_active() {
+            return None;
+        }
+        let source = self.bot_reply_source.borrow();
+        let (current, source) = source.as_ref()?;
+        if *current != target {
+            return None;
+        }
+        let placeholder = match source.bot_markup.as_ref()? {
+            BotMarkup::Reply { placeholder, .. } => placeholder,
+            BotMarkup::ForceReply { placeholder, .. }
+                if self
+                    .replies
+                    .borrow()
+                    .get(&target)
+                    .is_some_and(|reply| reply.id == source.id) =>
+            {
+                placeholder
+            }
+            _ => return None,
+        };
+        let text: String = placeholder
+            .as_ref()?
+            .chars()
+            .take(64)
+            .map(|ch| {
+                if ch.is_whitespace() || ch.is_control() {
+                    ' '
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
     pub(super) fn load_bot_reply(self: &Rc<Self>) {
         self.bot_reply_request.take();
         self.bot_reply_source.take();
         self.bot_reply_toggle.set_visible(false);
         self.bot_reply_toggle.set_active(false);
         self.bot_reply_scroll.set_visible(false);
+        self.update_composer_placeholder();
         let Some(target) = self.conversation() else {
             return;
         };
@@ -644,18 +768,7 @@ impl Ui {
                 && self.slow_mode_remaining(target.chat).is_none()
                 && !self.bot_send_requests.borrow().contains_key(&target),
         );
-        if let BotMarkup::Reply {
-            rows, placeholder, ..
-        } = &markup
-        {
-            if let Some(placeholder) = placeholder.as_ref().filter(|text| !text.is_empty()) {
-                let hint = gtk::Label::builder()
-                    .label(placeholder)
-                    .wrap(true)
-                    .css_classes(["dim-label"])
-                    .build();
-                self.bot_reply_panel.append(&hint);
-            }
+        if let BotMarkup::Reply { rows, .. } = &markup {
             for (r, items) in rows.iter().enumerate() {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
                 row.set_homogeneous(true);
@@ -677,6 +790,17 @@ impl Ui {
                     if let BotButtonAction::Unsupported(kind) = &item.action {
                         button.set_sensitive(false);
                         button.set_tooltip_text(Some(&format!("Пока не поддерживается: {kind}")));
+                    }
+                    if matches!(
+                        item.action,
+                        BotButtonAction::RequestPoll { .. } | BotButtonAction::RequestContact
+                    ) && !self
+                        .chat_view(target.chat)
+                        .is_some_and(|chat| chat.kind == ChatKind::Bot)
+                    {
+                        button.set_sensitive(false);
+                        button
+                            .set_tooltip_text(Some("Запрос доступен только в личном чате с ботом"));
                     }
                     let request = BotReplyRequest {
                         target,
@@ -706,8 +830,21 @@ impl Ui {
                                 return;
                             };
                             let item = &rows[request.row][request.column];
-                            if current && item.action == BotButtonAction::SendText {
-                                ui.send_bot_text(target, item.text.clone(), Some(request.clone()));
+                            if current {
+                                match item.action {
+                                    BotButtonAction::SendText => ui.send_bot_text(
+                                        target,
+                                        item.text.clone(),
+                                        Some(request.clone()),
+                                    ),
+                                    BotButtonAction::RequestPoll { .. } => {
+                                        ui.create_poll_request(Some(request.clone()))
+                                    }
+                                    BotButtonAction::RequestContact => {
+                                        ui.share_bot_contact(request.clone())
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     ));
@@ -715,13 +852,8 @@ impl Ui {
                 }
                 self.bot_reply_panel.append(&row);
             }
-        } else if let BotMarkup::ForceReply { placeholder, .. } = &markup {
-            let button = gtk::Button::with_label(
-                placeholder
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or("Ответить боту"),
-            );
+        } else if let BotMarkup::ForceReply { .. } = &markup {
+            let button = gtk::Button::with_label("Ответить боту");
             let reply = crate::model::Reply {
                 id: source.id,
                 preview: source.reply_preview(),
@@ -753,6 +885,49 @@ impl Ui {
             .insert(target, (source.id, markup, open));
         self.bot_reply_panel.set_visible(true);
         self.bot_reply_scroll.set_visible(visible && open);
+        self.update_composer_placeholder();
+    }
+
+    pub(super) fn validate_demo_bot_poll(
+        &self,
+        request: &BotReplyRequest,
+        draft: &crate::model::PollDraft,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.chat_view(request.target.chat)
+                .is_some_and(|chat| chat.kind == ChatKind::Bot),
+            "Опрос по кнопке доступен только в личном чате с ботом"
+        );
+        let histories = self.demo_messages.borrow();
+        let current = histories
+            .get(&request.target.chat)
+            .and_then(|history| {
+                history
+                    .iter()
+                    .filter(|message| {
+                        message.topic == request.target.topic && is_reply_source(message)
+                    })
+                    .max_by_key(|message| message.id)
+            })
+            .context("Клавиатура ответов больше недоступна")?;
+        anyhow::ensure!(
+            current.id == request.message && current.bot_markup.as_ref() == Some(&request.keyboard),
+            "Клавиатура бота изменилась. Откройте её снова"
+        );
+        request.validate_poll_kind(draft)
+    }
+
+    pub(super) fn consume_bot_reply_source(&self, request: &BotReplyRequest) {
+        let same = self
+            .bot_reply_visibility
+            .borrow()
+            .get(&request.target)
+            .is_some_and(|(id, keyboard, _)| {
+                *id == request.message && keyboard == &request.keyboard
+            });
+        if same {
+            self.consume_bot_reply(request.target);
+        }
     }
 
     pub(super) fn consume_bot_reply(&self, target: Conversation) {
@@ -915,5 +1090,74 @@ impl Ui {
         }
         self.bot_suggestion_scroll
             .set_visible(self.bot_suggestions.first_child().is_some());
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::super::bot_tests::{named, scene, settle};
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated graphical display"]
+    fn metadata_reload_during_a_send_keeps_commands_usable_after_acknowledgement() {
+        gtk::test_synced(|| {
+            let (window, ui, _) = scene("io.github.skae798.tgrust.BotMetadataPendingSend");
+            settle(|| ui.bot_menu_request.borrow().is_none());
+            let target = Conversation::from(7);
+            let (cancel, _cancelled) = oneshot::channel();
+            ui.bot_send_requests.borrow_mut().insert(
+                target,
+                Owned {
+                    token: Rc::new(()),
+                    cancel: Some(cancel),
+                },
+            );
+            ui.update_send_button();
+            assert!(!ui.bot_menu_button.is_sensitive());
+            ui.refresh_bot_controls(
+                UpdateStatus::default(),
+                UpdateStatus {
+                    bot_controls_revision: 1,
+                    ..Default::default()
+                },
+            );
+            settle(|| ui.bot_menu_request.borrow().is_none());
+            let menu = ui.bot_menu_button.popover().unwrap();
+            let command = named(menu.upcast_ref(), "bot-command-help")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            assert!(!command.is_sensitive());
+            ui.bot_send_requests.borrow_mut().remove(&target);
+            ui.update_send_button();
+            assert!(ui.bot_menu_button.is_sensitive());
+            assert!(
+                command.is_sensitive(),
+                "A refreshed command stayed disabled after the pending send completed"
+            );
+            ui.bot_menu_button.popup();
+            settle(|| menu.is_mapped());
+            assert!(command.grab_focus());
+            command.emit_clicked();
+            settle(|| {
+                ui.bot_send_requests.borrow().is_empty()
+                    && ui
+                        .messages
+                        .borrow()
+                        .values()
+                        .any(|message| message.outgoing && message.text == "/help")
+            });
+            assert_eq!(
+                ui.messages
+                    .borrow()
+                    .values()
+                    .filter(|message| message.outgoing && message.text == "/help")
+                    .count(),
+                1
+            );
+            assert_eq!(editor_text(&ui.input.buffer()).text, "Несвязанный черновик");
+            window.close();
+        });
     }
 }

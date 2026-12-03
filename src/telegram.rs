@@ -1,14 +1,20 @@
 mod admin_log;
 mod admin_log_copy;
+mod bot_contact;
 mod bot_controls;
+mod bot_password;
+mod bot_profiles;
 mod chat_addresses;
 mod chat_export;
 mod create_chat;
 mod desktop_notifications;
 pub(crate) mod history_updates;
 mod history_window;
+mod message_actions;
 pub(crate) mod playback_chunk;
 mod poll_voters;
+mod reply_previews;
+mod sender_moderation;
 pub(crate) use desktop_notifications::NotificationFilter;
 use desktop_notifications::{PendingNotification, notification_for};
 mod forum_management;
@@ -24,6 +30,7 @@ use invite_members::invite_restricted;
 mod poll_timing;
 
 mod poll_answers;
+mod poll_attachments;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -131,6 +138,7 @@ pub struct Telegram {
     chat_authors: StdMutex<HashMap<PeerId, ChatAuthor>>,
     changes: watch::Sender<UpdateStatus>,
     history_changes: StdMutex<history_updates::State>,
+    reply_previews: StdMutex<reply_previews::Cache>,
     image_downloads: Semaphore,
     stickers: StdMutex<stickers::StickerCache>,
     sticker_settings: Mutex<()>,
@@ -224,6 +232,7 @@ impl Telegram {
                 chat_authors: StdMutex::new(HashMap::new()),
                 changes,
                 history_changes: StdMutex::default(),
+                reply_previews: StdMutex::default(),
                 image_downloads: Semaphore::new(4),
                 stickers: StdMutex::new(stickers::StickerCache::default()),
                 sticker_settings: Mutex::new(()),
@@ -495,6 +504,7 @@ impl Telegram {
                 Ok(update) => {
                     retry_delay = Duration::from_secs(1);
                     self.record_history_change(&update, own);
+                    bot_controls::note_metadata_update(&self.changes, update.raw());
                     if let Update::NewMessage(message) = &update {
                         let message: &TelegramMessage = message;
                         if let Some(target) = poll_answers::changed_poll(&message.raw) {
@@ -528,6 +538,7 @@ impl Telegram {
                             | enums::Update::PeerSettings(_)
                     ) {
                         self.contacts_revision.fetch_add(1, Ordering::Relaxed);
+                        self.reply_previews.lock().unwrap().clear();
                     }
                     if matches!(
                         update,
@@ -549,6 +560,9 @@ impl Telegram {
                             | enums::Update::Channel(_)
                     ) {
                         self.invalidate_views();
+                    }
+                    if matches!(update.raw(), enums::Update::Channel(_)) {
+                        self.reply_previews.lock().unwrap().clear();
                     }
                     if matches!(
                         update.raw(),
@@ -641,7 +655,7 @@ impl Telegram {
         self.history_changes
             .lock()
             .unwrap()
-            .publish(crate::model::ReceivedChange::Poll(update));
+            .publish(crate::model::ReceivedChange::Poll(Box::new(update)));
         self.changes
             .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
     }
@@ -650,7 +664,7 @@ impl Telegram {
         use crate::model::ReceivedChange;
         let mut state = self.history_changes.lock().unwrap();
         if state.poll_response_is_current(chat, id, poll, from) {
-            state.publish(ReceivedChange::Poll(update));
+            state.publish(ReceivedChange::Poll(Box::new(update)));
         } else {
             // The RPC snapshot has no ordering information relative to a pushed
             // result. Keep the received state and request fresh metadata instead.
@@ -935,29 +949,7 @@ impl Telegram {
                     id: reference.into(),
                 })
                 .await?;
-            let enums::UserFull::Full(full) = result.full_user;
-            ensure!(
-                Some(full.id) == reference.id.bare_id(),
-                "Telegram вернул другой профиль"
-            );
-            let raw = result
-                .users
-                .into_iter()
-                .find(|user| user.id() == full.id)
-                .context("Профиль пользователя недоступен")?;
-            let peer = Peer::User(grammers_client::peer::User::from_raw(&self.client, raw));
-            let mut profile = peer_profile_view(&peer)?;
-            if !matches!(&peer, Peer::User(user) if user.deleted()) {
-                profile.about = full.about.unwrap_or_default();
-                profile.blocked = (!profile.is_self).then_some(full.blocked);
-                if profile.kind == ChatKind::Bot {
-                    profile.bot_menu_kind =
-                        bot_controls::menu_kind(full.id, full.bot_info.as_ref());
-                    profile.bot_commands = bot_commands(full.id, full.bot_info);
-                }
-            }
-            ensure!(profile.id == id, "Telegram вернул другой профиль");
-            return Ok(profile);
+            return self.user_profile_result(id, result);
         }
         let result = self.full_chat(reference).await?;
         let infos = match &result.full_chat {
@@ -1016,6 +1008,28 @@ impl Telegram {
             enums::ChatFull::CommunityFull(full) => profile.about = full.about,
         }
         ensure!(profile.id == id, "Telegram вернул другой чат");
+        Ok(profile)
+    }
+
+    fn user_profile_result(&self, id: i64, result: types::users::UserFull) -> Result<PeerProfile> {
+        let enums::UserFull::Full(full) = result.full_user;
+        ensure!(full.id == id, "Telegram вернул другой профиль");
+        let raw = result
+            .users
+            .into_iter()
+            .find(|user| user.id() == full.id)
+            .context("Профиль пользователя недоступен")?;
+        let peer = Peer::User(grammers_client::peer::User::from_raw(&self.client, raw));
+        let mut profile = peer_profile_view(&peer)?;
+        if !matches!(&peer, Peer::User(user) if user.deleted()) {
+            profile.about = full.about.unwrap_or_default();
+            profile.blocked = (!profile.is_self).then_some(full.blocked);
+            if profile.kind == ChatKind::Bot {
+                profile.bot_menu_kind = bot_controls::menu_kind(full.id, full.bot_info.as_ref());
+                profile.bot_commands = bot_commands(full.id, full.bot_info);
+            }
+        }
+        ensure!(profile.id == id, "Telegram вернул другой профиль");
         Ok(profile)
     }
 
@@ -2565,22 +2579,30 @@ impl Telegram {
         if ids.is_empty() {
             return;
         }
-        let Ok(Ok(originals)) = tokio::time::timeout(
-            Duration::from_secs(3),
-            self.client.get_messages_by_id(peer, &ids),
-        )
-        .await
-        else {
-            return;
-        };
-        self.resolve_chat_authors(peer, originals.iter().flatten())
-            .await;
-        let previews: HashMap<_, _> = originals.into_iter().flatten()
-            .filter(|message| matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_none()))
-            .map(|message| {
-                let original = self.message_view(&message, self_id, profile);
-                (original.id, original.reply_preview())
-            }).collect();
+        let chat = peer.id.bot_api_dialog_id();
+        let revision = chat.map_or_else(HistoryRevision::default, |id| self.history_revision(id));
+        let previews = reply_previews::resolve(
+            &self.reply_previews,
+            chat,
+            revision,
+            ids,
+            Instant::now(),
+            |ids| async move {
+                let originals = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.client.get_messages_by_id(peer, &ids),
+                ).await.ok()?.ok()?;
+                self.resolve_chat_authors(peer, originals.iter().flatten()).await;
+                let previews = originals.into_iter().flatten()
+                    .filter(|message| matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_none()))
+                    .filter_map(|message| {
+                        let original = self.message_view(&message, self_id, profile);
+                        reply_previews::preview(&original)
+                    }).collect();
+                Some(previews)
+            },
+            || chat.map_or_else(HistoryRevision::default, |id| self.history_revision(id)),
+        ).await;
         for message in messages {
             if let Some(original) = message.reply_to.and_then(|id| previews.get(&id)) {
                 let preview = message
@@ -2669,8 +2691,26 @@ impl Telegram {
         random_id: i64,
         topic: Option<i32>,
     ) -> Result<Option<Message>> {
+        self.send_poll_inner(
+            crate::model::Conversation { chat, topic },
+            draft,
+            random_id,
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn send_poll_inner(
+        &self,
+        target: crate::model::Conversation,
+        draft: PollDraft,
+        random_id: i64,
+        reply_to: Option<i32>,
+        bot_request: Option<&crate::model::BotReplyRequest>,
+    ) -> Result<Option<Message>> {
         let poll = draft.validate()?;
-        let peer = self.peer(chat).await?;
+        let peer = self.peer(target.chat).await?;
         validate_poll_target(&poll, peer.id.kind())?;
         let max_seconds = self.poll_close_limit(poll.deadline.is_some()).await;
         // Reject an invalid deadline before upload, then check it again afterwards.
@@ -2680,6 +2720,11 @@ impl Telegram {
         let attachment = self
             .upload_poll_attachment(peer, poll.attached_media.as_ref())
             .await?;
+        if poll.attached_media.is_some()
+            && let Some(request) = bot_request
+        {
+            self.validate_bot_poll(request, &poll).await?;
+        }
         let (close_period, close_date) =
             poll.close_fields(crate::model::unix_now(), max_seconds)?;
         let media = poll_media(poll, random_id, close_period, close_date, attachment);
@@ -2690,7 +2735,8 @@ impl Telegram {
                 InputMessage::new()
                     .media(media)
                     .random_id(random_id)
-                    .forum_topic(topic),
+                    .reply_to(reply_to)
+                    .forum_topic(target.topic),
             )
             .await;
         match message {
@@ -3025,6 +3071,23 @@ impl Telegram {
     }
 
     pub async fn photo_preview(&self, chat: i64, id: i32) -> Result<Vec<u8>> {
+        self.photo_preview_at(chat, id, None).await
+    }
+
+    pub async fn poll_photo_preview(
+        &self,
+        request: &crate::model::PollMediaRequest,
+    ) -> Result<Vec<u8>> {
+        self.photo_preview_at(request.target.chat, request.message, Some(request))
+            .await
+    }
+
+    async fn photo_preview_at(
+        &self,
+        chat: i64,
+        id: i32,
+        request: Option<&crate::model::PollMediaRequest>,
+    ) -> Result<Vec<u8>> {
         let peer = self.peer(chat).await?;
         let mut previous = None;
         for attempt in 0..2 {
@@ -3032,7 +3095,13 @@ impl Telegram {
                 .message_by_id(peer, id)
                 .await?
                 .context("Сообщение больше недоступно")?;
-            let Some((Media::Photo(photo), _)) = attachment(&message) else {
+            let selected = match request {
+                Some(request) => poll_attachments::select(&message.raw, request, true)?,
+                None => attachment(&message)
+                    .map(|(media, _)| media)
+                    .context("Фотография больше недоступна")?,
+            };
+            let Media::Photo(photo) = selected else {
                 bail!("Фотография больше недоступна");
             };
             let identity = photo.id();
@@ -3204,9 +3273,20 @@ impl Telegram {
         let Some(message) = self.message_by_id(peer, id).await? else {
             return Ok(());
         };
+        ensure!(
+            message.id() == id && message.peer_id() == peer.id && id > 0,
+            "Источник сообщения изменился"
+        );
         let self_id = self.self_id().await?;
         ensure!(
-            can_delete(&message, self_id),
+            can_delete(&message, self_id)
+                && (message.outgoing() || Some(peer.id) == self_id || {
+                    let full = self.full_chat(peer).await?;
+                    full.chats.iter().any(|chat| {
+                        Peer::from_raw(&self.client, chat.clone()).id() == peer.id
+                            && message_actions::can_delete_others(chat)
+                    })
+                }),
             "Это сообщение нельзя удалить"
         );
         self.client.delete_messages(peer, &[id]).await?;
@@ -4224,6 +4304,10 @@ fn message_view(
                 }
                 .to_owned()
             }),
+        sender_peer: message
+            .sender_id()
+            .filter(|id| id.kind() == PeerKind::User)
+            .and_then(PeerId::bot_api_dialog_id),
         sender_avatar: author.and_then(|author| author.avatar),
         self_authored: chat_author.is_none()
             && (matches!(message.sender(), Some(Peer::User(user)) if user.is_self())
@@ -4261,6 +4345,7 @@ fn message_view(
         reply_preview,
         can_reply: matches!(message.raw, enums::Message::Message(_)),
         can_edit: can_edit_text(message),
+        can_moderate_sender: message_actions::can_moderate_sender(message, self_id),
         can_delete: can_delete(message, self_id),
         can_forward: can_forward(message),
         forwarded: matches!(&message.raw, enums::Message::Message(raw) if raw.fwd_from.is_some()),
@@ -4409,6 +4494,10 @@ fn poll_definition(raw: &types::Poll) -> Poll {
                     chosen: false,
                     correct: false,
                     addition: poll_answers::answer_addition(answer),
+                    media: answer
+                        .media
+                        .as_ref()
+                        .map(|raw| Arc::new(poll_attachments::project(raw))),
                 })
             })
             .collect(),
@@ -4422,6 +4511,7 @@ fn poll_definition(raw: &types::Poll) -> Poll {
         shuffle_answers: raw.shuffle_answers,
         total: None,
         solution: None,
+        solution_media: None,
         closes_at: raw.close_date.filter(|date| *date > 0).map(i64::from),
     }
 }
@@ -4460,6 +4550,10 @@ fn poll_results(
             .solution
             .as_ref()
             .map(|text| quote_preview(text, raw.solution_entities.as_deref().unwrap_or_default())),
+        solution_media: raw
+            .solution_media
+            .as_ref()
+            .map(|raw| Arc::new(poll_attachments::project(raw))),
         partial: raw.min,
     }
 }
@@ -4529,7 +4623,10 @@ fn can_delete(message: &TelegramMessage, self_id: Option<PeerId>) -> bool {
     matches!(message.raw, enums::Message::Message(_))
         && (message.outgoing()
             || Some(message.peer_id()) == self_id
-            || matches!(message.peer(), Some(Peer::User(user)) if user.is_self()))
+            || matches!(message.peer(), Some(Peer::User(user)) if user.is_self())
+            || message
+                .peer()
+                .is_some_and(message_actions::peer_can_delete_others))
 }
 
 fn reaction_counts(message: &TelegramMessage) -> &[enums::ReactionCount] {
@@ -4777,6 +4874,12 @@ fn message_text(message: &TelegramMessage) -> String {
         }
     } else if let Some(sticker) = stickers::message_sticker(message) {
         sticker.label()
+    } else if let Some(Media::Contact(contact)) = message.media() {
+        crate::model::contact_text(
+            &contact.raw.first_name,
+            &contact.raw.last_name,
+            &contact.raw.phone_number,
+        )
     } else if let Some(Media::Poll(raw)) = message.media() {
         let kind = if raw.raw.quiz {
             "Викторина"

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::{
@@ -25,6 +26,8 @@ pub const OWN_AVATAR: Avatar = Avatar {
 pub const FILE_NAME: &str = "заметки.txt";
 pub const FILE_CONTENT: &str = "Подготовить макеты, согласовать сроки и проверить сборку.\n";
 pub const SAMPLE_QUIZ_ID: i32 = 1;
+pub const POLL_MEDIA_ID: i32 = 74;
+pub const POLL_MEDIA_VOTE_ID: i32 = 75;
 pub const SLOW_MODE_GROUP: i64 = 8;
 pub const MODERATION_GROUP: i64 = 9;
 pub const FORUM_CHAT: i64 = 14;
@@ -42,13 +45,7 @@ pub fn chats() -> Vec<Chat> {
         (2, "Избранное", "Проверить сборку на ноутбуке", 0, false),
         (3, "Новости проекта", "Опубликован план на неделю", 0, true),
         (5, "Демомедиа", "Видео и аудио", 0, false),
-        (
-            6,
-            "Демоопросы",
-            "Опрос · Когда открыть обсуждение проекта?",
-            0,
-            false,
-        ),
+        (6, "Демоопросы", "Опрос · Открытый опрос с медиа", 0, false),
         (7, "Бот проекта", "Доступные команды проекта", 0, false),
         (
             SLOW_MODE_GROUP,
@@ -745,8 +742,12 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>, epoch: i6
             .then(|| {
                 let date = i32::try_from(now - (44 - id) * 60).unwrap_or_default();
                 let deleted_text = (id == 41).then(|| {
-                    let text = details.clone().unwrap_or_default();
+                    let text = format!(
+                        "{}\n\nАвтор сообщения: Мария",
+                        details.clone().unwrap_or_default()
+                    );
                     crate::model::DeletedTextCopy {
+                        original_sender: Some(7),
                         target: chat.into(),
                         event: id,
                         message: 1000 + id as i32,
@@ -1237,9 +1238,11 @@ pub fn history(chat: i64) -> Vec<Message> {
             self_authored: false,
             outgoing: false,
             can_edit: false,
+            can_moderate_sender: false,
             can_delete: false,
             can_close_poll: false,
             sender: "Анна".into(),
+            sender_peer: None,
             sender_avatar: None,
             ..template.clone()
         };
@@ -1319,7 +1322,13 @@ pub fn history(chat: i64) -> Vec<Message> {
             poll: Some(poll),
             ..meeting.clone()
         };
-        return vec![quiz, meeting, public];
+        return vec![
+            quiz,
+            meeting,
+            public,
+            poll_media_sample(),
+            poll_media_vote_sample(),
+        ];
     }
     let today = now();
     let samples = match chat {
@@ -1381,6 +1390,11 @@ pub fn history(chat: i64) -> Vec<Message> {
             id: index as i32 + if chat == 1 { 81 } else { 1 },
             topic: None,
             sender: sender.to_owned(),
+            sender_peer: match sender {
+                "Анна" => Some(10),
+                "Мария" => Some(12),
+                _ => None,
+            },
             sender_avatar: if outgoing {
                 Some(OWN_AVATAR)
             } else {
@@ -1448,7 +1462,8 @@ pub fn history(chat: i64) -> Vec<Message> {
             reply_preview: None,
             can_reply: true,
             can_edit: outgoing && attachment.is_none(),
-            can_delete: outgoing || chat == 2,
+            can_moderate_sender: !outgoing && chat == MODERATION_GROUP,
+            can_delete: outgoing || chat == 2 || chat == MODERATION_GROUP,
             can_close_poll: false,
             can_forward: true,
             forwarded: false,
@@ -1497,16 +1512,41 @@ pub fn history(chat: i64) -> Vec<Message> {
                         BotButtonAction::Url("https://example.org".into()),
                     ),
                 ],
+                vec![button("Профиль Анны", BotButtonAction::UserProfile(10))],
+                vec![button(
+                    "Подтвердить паролем",
+                    BotButtonAction::Callback {
+                        data: vec![0, 255, 3],
+                        requires_password: true,
+                    },
+                )],
             ],
         });
         let mut keyboard = messages[0].clone();
         keyboard.id = 2;
         keyboard.text = "Можно выбрать текстовый ответ; ваш черновик сохранится".into();
         keyboard.bot_markup = Some(BotMarkup::Reply {
-            rows: vec![vec![
-                button("Статус", BotButtonAction::SendText),
-                button("Помощь", BotButtonAction::SendText),
-            ]],
+            rows: vec![
+                vec![
+                    button("Статус", BotButtonAction::SendText),
+                    button("Помощь", BotButtonAction::SendText),
+                ],
+                vec![
+                    button("Создать опрос", BotButtonAction::RequestPoll { quiz: None }),
+                    button(
+                        "Викторина",
+                        BotButtonAction::RequestPoll { quiz: Some(true) },
+                    ),
+                ],
+                vec![button(
+                    "Обычный опрос",
+                    BotButtonAction::RequestPoll { quiz: Some(false) },
+                )],
+                vec![button(
+                    "Поделиться контактом",
+                    BotButtonAction::RequestContact,
+                )],
+            ],
             resize: true,
             single_use: false,
             selective: false,
@@ -1641,6 +1681,84 @@ pub fn history(chat: i64) -> Vec<Message> {
     messages
 }
 
+pub fn poll_media_sample() -> Message {
+    use crate::model::{PollMedia, PollQuizDraft};
+    let mut message = poll_message(
+        POLL_MEDIA_ID,
+        PollDraft {
+            question: "Медиа в вариантах и пояснении".into(),
+            choices: vec!["Фото".into(), "Видео".into()],
+            quiz: Some(PollQuizDraft {
+                correct: vec![0],
+                solution: "Фото — правильный ответ.".into(),
+            }),
+            ..PollDraft::default()
+        },
+    );
+    message.sender = "Анна".into();
+    message.self_authored = false;
+    message.outgoing = false;
+    message.can_delete = false;
+    message.can_close_poll = false;
+    let photo = |id| PollMedia {
+        identity: Some(AttachmentThumbnail::Photo(id)),
+        name: format!("sample-{id}.png"),
+        photo: true,
+        playback: None,
+        dimensions: Some((96, 64)),
+        thumbnail: Some(AttachmentThumbnail::Photo(id)),
+        spoiler: false,
+        timed: false,
+    };
+    let poll = message.poll.as_mut().unwrap();
+    poll.creator = false;
+    poll.closed = true;
+    poll.total = Some(5);
+    poll.choices[0].correct = true;
+    poll.choices[0].votes = Some(3);
+    poll.choices[0].media = Some(Arc::new(photo(7401)));
+    poll.choices[1].votes = Some(2);
+    poll.choices[1].media = Some(Arc::new(PollMedia {
+        identity: Some(AttachmentThumbnail::Document(7402)),
+        name: "sample-video.webm".into(),
+        photo: false,
+        playback: Some(PlayableMedia::Video {
+            width: 960,
+            height: 540,
+            duration: Some(8),
+            size: include_bytes!("../data/demo-video.webm").len() as u64,
+        }),
+        dimensions: Some((960, 540)),
+        thumbnail: None,
+        spoiler: false,
+        timed: false,
+    }));
+    poll.solution = Some("Фото — правильный ответ.".into());
+    poll.solution_media = Some(Arc::new(photo(7403)));
+    message
+}
+
+pub fn poll_media_vote_sample() -> Message {
+    let mut message = poll_media_sample();
+    message.id = POLL_MEDIA_VOTE_ID;
+    let poll = message.poll.as_mut().unwrap();
+    poll.id = i64::from(POLL_MEDIA_VOTE_ID);
+    poll.question = "Открытый опрос с медиа".into();
+    poll.closed = false;
+    poll.quiz = false;
+    poll.revoting_disabled = false;
+    poll.shuffle_answers = true;
+    poll.total = Some(0);
+    poll.solution = None;
+    poll.solution_media = None;
+    for choice in &mut poll.choices {
+        choice.correct = false;
+        choice.chosen = false;
+        choice.votes = Some(0);
+    }
+    message
+}
+
 pub fn sample_quiz() -> PollDraft {
     PollDraft {
         question: "Какой день идёт после вторника?".into(),
@@ -1663,6 +1781,7 @@ pub fn poll_message(id: i32, draft: PollDraft) -> Message {
         id,
         topic: None,
         sender: OWN_NAME.into(),
+        sender_peer: None,
         sender_avatar: Some(OWN_AVATAR),
         self_authored: true,
         timestamp,
@@ -1683,6 +1802,7 @@ pub fn poll_message(id: i32, draft: PollDraft) -> Message {
         reply_preview: None,
         can_reply: true,
         can_edit: false,
+        can_moderate_sender: false,
         can_delete: true,
         can_close_poll: true,
         can_forward: true,

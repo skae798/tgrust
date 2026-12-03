@@ -127,6 +127,12 @@ fn profile_and_member_menus_keep_actions_readable_and_keyboard_accessible() {
         ui.open_chat_profile();
         let profile = ui.profile_dialog.upgrade().unwrap();
         settle(|| menu(&profile, "Действия группы").is_some_and(|menu| menu.is_visible()));
+        for command in demo::peer_profile(1).unwrap().bot_commands {
+            assert!(
+                find_button(&profile, &command.name).is_none(),
+                "Commands are displayed in group information"
+            );
+        }
         let actions = menu(&profile, "Действия группы").unwrap();
         settle(|| actions.is_mapped() && actions.width() > 0);
         assert!(actions.grab_focus());
@@ -297,10 +303,53 @@ fn profile_and_member_menus_keep_actions_readable_and_keyboard_accessible() {
         settle(|| window.visible_dialog().is_none() && own.root().is_none());
         ui.open_profile(7);
         let bot = ui.profile_dialog.upgrade().unwrap();
-        let command = demo::peer_profile(7).unwrap().bot_commands[0].name.clone();
-        settle(|| find_button(&bot, &command).is_some());
-        button(&bot, &command).emit_clicked();
-        settle(|| ui.selection.get() == Some(7) && editor_text(&ui.input.buffer()).text == command);
+        let info = demo::peer_profile(7).unwrap();
+        settle(|| {
+            widgets(&bot).iter().any(|widget| {
+                widget
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == info.title)
+            })
+        });
+        for command in &info.bot_commands {
+            assert!(
+                find_button(&bot, &command.name).is_none(),
+                "Commands are displayed in bot information"
+            );
+        }
+        assert!(!widgets(&bot).iter().any(|widget| {
+            widget
+                .downcast_ref::<adw::PreferencesGroup>()
+                .is_some_and(|group| group.title().as_str() == "Команды бота")
+        }));
+        bot.close();
+        settle(|| window.visible_dialog().is_none() && bot.root().is_none());
+        assert_eq!(ui.selection.get(), Some(1));
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Сохранить черновик");
+        ui.show_chat(7, None);
+        ui.input.buffer().set_text("Черновик бота");
+        settle(|| {
+            ui.bot_menu_request.borrow().is_none() && !ui.bot_menu_commands.borrow().is_empty()
+        });
+        ui.bot_menu_button.popup();
+        let commands = ui.bot_menu_button.popover().unwrap();
+        settle(|| commands.is_mapped());
+        let command = &info.bot_commands[0];
+        let send = button(
+            &commands,
+            &format!("{} · {}", command.name, command.description),
+        );
+        assert!(send.grab_focus());
+        send.emit_clicked();
+        settle(|| {
+            ui.bot_send_requests.borrow().is_empty()
+                && ui
+                    .messages
+                    .borrow()
+                    .values()
+                    .any(|message| message.outgoing && message.text == command.name)
+        });
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик бота");
         ui.show_chat(1, None);
         assert_eq!(editor_text(&ui.input.buffer()).text, "Сохранить черновик");
         window.close();

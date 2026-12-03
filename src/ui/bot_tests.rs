@@ -1,7 +1,7 @@
 use super::*;
 
 #[track_caller]
-fn settle(mut ready: impl FnMut() -> bool) {
+pub(super) fn settle(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ready() && Instant::now() < deadline {
         glib::MainContext::default().iteration(false);
@@ -24,7 +24,7 @@ fn capture(window: &adw::ApplicationWindow, ui: &Ui, name: &str) {
     super::menu_tests::snapshot(window, name);
 }
 
-fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+pub(super) fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
     if widget.widget_name() == name {
         return Some(widget.clone());
     }
@@ -38,7 +38,7 @@ fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
     None
 }
 
-fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>, gtk::Widget) {
+pub(super) fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>, gtk::Widget) {
     let app = crate::application(true);
     app.set_application_id(Some(id));
     app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
@@ -355,6 +355,301 @@ fn reply_message(id: i32, single_use: bool) -> Message {
         placeholder: Some("Выберите действие".into()),
     });
     message
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_input_hint_follows_keyboard_reply_target_and_write_permissions() {
+    use crate::model::BotMarkup;
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotInputHint");
+        settle(|| ui.bot_reply_request.borrow().is_none());
+        let target = Conversation::from(7);
+        let source = reply_message(20, true);
+        ui.demo_messages
+            .borrow_mut()
+            .entry(7)
+            .or_insert_with(|| demo::history(7))
+            .push(source.clone());
+        ui.messages.borrow_mut().insert(20, source.clone());
+        ui.apply_bot_reply(target, source);
+        ui.input.buffer().set_text("");
+        ui.bot_reply_toggle.set_active(true);
+        assert!(ui.input_placeholder.is_visible());
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+        ui.bot_reply_toggle.set_active(false);
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        ui.bot_reply_toggle.set_active(true);
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+        ui.input.buffer().set_text("Сохранить черновик");
+        assert!(!ui.input_placeholder.is_visible());
+        ui.set_chat_writability(false);
+        assert_eq!(ui.input_placeholder.text(), "Канал только для чтения");
+        ui.set_chat_writability(true);
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Сохранить черновик");
+        ui.input.buffer().set_text("");
+        named(&root, "bot-reply-20-0-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        settle(|| ui.bot_send_requests.borrow().is_empty() && !ui.bot_reply_toggle.is_active());
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        ui.bot_reply_toggle.set_active(true);
+        assert_eq!(ui.input_placeholder.text(), "Выберите действие");
+
+        let mut source = reply_message(21, true);
+        source.bot_markup = Some(BotMarkup::ForceReply {
+            single_use: true,
+            selective: false,
+            placeholder: Some("Уточните ответ".into()),
+        });
+        ui.apply_bot_reply(target, source.clone());
+        ui.replies.borrow_mut().remove(&target);
+        ui.update_send_button();
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        let reply = find_control(&ui.bot_reply_panel, &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Ответить боту")
+        })
+        .unwrap();
+        assert!(reply.grab_focus());
+        reply.emit_clicked();
+        assert_eq!(ui.replies.borrow()[&target].id, 21);
+        assert_eq!(ui.input_placeholder.text(), "Уточните ответ");
+        ui.replies.borrow_mut().remove(&target);
+        ui.update_send_button();
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+
+        let mut source = reply_message(22, false);
+        if let Some(BotMarkup::Reply { placeholder, .. }) = &mut source.bot_markup {
+            *placeholder = Some(format!("<b>Текст</b>\n{}", "Длинный".repeat(40)));
+        }
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&7)
+            .unwrap()
+            .push(source.clone());
+        ui.messages.borrow_mut().insert(22, source.clone());
+        ui.apply_bot_reply(target, source);
+        ui.update_send_button();
+        assert!(ui.input_placeholder.text().starts_with("<b>Текст</b> "));
+        assert!(ui.input_placeholder.text().chars().count() <= 64);
+        assert_eq!(
+            ui.input_placeholder.ellipsize(),
+            gtk::pango::EllipsizeMode::End
+        );
+        let long_hint = ui.input_placeholder.text();
+        ui.apply_bot_reply(target, reply_message(20, false));
+        assert_eq!(ui.input_placeholder.text(), long_hint);
+        ui.show_chat(1, None);
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        ui.show_chat(7, None);
+        settle(|| ui.bot_reply_request.borrow().is_none());
+        assert_eq!(ui.input_placeholder.text(), long_hint);
+        let mut hidden = reply_message(23, false);
+        hidden.bot_markup = Some(BotMarkup::Hide { selective: false });
+        ui.apply_bot_reply(target, hidden);
+        assert_eq!(ui.input_placeholder.text(), "Сообщение");
+        assert!(window.width() <= 360);
+        window.close();
+    });
+}
+
+fn find_control<W: IsA<gtk::Widget> + Clone>(
+    root: &impl IsA<gtk::Widget>,
+    predicate: &impl Fn(&W) -> bool,
+) -> Option<W> {
+    if let Ok(widget) = root.as_ref().clone().downcast::<W>()
+        && predicate(&widget)
+    {
+        return Some(widget);
+    }
+    let mut child = root.as_ref().first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_control(&widget, predicate) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+fn install_poll_request(ui: &Rc<Ui>, target: Conversation, quiz: Option<bool>) {
+    settle(|| ui.bot_reply_request.borrow().is_none());
+    let mut message = reply_message(20, true);
+    message.topic = target.topic;
+    let Some(crate::model::BotMarkup::Reply { rows, .. }) = &mut message.bot_markup else {
+        unreachable!()
+    };
+    rows[0][0].action = crate::model::BotButtonAction::RequestPoll { quiz };
+    let mut histories = ui.demo_messages.borrow_mut();
+    let history = histories.entry(target.chat).or_default();
+    history.retain(|message| message.id != 20);
+    history.push(message.clone());
+    drop(histories);
+    ui.messages.borrow_mut().insert(20, message.clone());
+    ui.apply_bot_reply(target, message);
+    ui.bot_reply_toggle.set_active(true);
+}
+
+fn fill_requested_poll(dialog: &adw::Dialog, quiz: bool) -> gtk::Button {
+    for (title, text) in [
+        ("Вопрос", "Вымышленный вопрос бота"),
+        ("Вариант 1", "Первый"),
+        ("Вариант 2", "Второй"),
+    ] {
+        let row = find_control(dialog, &|row: &adw::EntryRow| row.title() == title).unwrap();
+        row.set_text(text);
+        if quiz && title == "Вариант 1" {
+            find_control(&row, &|_: &gtk::CheckButton| true)
+                .unwrap()
+                .set_active(true);
+        }
+    }
+    find_control(dialog, &|button: &gtk::Button| {
+        button.label().as_deref()
+            == Some(if quiz {
+                "Создать викторину"
+            } else {
+                "Создать опрос"
+            })
+    })
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_requested_polls_keep_the_type_source_reply_and_composer() {
+    gtk::test_synced(|| {
+        for (required, quiz, id) in [
+            (None, true, "io.github.skae798.tgrust.BotPollAny"),
+            (
+                Some(false),
+                false,
+                "io.github.skae798.tgrust.BotPollRegular",
+            ),
+            (Some(true), true, "io.github.skae798.tgrust.BotPollQuiz"),
+        ] {
+            let (window, ui, root) = scene(id);
+            let target = Conversation::from(7);
+            install_poll_request(&ui, target, required);
+            let reply = Reply {
+                id: 1,
+                preview: ui.messages.borrow()[&1].reply_preview(),
+            };
+            ui.replies.borrow_mut().insert(target, reply.clone());
+            let upload = crate::uploads::fixture("draft.txt", UploadKind::File, b"Synthetic draft");
+            ui.uploads.borrow_mut().insert(target, vec![upload.clone()]);
+            let before = ui.demo_messages.borrow()[&7].len();
+            settle(|| named(&root, "bot-reply-20-0-0").is_some_and(|w| w.is_mapped()));
+            let button = named(&root, "bot-reply-20-0-0")
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            assert!(button.grab_focus());
+            button.emit_clicked();
+            button.emit_clicked();
+            let dialog = window.visible_dialog().unwrap();
+            settle(|| dialog.is_mapped());
+            assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+            let switch =
+                find_control(&dialog, &|row: &adw::SwitchRow| row.title() == "Викторина").unwrap();
+            assert_eq!(switch.is_sensitive(), required.is_none());
+            assert_eq!(switch.is_active(), required.unwrap_or(false));
+            if required.is_some() {
+                switch.set_active(!quiz);
+                fill_requested_poll(&dialog, !quiz).emit_clicked();
+                assert!(
+                    find_control(&dialog, &|label: &gtk::Label| label.text()
+                        == "Бот запросил другой тип опроса")
+                    .unwrap()
+                    .is_visible()
+                );
+                assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+            }
+            switch.set_active(quiz);
+            fill_requested_poll(&dialog, quiz).emit_clicked();
+            settle(|| window.visible_dialog().is_none());
+            let history = ui.demo_messages.borrow();
+            let sent: Vec<_> = history[&7]
+                .iter()
+                .filter(|m| m.outgoing && m.poll.is_some())
+                .collect();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].reply_to, Some(20));
+            assert_eq!(sent[0].poll.as_ref().unwrap().quiz, quiz);
+            drop(history);
+            assert_eq!(editor_text(&ui.input.buffer()).text, "Несвязанный черновик");
+            assert_eq!(ui.replies.borrow()[&target].id, reply.id);
+            assert!(ui.uploads.borrow()[&target][0] == upload);
+            assert!(!ui.bot_reply_visibility.borrow()[&target].2);
+            window.close();
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_requested_poll_cancellation_stale_keyboard_and_group_guard() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotPollStale");
+        install_poll_request(&ui, 7.into(), Some(false));
+        settle(|| named(&root, "bot-reply-20-0-0").is_some_and(|w| w.is_mapped()));
+        let button = named(&root, "bot-reply-20-0-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let before = ui.demo_messages.borrow()[&7].len();
+        button.emit_clicked();
+        let dialog = window.visible_dialog().unwrap();
+        settle(|| dialog.is_mapped());
+        dialog.close();
+        settle(|| window.visible_dialog().is_none());
+        assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+        assert!(ui.bot_reply_visibility.borrow()[&Conversation::from(7)].2);
+        button.emit_clicked();
+        let dialog = window.visible_dialog().unwrap();
+        settle(|| dialog.is_mapped());
+        let submit = fill_requested_poll(&dialog, false);
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&7)
+            .unwrap()
+            .iter_mut()
+            .find(|message| message.id == 20)
+            .unwrap()
+            .bot_markup = Some(crate::model::BotMarkup::Hide { selective: false });
+        submit.emit_clicked();
+        settle(|| submit.is_sensitive());
+        assert!(
+            find_control(&dialog, &|label: &gtk::Label| label
+                .text()
+                .contains("Клавиатура бота изменилась"))
+            .unwrap()
+            .is_visible()
+        );
+        assert_eq!(ui.demo_messages.borrow()[&7].len(), before);
+        assert_eq!(
+            find_control(&dialog, &|row: &adw::EntryRow| row.title() == "Вопрос")
+                .unwrap()
+                .text(),
+            "Вымышленный вопрос бота"
+        );
+        dialog.close();
+        settle(|| window.visible_dialog().is_none());
+        ui.show_chat(1, None);
+        install_poll_request(&ui, 1.into(), None);
+        settle(|| named(&root, "bot-reply-20-0-0").is_some_and(|w| w.is_mapped()));
+        let group_button = named(&root, "bot-reply-20-0-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(!group_button.is_sensitive());
+        group_button.emit_clicked();
+        assert!(window.visible_dialog().is_none());
+        window.close();
+    });
 }
 
 #[test]
@@ -771,6 +1066,269 @@ fn stale_bot_menu_refresh_cannot_clear_commands_in_the_new_chat() {
                 .iter()
                 .all(|command| command.name.contains('@'))
         );
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn received_bot_metadata_replaces_open_commands_without_touching_the_conversation() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotMetadataUpdates");
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        ui.load_bot_commands_with(7, async {
+            Ok((
+                vec![crate::model::BotCommand {
+                    name: "/obsolete".into(),
+                    description: "Прежняя вымышленная команда".into(),
+                }],
+                crate::model::BotMenuKind::Commands,
+            ))
+        });
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        ui.input.buffer().set_text("/");
+        settle(|| named(&root, "bot-suggestion-obsolete").is_some_and(|w| w.is_mapped()));
+        let old_suggestion = named(&root, "bot-suggestion-obsolete")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        ui.bot_menu_button.popup();
+        let old_menu = ui.bot_menu_button.popover().unwrap();
+        settle(|| old_menu.is_mapped());
+        let old_command = named(old_menu.upcast_ref(), "bot-command-obsolete")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let target = Conversation::from(7);
+        let upload =
+            crate::uploads::fixture("draft.txt", UploadKind::File, b"Synthetic metadata draft");
+        ui.uploads.borrow_mut().insert(target, vec![upload.clone()]);
+        ui.replies.borrow_mut().insert(
+            target,
+            Reply {
+                id: 1,
+                preview: ui.messages.borrow()[&1].reply_preview(),
+            },
+        );
+        ui.cancel_visible_read();
+        ui.has_newer.set(true);
+        ui.unread_boundary.set(Some(1));
+        let ids = ui.messages.borrow().keys().copied().collect::<Vec<_>>();
+        let count = ui.demo_messages.borrow()[&7].len();
+        let (changes, received) = tokio::sync::watch::channel(UpdateStatus::default());
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let (notify, mut notifications) = tokio::sync::mpsc::channel(1);
+        let task = ui
+            .runtime
+            .spawn(super::update_delivery::forward(received, stopping, notify));
+        let applied = Rc::new(Cell::new(0));
+        glib::spawn_future_local({
+            let weak = Rc::downgrade(&ui);
+            let applied = applied.clone();
+            async move {
+                let mut previous = UpdateStatus::default();
+                while let Some(current) = notifications.recv().await {
+                    let Some(ui) = weak.upgrade() else { break };
+                    ui.refresh_bot_controls(previous, current);
+                    previous = current;
+                    applied.set(applied.get() + 1);
+                }
+            }
+        });
+        changes.send_modify(|status| status.revision = 1);
+        settle(|| applied.get() == 1);
+        assert_eq!(ui.bot_menu_commands.borrow()[0].name, "/obsolete");
+        changes.send_modify(|status| status.bot_controls_revision = 1);
+        settle(|| {
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .any(|command| command.name == "/help")
+        });
+        settle(|| named(&root, "bot-suggestion-help").is_some_and(|w| w.is_mapped()));
+        assert!(!old_menu.is_mapped());
+        old_command.emit_clicked();
+        old_suggestion.emit_clicked();
+        assert_eq!(ui.demo_messages.borrow()[&7].len(), count);
+        assert_eq!(editor_text(&ui.input.buffer()).text, "/");
+        assert!(ui.uploads.borrow()[&target][0] == upload);
+        assert_eq!(ui.replies.borrow()[&target].id, 1);
+        assert_eq!(
+            ui.messages.borrow().keys().copied().collect::<Vec<_>>(),
+            ids
+        );
+        assert!(ui.has_newer.get());
+        assert_eq!(ui.unread_boundary.get(), Some(1));
+        stop.send(true).unwrap();
+        ui.runtime.block_on(task).unwrap();
+
+        let (release, held) = oneshot::channel::<()>();
+        ui.load_bot_commands_with(7, async move {
+            let _ = held.await;
+            Ok((
+                vec![crate::model::BotCommand {
+                    name: "/stale".into(),
+                    description: "Запоздалый вымышленный ответ".into(),
+                }],
+                crate::model::BotMenuKind::Commands,
+            ))
+        });
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 2,
+                ..Default::default()
+            },
+        );
+        let _ = release.send(());
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .any(|command| command.name == "/help")
+        );
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .all(|command| command.name != "/stale")
+        );
+        ui.load_bot_commands_with(7, async {
+            Ok((
+                Vec::new(),
+                crate::model::BotMenuKind::WebApp {
+                    text: "Вымышленное веб-меню".into(),
+                    url: "https://example.org/".into(),
+                },
+            ))
+        });
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        let web_menu = ui.bot_menu_button.popover().unwrap();
+        assert!(
+            !super::menu_tests::find_button(&web_menu, "Вымышленное веб-меню")
+                .unwrap()
+                .is_sensitive()
+        );
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 3,
+                ..Default::default()
+            },
+        );
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .any(|command| command.name == "/help")
+        );
+        assert!(
+            super::menu_tests::find_button(
+                &ui.bot_menu_button.popover().unwrap(),
+                "Вымышленное веб-меню"
+            )
+            .is_none()
+        );
+        ui.show_chat(1, None);
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        ui.load_bot_commands_with(1, async {
+            Ok((Vec::new(), crate::model::BotMenuKind::Commands))
+        });
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(ui.bot_menu_commands.borrow().is_empty());
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 3,
+                ..Default::default()
+            },
+        );
+        settle(|| !ui.bot_menu_commands.borrow().is_empty());
+        assert!(
+            ui.bot_menu_commands
+                .borrow()
+                .iter()
+                .all(|command| command.name.contains('@'))
+        );
+        ui.show_chat(2, None);
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 4,
+                ..Default::default()
+            },
+        );
+        assert!(ui.bot_menu_request.borrow().is_none());
+        assert!(!ui.bot_menu_button.is_visible());
+        ui.show_chat(demo::FORUM_CHAT, None);
+        settle(|| ui.bot_menu_request.borrow().is_none());
+        assert!(ui.conversation().is_none());
+        ui.refresh_bot_controls(
+            UpdateStatus::default(),
+            UpdateStatus {
+                bot_controls_revision: 5,
+                ..Default::default()
+            },
+        );
+        assert!(ui.bot_menu_request.borrow().is_none());
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn bot_profile_button_opens_the_user_without_changing_chat_or_sending_text() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.BotUserProfile");
+        let button = named(&root, "bot-button-1-2-0")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        settle(|| button.is_mapped());
+        assert!(button.is_sensitive());
+        assert!(button.grab_focus());
+        let before = ui.messages.borrow().len();
+        button.emit_clicked();
+        settle(|| {
+            ui.profile_dialog.upgrade().is_some_and(|dialog| {
+                fn has_name(widget: &gtk::Widget) -> bool {
+                    if widget
+                        .clone()
+                        .downcast::<gtk::Label>()
+                        .is_ok_and(|label| label.text() == "Анна Соколова")
+                    {
+                        return true;
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(widget) = child {
+                        if has_name(&widget) {
+                            return true;
+                        }
+                        child = widget.next_sibling();
+                    }
+                    false
+                }
+                has_name(dialog.upcast_ref())
+            })
+        });
+        assert_eq!(ui.conversation(), Some(7.into()));
+        assert_eq!(ui.messages.borrow().len(), before);
+        assert_eq!(ui.demo_bot_callback_count.get(), 0);
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Несвязанный черновик");
+        let profile = ui.profile_dialog.upgrade().unwrap();
+        profile.close();
+        settle(|| profile.root().is_none());
+        drop(profile);
+        // A retained button cannot open a profile after its markup was replaced.
+        ui.messages.borrow_mut().get_mut(&1).unwrap().bot_markup = None;
+        button.emit_clicked();
+        assert!(window.visible_dialog().is_none());
+        ui.show_chat(1, None);
+        button.emit_clicked();
+        assert!(window.visible_dialog().is_none());
+        assert_eq!(ui.conversation(), Some(1.into()));
         window.close();
     });
 }
