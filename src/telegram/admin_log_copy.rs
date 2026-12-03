@@ -7,6 +7,7 @@ pub(super) fn deleted_text_copy(
     chat: i64,
     event: i64,
     message: &enums::Message,
+    name: &impl Fn(Option<super::PeerId>) -> Option<String>,
 ) -> Option<DeletedTextCopy> {
     let enums::Message::Message(message) = message else {
         return None;
@@ -33,7 +34,16 @@ pub(super) fn deleted_text_copy(
         return None;
     }
     let raw: enums::Message = message.clone().into();
+    let attribution = super::admin_log::message_subject(&raw, name);
+    let text = format!("{}\n\n{attribution}", message.message);
+    // Appending attribution leaves all original UTF-16 entity offsets intact.
+    // Never truncate the original message to make room for its author.
+    if text.chars().count() > 4096 {
+        return None;
+    }
     Some(DeletedTextCopy {
+        original_sender: super::admin_log::message_sender(message)
+            .and_then(super::PeerId::bot_api_dialog_id),
         target: Conversation {
             chat,
             topic: super::forum_topics::message_topic(&raw),
@@ -42,11 +52,11 @@ pub(super) fn deleted_text_copy(
         message: message.id,
         date: message.date,
         preview: crate::model::redact_spoilers(
-            &message.message,
+            &text,
             &super::incoming_styles(&message.message, &entities),
         )
         .into_owned(),
-        text: message.message.clone(),
+        text,
         entities: serialized,
     })
 }
@@ -73,6 +83,7 @@ fn source_query(
 fn verify_source(
     source: &DeletedTextCopy,
     events: &[enums::ChannelAdminLogEvent],
+    name: &impl Fn(Option<super::PeerId>) -> Option<String>,
 ) -> anyhow::Result<()> {
     let current = events
         .iter()
@@ -83,7 +94,7 @@ fn verify_source(
             let enums::ChannelAdminLogEventAction::DeleteMessage(value) = &event.action else {
                 return None;
             };
-            deleted_text_copy(source.target.chat, event.id, &value.message)
+            deleted_text_copy(source.target.chat, event.id, &value.message, name)
         });
     anyhow::ensure!(
         current.as_ref() == Some(source),
@@ -121,9 +132,10 @@ impl super::Telegram {
             anyhow::ensure!(!topic.closed, "Исходная тема закрыта");
         }
         let enums::channels::AdminLogResults::Results(page) = self.client.invoke(&query).await?;
-        verify_source(source, &page.events)?;
-        // Preserve references needed by mention-name entities in the copied text.
         let peers = self.peers_from_entities(page.users, page.chats);
+        let lookup = |id: Option<super::PeerId>| Some(super::peer_author(peers.get(&id?)?)?.name);
+        verify_source(source, &page.events, &lookup)?;
+        // Preserve references needed by mention-name entities in the copied text.
         let mut references = std::collections::HashMap::new();
         for (id, author) in peers {
             if let Some(id) = id.bot_api_dialog_id()
@@ -189,6 +201,25 @@ mod tests {
     use super::*;
     use grammers_client::tl::{Deserializable, Serializable, types};
 
+    fn name(_: Option<PeerId>) -> Option<String> {
+        Some("Мария".into())
+    }
+
+    fn deleted_text_copy(
+        chat: i64,
+        event: i64,
+        message: &enums::Message,
+    ) -> Option<DeletedTextCopy> {
+        super::deleted_text_copy(chat, event, message, &name)
+    }
+
+    fn verify_source(
+        source: &DeletedTextCopy,
+        events: &[enums::ChannelAdminLogEvent],
+    ) -> anyhow::Result<()> {
+        super::verify_source(source, events, &name)
+    }
+
     fn message() -> types::Message {
         let mut bytes = Vec::new();
         let mut write = |chunk: &[u8]| bytes.extend_from_slice(chunk);
@@ -198,7 +229,9 @@ mod tests {
         enums::Peer::from(types::PeerChannel { channel_id: 100 }).serialize(&mut write);
         1_800_000_000i32.serialize(&mut write);
         "Вымышленный текст".to_owned().serialize(&mut write);
-        types::Message::from_bytes(&bytes).unwrap()
+        let mut message = types::Message::from_bytes(&bytes).unwrap();
+        message.from_id = Some(types::PeerUser { user_id: 7 }.into());
+        message
     }
 
     fn chat() -> i64 {
@@ -223,8 +256,66 @@ mod tests {
             (copy.event, copy.message, copy.date),
             (50, 10, original.date)
         );
-        assert_eq!(copy.text, original.message);
+        assert_eq!(
+            copy.text,
+            format!("{}\n\nАвтор сообщения: Мария", original.message)
+        );
         assert_eq!(copy.entities, original.entities.unwrap().to_bytes());
+    }
+
+    #[test]
+    fn attribution_keeps_original_identity_signature_and_utf16_entities() {
+        let mut original = message();
+        original.message = "🎬 секрет".into();
+        original.entities = Some(vec![
+            types::MessageEntitySpoiler {
+                offset: 3,
+                length: 6,
+            }
+            .into(),
+        ]);
+        let source = deleted_text_copy(chat(), 50, &original.clone().into()).unwrap();
+        assert_eq!(source.original_sender, Some(7));
+        assert_eq!(source.preview, "🎬 ▰▰▰\n\nАвтор сообщения: Мария");
+        assert_eq!(
+            source.entities,
+            original.entities.clone().unwrap().to_bytes()
+        );
+        let mut changed = original.clone();
+        changed.from_id = Some(types::PeerUser { user_id: 8 }.into());
+        // Equal display names must not hide a changed source author.
+        assert_ne!(
+            source,
+            deleted_text_copy(chat(), 50, &changed.into()).unwrap()
+        );
+        original.from_id = None;
+        original.post = true;
+        original.post_author = Some("Редактор".into());
+        let channel_copy =
+            super::deleted_text_copy(chat(), 50, &original.into(), &|_| Some("Демоканал".into()))
+                .unwrap();
+        assert_eq!(channel_copy.original_sender, Some(chat()));
+        assert!(
+            channel_copy
+                .text
+                .ends_with("Автор сообщения: Демоканал · Подпись: Редактор")
+        );
+    }
+
+    #[test]
+    fn unavailable_author_is_explicit_and_long_text_is_never_truncated() {
+        let mut original = message();
+        let copy =
+            super::deleted_text_copy(chat(), 50, &original.clone().into(), &|_| None).unwrap();
+        assert!(
+            copy.text
+                .ends_with("Автор сообщения: Недоступный пользователь (ID 7)")
+        );
+        original.from_id = None;
+        let copy = deleted_text_copy(chat(), 50, &original.clone().into()).unwrap();
+        assert!(copy.text.ends_with("Автор сообщения: недоступен"));
+        original.message = "a".repeat(4096);
+        assert!(deleted_text_copy(chat(), 50, &original.into()).is_none());
     }
 
     #[test]
@@ -273,8 +364,11 @@ mod tests {
             .into(),
         ]);
         let copy = deleted_text_copy(chat(), 50, &original.clone().into()).unwrap();
-        assert_eq!(copy.preview, "Видно ▰▰▰");
-        assert_eq!(copy.text, original.message);
+        assert_eq!(copy.preview, "Видно ▰▰▰\n\nАвтор сообщения: Мария");
+        assert_eq!(
+            copy.text,
+            format!("{}\n\nАвтор сообщения: Мария", original.message)
+        );
         let mut changed = original;
         changed.entities = Some(vec![
             types::MessageEntityBold {
@@ -328,6 +422,9 @@ mod tests {
         let mut changed = original.clone();
         changed.message.push('!');
         assert!(verify_source(&source, &[event(50, changed)]).is_err());
+        let mut changed = original.clone();
+        changed.from_id = Some(types::PeerUser { user_id: 8 }.into());
+        assert!(verify_source(&source, &[event(50, changed)]).is_err());
         let mut changed = original;
         changed.noforwards = true;
         assert!(verify_source(&source, &[event(50, changed)]).is_err());
@@ -338,7 +435,10 @@ mod tests {
         let mut original = message();
         original.message = "Длинный текст ".repeat(200);
         let copy = deleted_text_copy(chat(), 50, &original.clone().into()).unwrap();
-        assert_eq!(copy.preview, original.message);
+        assert_eq!(
+            copy.preview,
+            format!("{}\n\nАвтор сообщения: Мария", original.message)
+        );
     }
 
     #[test]

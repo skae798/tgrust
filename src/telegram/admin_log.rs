@@ -78,7 +78,12 @@ impl Telegram {
                     subject: description.subject,
                     deleted_text: match &event.action {
                         enums::ChannelAdminLogEventAction::DeleteMessage(value) => {
-                            super::admin_log_copy::deleted_text_copy(chat, event.id, &value.message)
+                            super::admin_log_copy::deleted_text_copy(
+                                chat,
+                                event.id,
+                                &value.message,
+                                &lookup,
+                            )
                         }
                         _ => None,
                     },
@@ -370,18 +375,22 @@ fn peer_name(id: PeerId, name: &impl Fn(Option<PeerId>) -> Option<String>) -> St
         })
 }
 
-fn message_subject(
+pub(super) fn message_sender(message: &types::Message) -> Option<PeerId> {
+    message.from_id.as_ref().and_then(raw_peer_id).or_else(|| {
+        message
+            .post
+            .then(|| raw_peer_id(&message.peer_id))
+            .flatten()
+    })
+}
+
+pub(super) fn message_subject(
     message: &enums::Message,
     name: &impl Fn(Option<PeerId>) -> Option<String>,
 ) -> String {
     let (sender, signature) = match message {
         enums::Message::Message(message) => (
-            message.from_id.as_ref().and_then(raw_peer_id).or_else(|| {
-                message
-                    .post
-                    .then(|| raw_peer_id(&message.peer_id))
-                    .flatten()
-            }),
+            message_sender(message),
             message.post_author.as_deref().and_then(snippet),
         ),
         enums::Message::Service(message) => (message.from_id.as_ref().and_then(raw_peer_id), None),

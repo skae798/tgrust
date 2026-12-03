@@ -16,9 +16,12 @@ mod live_history_tests;
 #[cfg(test)]
 mod menu_tests;
 #[cfg(test)]
+mod message_actions_tests;
+#[cfg(test)]
 mod notification_tests;
 mod poll_answers;
 mod send_attempts;
+mod sender_moderation;
 mod update_delivery;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -201,6 +204,7 @@ struct Ui {
     bot_send_requests: RefCell<HashMap<Conversation, bot_controls::Owned>>,
     bot_contact_prepare: RefCell<Option<bot_controls::Owned>>,
     bot_contact_dialog: glib::WeakRef<adw::Dialog>,
+    sender_moderation_dialog: glib::WeakRef<adw::Dialog>,
     bot_contact_attempts: RefCell<bot_contact::Attempts>,
     bot_send_attempts: RefCell<bot_controls::SendAttempts>,
     bot_reply_panel: gtk::Box,
@@ -841,6 +845,7 @@ fn build_window(
         bot_send_requests: RefCell::new(HashMap::new()),
         bot_contact_prepare: RefCell::new(None),
         bot_contact_dialog: glib::WeakRef::new(),
+        sender_moderation_dialog: glib::WeakRef::new(),
         bot_contact_attempts: RefCell::new(bot_contact::Attempts::default()),
         bot_send_attempts: RefCell::new(bot_controls::SendAttempts::default()),
         bot_reply_panel,
@@ -1480,6 +1485,13 @@ fn build_window(
             if let Some(dialog) = ui.export_dialog.upgrade() {
                 dialog.force_close();
             }
+            if let Some(dialog) = ui
+                .sender_moderation_dialog
+                .upgrade()
+                .filter(|dialog| dialog.root().is_some())
+            {
+                dialog.force_close();
+            }
             if let Some(dialog) = ui.bot_contact_dialog.upgrade() {
                 dialog.force_close();
             }
@@ -1685,6 +1697,14 @@ impl Ui {
     fn show_step(self: &Rc<Self>, step: LoginStep) {
         self.hide_qr();
         self.login_step.set(step);
+        if step != LoginStep::Authorized
+            && let Some(dialog) = self
+                .sender_moderation_dialog
+                .upgrade()
+                .filter(|dialog| dialog.root().is_some())
+        {
+            dialog.force_close();
+        }
         self.login_entry
             .set_visible(matches!(step, LoginStep::Phone | LoginStep::Code));
         self.login_password.set_visible(step == LoginStep::Password);
@@ -2725,6 +2745,7 @@ impl Ui {
             &self.profile_dialog,
             &self.export_dialog,
             &self.bot_contact_dialog,
+            &self.sender_moderation_dialog,
             &self.own_profile_dialog,
             &self.poll_dialog,
             &self.poll_voters_dialog,
@@ -3547,6 +3568,10 @@ impl Ui {
     }
 
     fn open_profile(self: &Rc<Self>, id: i64) {
+        self.open_profile_source(id, None);
+    }
+
+    fn open_profile_source(self: &Rc<Self>, id: i64, source: Option<(Conversation, i32)>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -3640,7 +3665,12 @@ impl Ui {
                             Ok(profile)
                         } else {
                             let client = client.context("Нет подключения к Telegram")?;
-                            client.peer_profile(id).await
+                            match source {
+                                Some((target, message)) => {
+                                    client.message_sender_profile(target, message, id).await
+                                }
+                                None => client.peer_profile(id).await,
+                            }
                         }
                     })
                 }),
@@ -4549,6 +4579,13 @@ impl Ui {
         }
         if previous != Some(target) || anchor.is_some() {
             self.inline_audio.take();
+            if let Some(dialog) = self
+                .sender_moderation_dialog
+                .upgrade()
+                .filter(|dialog| dialog.root().is_some())
+            {
+                dialog.force_close();
+            }
             if let Some(dialog) = self.bot_contact_dialog.upgrade() {
                 dialog.force_close();
             }
@@ -5600,7 +5637,36 @@ impl Ui {
             author.append(&avatar);
             let name = label(sender, "message-name");
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            author.append(&name);
+            if let Some((sender, target)) = message
+                .sender_peer
+                .filter(|id| *id > 0)
+                .zip(self.conversation())
+            {
+                let button = gtk::Button::builder().child(&name).has_frame(false).build();
+                button.set_widget_name(&format!("message-sender-{}", message.id));
+                button.set_tooltip_text(Some("Открыть профиль отправителя"));
+                button.add_css_class("flat");
+                button.add_css_class("message-author-button");
+                let id = message.id;
+                button.connect_clicked(glib::clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    move |_| {
+                        if ui.conversation() == Some(target)
+                            && ui
+                                .messages
+                                .borrow()
+                                .get(&id)
+                                .is_some_and(|message| message.sender_peer == Some(sender))
+                        {
+                            ui.open_profile_source(sender, Some((target, id)));
+                        }
+                    }
+                ));
+                author.append(&button);
+            } else {
+                author.append(&name);
+            }
             bubble.append(&author);
             if message.forwarded {
                 bubble.append(&label("Пересланное сообщение", "dim-label"));
@@ -6528,6 +6594,41 @@ impl Ui {
                     move || ui.save_file(chat, id, name.clone())
                 ),
             );
+        }
+        if message.can_moderate_sender
+            && let Some(sender) = message.sender_peer
+        {
+            let source = crate::model::MessageSenderSource {
+                target: crate::model::Conversation {
+                    chat,
+                    topic: message.topic,
+                },
+                message: id,
+                sender,
+            };
+            for (text, icon, kind) in [
+                (
+                    "Запретить отправку…",
+                    "notifications-disabled-symbolic",
+                    crate::model::SenderModerationKind::Mute,
+                ),
+                (
+                    "Заблокировать в группе…",
+                    "action-unavailable-symbolic",
+                    crate::model::SenderModerationKind::Ban,
+                ),
+            ] {
+                add_menu_button(
+                    &menu,
+                    text,
+                    icon,
+                    glib::clone!(
+                        #[weak(rename_to = ui)]
+                        self,
+                        move || ui.open_sender_moderation(source, kind)
+                    ),
+                );
+            }
         }
         let close_poll = target
             .zip(message.open_poll_to_close())
@@ -7756,6 +7857,7 @@ impl Ui {
                 styles: text.spans,
                 links: Vec::new(),
                 sender: demo::OWN_NAME.into(),
+                sender_peer: None,
                 sender_avatar: Some(demo::OWN_AVATAR),
                 self_authored: true,
                 outgoing: true,
@@ -7773,6 +7875,7 @@ impl Ui {
                 reply_preview: reply.map(|reply| reply.preview),
                 can_reply: true,
                 can_edit: uploads.is_empty(),
+                can_moderate_sender: false,
                 can_delete: true,
                 can_close_poll: false,
                 can_forward: true,
@@ -8145,12 +8248,14 @@ impl Ui {
                     topic: target.topic,
                     timestamp: demo::now(),
                     sender: demo::OWN_NAME.into(),
+                    sender_peer: None,
                     sender_avatar: Some(demo::OWN_AVATAR),
                     self_authored: true,
                     outgoing: true,
                     reply_to: None,
                     reply_preview: None,
                     can_edit: false,
+                    can_moderate_sender: false,
                     can_delete: true,
                     can_close_poll: false,
                     forwarded: true,
@@ -8238,6 +8343,15 @@ impl Ui {
     }
 
     fn delete_message(self: &Rc<Self>, chat: i64, id: i32) {
+        if self.selection.get() != Some(chat)
+            || !self
+                .messages
+                .borrow()
+                .get(&id)
+                .is_some_and(|message| message.can_delete)
+        {
+            return;
+        }
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -8278,6 +8392,19 @@ impl Ui {
             }
             let Some(ui) = weak.upgrade() else { return };
             if ui.is_demo.get() {
+                if !ui
+                    .demo_messages
+                    .borrow()
+                    .get(&chat)
+                    .is_some_and(|messages| {
+                        messages
+                            .iter()
+                            .any(|message| message.id == id && message.can_delete)
+                    })
+                {
+                    ui.toast("Право удаления сообщения больше недоступно");
+                    return;
+                }
                 ui.apply_deletion(chat, id);
                 return;
             }
