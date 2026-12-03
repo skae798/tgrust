@@ -258,7 +258,7 @@ impl Ui {
         // these events into the selected conversation.
         for update in &batch.updates {
             if let ReceivedChange::Poll(poll) = &update.change {
-                self.apply_poll_update_at(poll.clone(), Some(update.cursor), false, false);
+                self.apply_poll_update_at(poll.as_ref().clone(), Some(update.cursor), false, false);
             }
         }
         let applied = self.apply_received_to_current(&batch);
@@ -457,15 +457,19 @@ mod tests {
         original.poll = demo::poll_message(10, demo::sample_quiz()).poll;
         let poll_id = original.poll.as_ref().unwrap().id;
         let mut messages = BTreeMap::from([(10, original.clone())]);
-        let poll = ReceivedChange::Poll(PollUpdate {
-            id: poll_id,
-            target: None,
-            definition: None,
-            results: None,
-            total: Some(12),
-            solution: None,
-            partial: true,
-        });
+        let poll = ReceivedChange::Poll(
+            PollUpdate {
+                solution_media: None,
+                id: poll_id,
+                target: None,
+                definition: None,
+                results: None,
+                total: Some(12),
+                solution: None,
+                partial: true,
+            }
+            .into(),
+        );
         apply_change(1.into(), false, true, &mut messages, &poll);
         assert_eq!(messages[&10].poll.as_ref().unwrap().total, Some(12));
         let old_total = original.poll.as_ref().unwrap().total;

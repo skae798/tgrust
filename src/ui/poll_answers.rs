@@ -208,6 +208,7 @@ impl Ui {
                     "Такой вариант уже есть"
                 );
                 poll.choices.push(PollChoice {
+                    media: None,
                     option: self.next_demo_message().to_be_bytes().to_vec(),
                     label: text,
                     votes: Some(0),
@@ -233,6 +234,7 @@ impl Ui {
             .total
             .map(|total| (total - i32::from(previous_vote && !poll.has_vote())).max(0));
         self.apply_poll_update(PollUpdate {
+            solution_media: None,
             id: poll.id,
             target: None,
             definition: Some(poll),

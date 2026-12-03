@@ -1717,6 +1717,7 @@ pub enum BotButtonAction {
     },
     Url(String),
     CopyText(String),
+    UserProfile(i64),
     SendText,
     RequestContact,
     RequestPoll {
@@ -1827,6 +1828,23 @@ impl BotReplyRequest {
             "Бот запросил другой тип опроса"
         );
         Ok(())
+    }
+}
+
+pub struct BotPasswordHint {
+    pub hint: Option<String>,
+}
+
+// Intentionally has no Debug/Clone/serialization implementation.
+pub struct CloudPassword(zeroize::Zeroizing<String>);
+
+impl CloudPassword {
+    pub fn new(value: String) -> Self {
+        Self(zeroize::Zeroizing::new(value))
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.0.as_bytes()
     }
 }
 
@@ -2406,6 +2424,33 @@ pub struct Message {
     pub bot_markup: Option<BotMarkup>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PollMediaSlot {
+    Choice(Vec<u8>),
+    Solution,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PollMediaRequest {
+    pub target: Conversation,
+    pub message: i32,
+    pub poll: i64,
+    pub slot: PollMediaSlot,
+    pub file: AttachmentThumbnail,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollMedia {
+    pub identity: Option<AttachmentThumbnail>,
+    pub name: String,
+    pub photo: bool,
+    pub playback: Option<PlayableMedia>,
+    pub dimensions: Option<(i32, i32)>,
+    pub thumbnail: Option<AttachmentThumbnail>,
+    pub spoiler: bool,
+    pub timed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Poll {
     pub open_answers: bool,
@@ -2424,6 +2469,7 @@ pub struct Poll {
     pub revoting_disabled: bool,
     pub total: Option<i32>,
     pub solution: Option<String>,
+    pub solution_media: Option<Arc<PollMedia>>,
     pub closes_at: Option<i64>,
 }
 
@@ -2435,6 +2481,7 @@ pub struct PollChoice {
     pub chosen: bool,
     pub correct: bool,
     pub addition: Option<PollAnswerAddition>,
+    pub media: Option<Arc<PollMedia>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2444,6 +2491,19 @@ pub struct PollAnswerAddition {
 }
 
 impl Poll {
+    pub fn media_for_slot(&self, slot: &PollMediaSlot) -> Option<&PollMedia> {
+        match slot {
+            PollMediaSlot::Choice(option) => self
+                .choices
+                .iter()
+                .find(|choice| choice.option == *option)?
+                .media
+                .as_deref(),
+            PollMediaSlot::Solution if self.results_visible() => self.solution_media.as_deref(),
+            PollMediaSlot::Solution => None,
+        }
+    }
+
     pub fn for_viewer(&self, viewer: Option<i64>) -> Self {
         let mut view = self.clone();
         let Some(viewer) = viewer.filter(|id| *id > 0) else {
@@ -2568,6 +2628,7 @@ pub struct PollUpdate {
     pub results: Option<Vec<PollVoteCount>>,
     pub total: Option<i32>,
     pub solution: Option<String>,
+    pub solution_media: Option<Arc<PollMedia>>,
     pub partial: bool,
 }
 
@@ -2613,6 +2674,11 @@ impl PollUpdate {
         }
         next.total = self.total.or(poll.total);
         next.solution = self.solution.clone().or_else(|| poll.solution.clone());
+        next.solution_media = self
+            .solution_media
+            .clone()
+            .or_else(|| next.solution_media.clone())
+            .or_else(|| poll.solution_media.clone());
         if next == *poll {
             return false;
         }
@@ -2841,6 +2907,7 @@ impl PollDraft {
 
     pub fn into_poll(self, id: i64) -> Poll {
         Poll {
+            solution_media: None,
             open_answers: self.open_answers,
             id,
             question: self.question,
@@ -2851,6 +2918,7 @@ impl PollDraft {
                 .into_iter()
                 .enumerate()
                 .map(|(index, label)| PollChoice {
+                    media: None,
                     option: vec![index as u8],
                     label,
                     votes: None,
@@ -3040,7 +3108,7 @@ pub enum ReceivedChange {
         messages: Vec<i32>,
         pinned: bool,
     },
-    Poll(PollUpdate),
+    Poll(Box<PollUpdate>),
     Invalidate {
         chat: Option<i64>,
     },
@@ -4282,6 +4350,7 @@ mod tests {
         poll.choices[1].chosen = true;
         poll.choices[1].votes = Some(1);
         let mut update = PollUpdate {
+            solution_media: None,
             id: 26,
             target: Some((-100, 10)),
             definition: None,
@@ -4403,6 +4472,7 @@ mod tests {
         poll.choices.reverse();
         assert_eq!(ids(&poll.for_viewer(Some(42))), [4, 3, 2, 0, 1]);
         let update = PollUpdate {
+            solution_media: None,
             id: 17,
             target: None,
             definition: None,
@@ -4547,6 +4617,7 @@ mod tests {
         definition.choices[0].chosen = false;
         definition.choices[0].votes = None;
         let update = PollUpdate {
+            solution_media: None,
             id: poll.id,
             target: Some((90, 10)),
             definition: Some(definition),
@@ -4633,6 +4704,7 @@ mod tests {
         confirmed.closed = true;
         assert!(
             PollUpdate {
+                solution_media: None,
                 id: 7,
                 target: Some((3, 4)),
                 definition: Some(confirmed),

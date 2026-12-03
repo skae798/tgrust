@@ -9,10 +9,10 @@ use crate::model::{
 pub(super) type LinkHook = Rc<dyn Fn(&str)>;
 
 pub(super) struct Pending {
-    token: Rc<()>,
-    request: BotCallbackRequest,
-    keyboard: glib::WeakRef<gtk::Box>,
-    cancel: Option<oneshot::Sender<()>>,
+    pub(super) token: Rc<()>,
+    pub(super) request: BotCallbackRequest,
+    pub(super) keyboard: glib::WeakRef<gtk::Box>,
+    pub(super) cancel: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Pending {
@@ -79,6 +79,8 @@ impl Ui {
                         message.bot_markup.as_ref() == Some(&pending.request.keyboard)
                     })
             });
+        drop(messages);
+        self.retain_bot_password_prompt();
     }
 
     pub(super) fn inline_bot_keyboard(
@@ -138,10 +140,6 @@ impl Ui {
                     BotButtonAction::RequestContact => {
                         Some("Запрос контакта доступен в личной клавиатуре бота".into())
                     }
-                    BotButtonAction::Callback {
-                        requires_password: true,
-                        ..
-                    } => Some("Проверка облачного пароля для кнопки пока недоступна".to_owned()),
                     _ => None,
                 };
                 if let Some(reason) = unavailable {
@@ -202,7 +200,34 @@ impl Ui {
             return;
         };
         match &button.action {
+            BotButtonAction::Callback {
+                requires_password: true,
+                ..
+            } => {
+                self.prompt_bot_password(
+                    keyboard,
+                    BotCallbackRequest {
+                        target,
+                        message: id,
+                        row,
+                        column,
+                        keyboard: snapshot.clone(),
+                    },
+                );
+            }
             BotButtonAction::Url(uri) => self.open_bot_link(uri),
+            BotButtonAction::UserProfile(user) if *user > 0 => {
+                self.open_bot_user_profile(
+                    *user,
+                    BotCallbackRequest {
+                        target,
+                        message: id,
+                        row,
+                        column,
+                        keyboard: snapshot.clone(),
+                    },
+                );
+            }
             BotButtonAction::CopyText(text) => {
                 gtk::prelude::WidgetExt::display(keyboard)
                     .clipboard()
