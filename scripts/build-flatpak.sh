@@ -38,6 +38,8 @@ trap 'rm -rf -- "$stage"' EXIT
 mkdir -- "$stage/source"
 git -C "$root" archive "$revision" Cargo.toml Cargo.lock LICENSE data src patches | tar -x -C "$stage/source"
 git -C "$root" show "$revision:packaging/flatpak/$app_id.yml" > "$stage/$app_id.yml"
+# Reject invalid source metadata before vendoring dependencies or starting the SDK.
+appstreamcli validate --no-net "$stage/source/data/$app_id.metainfo.xml"
 (
     cd -- "$stage/source"
     mkdir -p .cargo
