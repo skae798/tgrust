@@ -1240,6 +1240,7 @@ pub fn history(chat: i64) -> Vec<Message> {
             can_delete: false,
             can_close_poll: false,
             sender: "Анна".into(),
+            sender_peer: None,
             sender_avatar: None,
             ..template.clone()
         };
@@ -1381,6 +1382,11 @@ pub fn history(chat: i64) -> Vec<Message> {
             id: index as i32 + if chat == 1 { 81 } else { 1 },
             topic: None,
             sender: sender.to_owned(),
+            sender_peer: match sender {
+                "Анна" => Some(10),
+                "Мария" => Some(12),
+                _ => None,
+            },
             sender_avatar: if outgoing {
                 Some(OWN_AVATAR)
             } else {
@@ -1448,7 +1454,7 @@ pub fn history(chat: i64) -> Vec<Message> {
             reply_preview: None,
             can_reply: true,
             can_edit: outgoing && attachment.is_none(),
-            can_delete: outgoing || chat == 2,
+            can_delete: outgoing || chat == 2 || chat == MODERATION_GROUP,
             can_close_poll: false,
             can_forward: true,
             forwarded: false,
@@ -1680,6 +1686,7 @@ pub fn poll_message(id: i32, draft: PollDraft) -> Message {
         id,
         topic: None,
         sender: OWN_NAME.into(),
+        sender_peer: None,
         sender_avatar: Some(OWN_AVATAR),
         self_authored: true,
         timestamp,

@@ -8,6 +8,7 @@ mod create_chat;
 mod desktop_notifications;
 pub(crate) mod history_updates;
 mod history_window;
+mod message_actions;
 pub(crate) mod playback_chunk;
 mod poll_voters;
 mod reply_previews;
@@ -944,29 +945,7 @@ impl Telegram {
                     id: reference.into(),
                 })
                 .await?;
-            let enums::UserFull::Full(full) = result.full_user;
-            ensure!(
-                Some(full.id) == reference.id.bare_id(),
-                "Telegram вернул другой профиль"
-            );
-            let raw = result
-                .users
-                .into_iter()
-                .find(|user| user.id() == full.id)
-                .context("Профиль пользователя недоступен")?;
-            let peer = Peer::User(grammers_client::peer::User::from_raw(&self.client, raw));
-            let mut profile = peer_profile_view(&peer)?;
-            if !matches!(&peer, Peer::User(user) if user.deleted()) {
-                profile.about = full.about.unwrap_or_default();
-                profile.blocked = (!profile.is_self).then_some(full.blocked);
-                if profile.kind == ChatKind::Bot {
-                    profile.bot_menu_kind =
-                        bot_controls::menu_kind(full.id, full.bot_info.as_ref());
-                    profile.bot_commands = bot_commands(full.id, full.bot_info);
-                }
-            }
-            ensure!(profile.id == id, "Telegram вернул другой профиль");
-            return Ok(profile);
+            return self.user_profile_result(id, result);
         }
         let result = self.full_chat(reference).await?;
         let infos = match &result.full_chat {
@@ -1025,6 +1004,28 @@ impl Telegram {
             enums::ChatFull::CommunityFull(full) => profile.about = full.about,
         }
         ensure!(profile.id == id, "Telegram вернул другой чат");
+        Ok(profile)
+    }
+
+    fn user_profile_result(&self, id: i64, result: types::users::UserFull) -> Result<PeerProfile> {
+        let enums::UserFull::Full(full) = result.full_user;
+        ensure!(full.id == id, "Telegram вернул другой профиль");
+        let raw = result
+            .users
+            .into_iter()
+            .find(|user| user.id() == full.id)
+            .context("Профиль пользователя недоступен")?;
+        let peer = Peer::User(grammers_client::peer::User::from_raw(&self.client, raw));
+        let mut profile = peer_profile_view(&peer)?;
+        if !matches!(&peer, Peer::User(user) if user.deleted()) {
+            profile.about = full.about.unwrap_or_default();
+            profile.blocked = (!profile.is_self).then_some(full.blocked);
+            if profile.kind == ChatKind::Bot {
+                profile.bot_menu_kind = bot_controls::menu_kind(full.id, full.bot_info.as_ref());
+                profile.bot_commands = bot_commands(full.id, full.bot_info);
+            }
+        }
+        ensure!(profile.id == id, "Telegram вернул другой профиль");
         Ok(profile)
     }
 
@@ -3245,9 +3246,20 @@ impl Telegram {
         let Some(message) = self.message_by_id(peer, id).await? else {
             return Ok(());
         };
+        ensure!(
+            message.id() == id && message.peer_id() == peer.id && id > 0,
+            "Источник сообщения изменился"
+        );
         let self_id = self.self_id().await?;
         ensure!(
-            can_delete(&message, self_id),
+            can_delete(&message, self_id)
+                && (message.outgoing() || Some(peer.id) == self_id || {
+                    let full = self.full_chat(peer).await?;
+                    full.chats.iter().any(|chat| {
+                        Peer::from_raw(&self.client, chat.clone()).id() == peer.id
+                            && message_actions::can_delete_others(chat)
+                    })
+                }),
             "Это сообщение нельзя удалить"
         );
         self.client.delete_messages(peer, &[id]).await?;
@@ -4265,6 +4277,10 @@ fn message_view(
                 }
                 .to_owned()
             }),
+        sender_peer: message
+            .sender_id()
+            .filter(|id| id.kind() == PeerKind::User)
+            .and_then(PeerId::bot_api_dialog_id),
         sender_avatar: author.and_then(|author| author.avatar),
         self_authored: chat_author.is_none()
             && (matches!(message.sender(), Some(Peer::User(user)) if user.is_self())
@@ -4570,7 +4586,10 @@ fn can_delete(message: &TelegramMessage, self_id: Option<PeerId>) -> bool {
     matches!(message.raw, enums::Message::Message(_))
         && (message.outgoing()
             || Some(message.peer_id()) == self_id
-            || matches!(message.peer(), Some(Peer::User(user)) if user.is_self()))
+            || matches!(message.peer(), Some(Peer::User(user)) if user.is_self())
+            || message
+                .peer()
+                .is_some_and(message_actions::peer_can_delete_others))
 }
 
 fn reaction_counts(message: &TelegramMessage) -> &[enums::ReactionCount] {

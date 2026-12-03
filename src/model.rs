@@ -2364,6 +2364,8 @@ pub struct Message {
     pub id: i32,
     pub topic: Option<i32>,
     pub sender: String,
+    /// Original sender user ID, independent of the display name and avatar.
+    pub sender_peer: Option<i64>,
     pub sender_avatar: Option<Avatar>,
     pub self_authored: bool,
     pub timestamp: i64,
@@ -3995,6 +3997,7 @@ mod tests {
                 id,
                 topic: None,
                 sender: "Тест".into(),
+                sender_peer: None,
                 sender_avatar: None,
                 self_authored: false,
                 timestamp: 0,

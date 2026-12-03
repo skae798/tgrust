@@ -952,3 +952,11 @@ Pure tests cover actual TL RequestPhone mapping, refusal to treat it as text, ow
 English: Integrate main after #151 into #152 without rewriting published history. The sole testing-log conflict retains both reports; source merges automatically. Static/unit/client/storage/full X11/targeted Wayland checks pass as listed. Previous green CI covers the old head, so the integration commit needs fresh CI. Synthetic/private testing does not establish live Telegram latency or #112's cause.
 
 Штатное Wayland-демо также прошло / Normal Wayland demo also passes.
+
+## Профиль отправителя и удаление в группе / Sender profiles and group deletion
+
+2026-12-03: добавлены ID отправителя в модель, профиль по имени и проверка прав удаления чужих сообщений в группе/канале. Пройдены fmt, all-target Clippy с запретом предупреждений, diff check и 283 обычных теста (107 ignored, 2,25 s). Два новых синтетических теста проверяют права/владельца/отзыв прав и привязку профиля к чату, сообщению, отправителю и теме. Общий X11-прогон: 100 сцен, 98,52 s. После уточнения проверки текущей темы и стиля кнопки повторён целевой Wayland-сценарий: 0,92 s; профиль Анны Соколовой, доступ с клавиатуры, отмена удаления, отзыв права во время подтверждения, успешное удаление и отсутствие действия у обычного участника. Черновик сохраняется. Штатное Wayland-демо также прошло.
+
+English: Sender identity, name-to-profile navigation and permission-aware group/channel deletion pass format/lint/diff checks, 283 ordinary tests and two new synthetic source/permission tests. The full X11 suite passes 100 scenes (98.52 s). After refining the current-topic guard and button styling, the targeted Wayland scenario passes again (0.92 s): Anna Sokolova’s profile, keyboard focus, cancellation, revocation during confirmation, successful deletion and no delete action for an ordinary member. The draft is retained; the protected Wayland demo also passes.
+
+Живой Telegram не проверялся; личная сессия и дисплей владельца не использовались. Telegram принимает окончательное решение о правах. Причина #112 по-прежнему неизвестна. / No live Telegram account, owner session or owner display was used. Telegram makes the final permission decision; #112 remains unexplained.
