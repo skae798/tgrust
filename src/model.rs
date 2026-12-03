@@ -905,6 +905,8 @@ pub struct AdminLogEntry {
 /// Immutable account-visible source for a confirmed new copy, not an undelete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeletedTextCopy {
+    /// Original identity, distinct from the administrator deleting the message.
+    pub(crate) original_sender: Option<i64>,
     pub target: Conversation,
     pub event: i64,
     pub message: i32,

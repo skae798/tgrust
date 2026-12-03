@@ -239,6 +239,13 @@ mod tests {
                     .is_some_and(|dialog| dialog.widget_name() == "admin-log-copy-confirmation")
             });
             let confirmation = window.visible_dialog().unwrap();
+            assert!(
+                widgets(&confirmation)
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+                    .any(|label| label.text()
+                        == "Черновик афиши для демонстрации\n\nАвтор сообщения: Мария")
+            );
             widgets(&confirmation)
                 .into_iter()
                 .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
@@ -291,7 +298,9 @@ mod tests {
             let sent = histories[&3]
                 .iter()
                 .filter(|message| {
-                    message.outgoing && message.text == "Черновик афиши для демонстрации"
+                    message.outgoing
+                        && message.text
+                            == "Черновик афиши для демонстрации\n\nАвтор сообщения: Мария"
                 })
                 .collect::<Vec<_>>();
             assert_eq!(sent.len(), 1);

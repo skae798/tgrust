@@ -745,8 +745,12 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>, epoch: i6
             .then(|| {
                 let date = i32::try_from(now - (44 - id) * 60).unwrap_or_default();
                 let deleted_text = (id == 41).then(|| {
-                    let text = details.clone().unwrap_or_default();
+                    let text = format!(
+                        "{}\n\nАвтор сообщения: Мария",
+                        details.clone().unwrap_or_default()
+                    );
                     crate::model::DeletedTextCopy {
+                        original_sender: Some(7),
                         target: chat.into(),
                         event: id,
                         message: 1000 + id as i32,
