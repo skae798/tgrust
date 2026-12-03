@@ -132,7 +132,7 @@ jobs:
       group: flatpak-gnome51-release
       cancel-in-progress: false
     env:
-      XDG_CACHE_HOME: ${{ runner.temp }}/tgrust-flatpak-cache
+      XDG_CACHE_HOME: /tmp/tgrust-flatpak-cache
       CARGO_BUILD_JOBS: '2'
     steps:
       - name: Install Flatpak build and isolated UI dependencies
