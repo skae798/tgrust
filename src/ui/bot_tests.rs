@@ -1273,7 +1273,9 @@ fn received_bot_metadata_replaces_open_commands_without_touching_the_conversatio
             },
         );
         assert!(ui.bot_menu_request.borrow().is_none());
-        window.close();
+        // Selecting a forum without a topic leaves its chooser hosted by the window.
+        assert!(window.visible_dialog().is_some());
+        crate::test_windows::close_application_window(&window);
     });
 }
 
