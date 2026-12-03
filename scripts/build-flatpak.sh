@@ -42,6 +42,10 @@ git -C "$root" show "$revision:packaging/flatpak/$app_id.yml" > "$stage/$app_id.
     cd -- "$stage/source"
     mkdir -p .cargo
     cargo vendor --locked vendor > .cargo/config.toml
+    # Keep source provenance in the offline SDK build without assigning a native
+    # updater build number to the Flatpak package.
+    printf '\n[env]\nTGRUST_SOURCE_REVISION = { value = "%s", force = true }\n' \
+        "${revision:0:12}" >> .cargo/config.toml
 )
 
 flatpak-builder --user --disable-rofiles-fuse --force-clean \

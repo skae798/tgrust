@@ -22,6 +22,15 @@ GDK_SCALE=2 ./scripts/test-ui.sh inline_sticker::tests
 ./scripts/test-ui.sh --wayland --demo
 ~~~
 
+CI запускает весь графический набор и на X11, и на Wayland, включая опросы и диалоги; проверка Wayland выполняется и при ошибке предыдущего шага, если запуск не отменён. Это расширяет прежнюю проверку Wayland, ограниченную видеокадрами и демозапуском. Оба набора обязательны для выпуска.
+
+После закрытия экспорта тест отдельно проверяет закрытие родительского окна и освобождение окна/UI. Libadwaita перехватывает первый `close-request` при открытом диалоге: закрывает диалог и оставляет окно аккаунта открытым. Прежний тест оставлял это окно на частном дисплее; следующий тест викторины на Wayland не дожидался отображения кнопки голосования. Минимальная пара воспроизводила ошибку за 9 секунд; явное закрытие оставшегося окна с проверкой слабых ссылок устранило её. Это исправление завершения теста, не доказательство устранения SIGSEGV из #112.
+
+~~~sh
+./scripts/test-ui.sh --wayland
+./scripts/test-ui.sh --wayland private_chat_export_opens_from_profile_without_changing_draft_or_read_state shuffled_quiz_keeps_display_order_and_votes_for_the_original_option
+~~~
+
 После запуска дисплея скрипт передаёт его адрес в среду активации своей частной шины: WAYLAND_DISPLAY либо DISPLAY/XAUTHORITY/GDK_BACKEND для Xvfb. Окружение systemd пользователя не обновляется (`--systemd` не используется), адреса рабочего дисплея и его Xauthority удалены в дочернем процессе. Это позволяет порталам открыть диалог на тестовом дисплее. Регрессия воспроизводилась командой `./scripts/test-ui.sh poll_dialog::tests`: тесты проходили, но GTK-портал сообщал `cannot open display`. После передачи адреса тот же прогон и Wayland-демо проходят без этой ошибки.
 
 Демо запускается на восемь секунд после завершения сборки. Для проверки уже собранного выпуска передайте `--binary /полный/путь/tgrust`: скрипт всегда добавляет `--demo`. В режиме Wayland `GDK_BACKEND` не задан, доступны отдельные headless Mutter и Xvfb, а проверка требует подтверждения созданной Wayland-поверхности в журнале протокола. Это проверяет штатный выбор backend при обоих доступных дисплеях, как в обычном GNOME/Wayland, и отклоняет запуск через X11. Перед публикацией каждого нативного обновления CI выполняет этот сценарий на готовом исполняемом файле. При сбое временный каталог с журналами сохраняется; при успехе удаляется. Обычный запуск приложения, ярлык и окружение GNOME скрипт не меняет.
@@ -953,6 +962,32 @@ English: Integrate main after #151 into #152 without rewriting published history
 
 Штатное Wayland-демо также прошло / Normal Wayland demo also passes.
 
+
+## Ревизия исходников Flatpak / Flatpak source revision
+
+Сборщик сохраняет 12 символов ревизии архивируемого HEAD в `.cargo/config.toml` через `TGRUST_SOURCE_REVISION` с force=true. `--version` и «О программе» показывают эту ревизию без номера нативного обновления. Проверка форматирования покрывает пакет с ревизией, обычную сборку без метаданных, пустую метку и прежний приоритет полного номера/ревизии нативного выпуска. Пройдены fmt/workspace Clippy/diff, 282 обычных теста (106 ignored, 2,24 s), синтаксис build-flatpak.sh и штатное Wayland-демо. Полная SDK-сборка пакета и проверка его версии выполняются отдельно; этот пункт не заявляет их завершёнными.
+
+Архив main 92ce36e со всеми patches отдельно прошёл cargo vendor --locked и cargo metadata --frozen. Прямая session/client/tl-types/mtsender и транспортные зависимости остаются 0.12.0. Первая попытка vendor --offline остановилась на отсутствующем iana-time-zone-haiku; штатный vendor загрузил недостающие публичные исходники, после чего автономные метаданные разрешаются. Отдельного устаревшего cargo-sources.json нет: сборщик получает зависимости из Cargo.lock автоматически.
+
+English: The builder stamps the archived HEAD's 12-character revision into offline Cargo configuration using force=true TGRUST_SOURCE_REVISION. CLI/About display it without assigning a native updater number. The formatter covers stamped/unstamped/empty-source builds and preserves native build/revision precedence. fmt/workspace Clippy/diff, 282 regular tests (106 ignored, 2.24 s), shell syntax and normal Wayland demo pass. Full SDK package compilation and its version check remain separate and are not claimed complete here.
+
+An archive of main 92ce36e including all patches also passes locked vendoring and frozen Cargo metadata. Direct grammers session/client/tl-types/mtsender and transport packages remain 0.12.0. The initial offline-only vendor attempt lacked iana-time-zone-haiku; normal vendoring fetched missing public sources and then frozen metadata resolves. Dependencies are generated from Cargo.lock rather than a manually maintained cargo-sources.json.
+
+
+### Проверка готового Flatpak c793994 / Finished Flatpak validation
+
+Полная x86-64 сборка из c7939948c3bf72158ac0560b72e7b4a260c884ac прошла в GNOME SDK 51 с Rust 1.100, автономным cargo build --frozen --release и локальным grammers-session. Сборка выполнялась в новом каталоге кеша с ограничением двух CPU. На хосте не было AppStream Compose; сначала сборщик корректно остановился на проверке зависимости. Затем подключён ранее подготовленный локальный модуль 1.1.3-4.fc45 с проверенной RPM-подписью, соответствующий системному AppStream; системные пакеты не менялись.
+
+Полученный bundle: 6 581 128 байт, SHA-256 02195658f2c321e5a5d79bdbd190e440d760288aa881fa8f66f16bb5d53cebfe. Проверка самого пакета подтвердила app/io.github.skae798.tgrust/x86_64/master, GNOME Platform 51, AppStream и PNG-значки. CLI на Platform показал ровно `tgrust 0.1.0 (c7939948c3bf)`. test-flatpak.sh проверил штатный Wayland готового каталога при доступном X11; test-installed-flatpak.sh установил настоящий bundle в отдельный профиль, проверил экспортированные .desktop/MetaInfo и Wayland-запуск. Runtime владельца использовался только для чтения. Исходный пакет и журналы сохранены в каталоге, указанном в /tmp/tgrust-flatpak-version-case-path; профиль установки /tmp/tgrust-installed-flatpak.tTBNShgo. Сеть приложения и физические GPU скрыты, личная сессия не используется. Портал выбора файла, звук, уведомления, GNOME Software, AArch64 и аппаратный рендеринг этим не проверены. AppStream сохраняет информационное замечание developer-name-tag-deprecated, без ошибки валидации.
+
+Нативный CI этой же ветки 46972036504 получил SIGSEGV в меню приложения без Rust panic. Неизменённый полный набор не повторялся; изолированная сцена меню проходит за 1,70 s. Digest контейнера и 491 сопоставленная запись пакетов совпадают с успешным main CI сборки 323. Причина #112 остаётся неизвестной; пакетные проверки не объявляются её исправлением. PR остаётся черновым.
+
+English: A full x86-64 GNOME SDK 51 build of c7939948c3bf72158ac0560b72e7b4a260c884ac succeeds with Rust 1.100, frozen offline Cargo and local grammers-session, in a fresh cache capped at two CPUs. The first attempt correctly stops because the host lacks AppStream Compose. The matching pre-existing local 1.1.3-4.fc45 module, with a verified RPM signature, then supplies it without changing system packages.
+
+The real 6,581,128-byte bundle matches SHA-256 02195658f2c321e5a5d79bdbd190e440d760288aa881fa8f66f16bb5d53cebfe and passes app/runtime/AppStream/PNG verification. Platform CLI prints exactly `tgrust 0.1.0 (c7939948c3bf)`. Both the finished directory and an isolated installation of the bundle select Wayland with X11 available; exported desktop/MetaInfo validation passes. Owner runtime lookup is read-only, app networking/GPU access is hidden and no personal session is used. Artifacts/logs remain at the paths listed above. File portals, sound, notifications, GNOME Software, AArch64 and hardware rendering remain unverified. AppStream emits the nonfatal developer-name-tag-deprecated information notice.
+
+The branch's native CI 46972036504 fails with application-menu SIGSEGV without Rust panic. No unchanged full rerun; the isolated menu passes in 1.70 s. Container digest and all 491 matched transaction records equal successful main build 323. #112 remains undiagnosed and this PR stays draft despite successful package checks.
+
 ## Профиль отправителя и удаление в группе / Sender profiles and group deletion
 
 2026-12-03: добавлены ID отправителя в модель, профиль по имени и проверка прав удаления чужих сообщений в группе/канале. Пройдены fmt, all-target Clippy с запретом предупреждений, diff check и 283 обычных теста (107 ignored, 2,25 s). Два новых синтетических теста проверяют права/владельца/отзыв прав и привязку профиля к чату, сообщению, отправителю и теме. Общий X11-прогон: 100 сцен, 98,52 s. После уточнения проверки текущей темы и стиля кнопки повторён целевой Wayland-сценарий: 0,92 s; профиль Анны Соколовой, доступ с клавиатуры, отмена удаления, отзыв права во время подтверждения, успешное удаление и отсутствие действия у обычного участника. Черновик сохраняется. Штатное Wayland-демо также прошло.
@@ -997,3 +1032,12 @@ An initial full X11 run passed 102 scenes but exposed an invalid closed-dialog b
 Живой Telegram-аккаунт не использовался; личная сессия и дисплей владельца не затронуты. / No live Telegram account, owner session or owner display was used.
 
 Интеграция защищённых callback с main после #160: сохранены оба новых диалога в состоянии/очистке UI и обе языковые секции документации. Пройдены fmt, workspace all-target Clippy, diff, 291 обычный тест (112 ignored, 11,50 s), все 105 X11-сцен (102,08 s), семь совместных Wayland-сцен (3,57 s) и штатное Wayland-демо. / Password callback integration after #160 retains both dialog state/cleanup paths and both documentation sections. Format, workspace all-target Clippy, diff, 291 ordinary tests, all 105 X11 scenes, seven combined Wayland scenes and the normal demo pass.
+
+Интеграция #156 с main после #157/#159/#160: сохранены обе языковые версии возможностей и все отчёты; конфликты затронули только окончания guide/testing. fmt, workspace all-target Clippy, diff check, 288 обычных тестов (109 ignored, 2,24 s), все 102 X11-сцены (98,85 s), штатное Wayland-демо и шесть тестов верификации Flatpak-пакета (2,15 s) прошли. Формат версии проверяет source revision, отсутствие метки и приоритет нативного номера сборки. Предыдущие native-failure результаты остаются в истории; новый CI относится к реальной интеграции с текущими функциями, а не к повтору прежнего head. SDK-проверка выше пока относится к c7939948c3bf, не к новому merge.
+
+English: Integrating #156 after #157/#159/#160 preserves both language versions and all reports; conflicts affect guide/testing appendices only. Format/workspace all-target lint/diff, 288 ordinary tests, all 102 X11 scenes, the Wayland demo and six bundle-verifier tests pass. Version tests cover source revision fallback and native-build precedence. Earlier native failures remain recorded; fresh CI covers actual integration, not a rerun of the unchanged old head. The earlier SDK artifact proof covers c7939948c3bf, not this integration commit.
+
+
+Интеграция защищённых callback с #156/#163: конфликты затронули только отчёты; сохранены все результаты. fmt, workspace all-target Clippy, diff и 292 обычных теста (112 ignored) прошли. Четыре Wayland-сцены защищённых кнопок и следующей викторины прошли за 2,56 s. Полный изменённый Wayland-набор завершился SIGSEGV в существующей `ui::live_history_tests::received_updates_keep_the_unread_window_and_visible_anchor`, без Rust-паники; неизменённый набор не повторялся. Эта диагностика не устанавливает причину общего нативного сбоя. PR остаётся черновым до CI нового интегрированного head.
+
+English: Password callback integration includes #156/#163 and preserves both report appendices. Format, workspace all-target lint, diff and 292 ordinary tests (112 ignored) pass; four protected-button/next-quiz Wayland scenes pass in 2.56 s. The changed full Wayland run ends with SIGSEGV in the existing received-updates/unread-window anchor scene without a Rust panic. No unchanged retry or claim about the native fault's cause; retain draft pending integrated-head CI.

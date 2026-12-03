@@ -9173,6 +9173,7 @@ mod tests {
     #[ignore = "requires a graphical display"]
     fn private_chat_export_opens_from_profile_without_changing_draft_or_read_state() {
         gtk::test_synced(|| {
+            #[track_caller]
             fn settle(mut ready: impl FnMut() -> bool) {
                 let deadline = Instant::now() + Duration::from_secs(8);
                 while !ready() && Instant::now() < deadline {
@@ -9278,8 +9279,23 @@ mod tests {
             window.close();
             assert!(
                 closed.get(),
-                "Closing the account window must close its export dialog"
+                "The window close request must dismiss the export dialog"
             );
+            // Libadwaita consumes close-request while a modal dialog is open.
+            // The account window remains usable until a subsequent request.
+            assert!(window.is_visible());
+            assert!(ui.window.upgrade().is_some());
+            settle(|| closing.root().is_none());
+            window.close();
+            assert!(!window.is_visible());
+            assert!(ui.window.upgrade().is_none());
+            let weak_window = window.downgrade();
+            let weak_ui = Rc::downgrade(&ui);
+            drop(closing);
+            drop(buffer);
+            drop(ui);
+            drop(window);
+            settle(|| weak_window.upgrade().is_none() && weak_ui.upgrade().is_none());
         });
     }
 
@@ -9563,6 +9579,7 @@ mod tests {
     #[ignore = "requires a graphical display"]
     fn shuffled_quiz_keeps_display_order_and_votes_for_the_original_option() {
         gtk::test_synced(|| {
+            #[track_caller]
             fn settle(mut ready: impl FnMut() -> bool) {
                 let deadline = Instant::now() + Duration::from_secs(8);
                 while !ready() && Instant::now() < deadline {
