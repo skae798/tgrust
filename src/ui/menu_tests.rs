@@ -1,5 +1,102 @@
 use super::*;
 
+#[test]
+#[ignore = "requires a graphical display"]
+fn empty_chat_search_explains_results_and_clear_preserves_scope_and_draft() {
+    gtk::test_synced(|| {
+        let app = crate::application(true);
+        app.set_application_id(Some("io.github.skae798.tgrust.EmptyChatSearchTest"));
+        app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window, ui) = build_window(
+            &app,
+            Accounts::new(&app, true),
+            Account::Demo(0),
+            None,
+            runtime,
+        );
+        window.set_default_size(360, 720);
+        ui.show_chat(1, None);
+        settle(|| ui.loaded.get() && ui.input.is_mapped());
+        ui.input.buffer().set_text("Вымышленный черновик команды");
+        ui.split.set_show_content(false);
+        settle(|| ui.filter.is_mapped());
+        assert!(!ui.chat_search_empty.is_mapped());
+        ui.filter.set_text("Нет такого вымышленного названия");
+        settle(|| ui.chat_search_empty.is_mapped() && ui.chat_search_empty.width() > 0);
+        assert!(ui.list.row_at_index(0).is_none());
+        assert!(window.width() <= 360);
+        let clear = button(&ui.chat_search_empty, "Очистить поиск");
+        settle(|| clear.is_mapped() && clear.width() > 0 && clear.height() > 0);
+        assert!(clear.grab_focus());
+        let bounds = clear.compute_bounds(&window).unwrap();
+        assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= window.width() as f32);
+        assert!(bounds.y() >= 0.0 && bounds.y() + bounds.height() <= window.height() as f32);
+        assert!(clear.activate());
+        settle(|| !ui.chat_search_empty.is_mapped() && ui.list.row_at_index(0).is_some());
+        assert!(ui.filter.text().is_empty());
+        assert!(
+            gtk::prelude::RootExt::focus(&window)
+                .is_some_and(|focus| focus.is_ancestor(&ui.filter))
+        );
+        assert_eq!(ui.selection.get(), Some(1));
+        assert_eq!(
+            editor_text(&ui.input.buffer()).text,
+            "Вымышленный черновик команды"
+        );
+
+        // Filtering again must retain the actual ListBox placeholder.
+        ui.filter.set_text("Дизайн-команда");
+        settle(|| {
+            ui.list
+                .row_at_index(0)
+                .is_some_and(|row| row.widget_name() == "1")
+        });
+        assert!(!ui.chat_search_empty.is_mapped());
+        ui.archive.set_active(true);
+        settle(|| ui.chat_search_empty.is_mapped());
+        assert!(clear.activate());
+        settle(|| !ui.chat_search_empty.is_mapped() && ui.list.row_at_index(0).is_some());
+        assert!(
+            ui.archive.is_active(),
+            "Clearing search changed the archive scope"
+        );
+        assert!(
+            ui.list
+                .row_at_index(0)
+                .is_some_and(|row| row.widget_name() == "3")
+        );
+        assert_eq!(ui.selection.get(), Some(1));
+        assert_eq!(
+            editor_text(&ui.input.buffer()).text,
+            "Вымышленный черновик команды"
+        );
+        ui.archive.set_active(false);
+        ui.folder_picker.set_selected(1);
+        ui.filter.set_text("Избранное");
+        settle(|| ui.chat_search_empty.is_mapped());
+        assert!(clear.activate());
+        settle(|| !ui.chat_search_empty.is_mapped() && ui.list.row_at_index(0).is_some());
+        assert_eq!(
+            ui.folder_picker.selected(),
+            1,
+            "Clearing search changed the folder"
+        );
+        assert!(!ui.archive.is_active());
+        ui.filter.set_text("Несуществующее название");
+        settle(|| ui.chat_search_empty.is_mapped());
+        ui.chats.borrow_mut().clear();
+        ui.render_chats();
+        settle(|| !ui.chat_search_empty.is_mapped());
+        crate::test_windows::close_application_window(&window);
+    });
+}
+
 #[track_caller]
 fn settle(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);

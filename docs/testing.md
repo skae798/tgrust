@@ -2,6 +2,34 @@
 
 [README на русском](../README.md) · [English README](../README.en.md) · [Руководство](guide.md)
 
+## Пустая выдача чатов / Empty chat search
+
+`scripts/test-ui.sh --wayland empty_chat_search_explains_results_and_clear_preserves_scope_and_draft`
+проверяет пояснение и кнопку очистки в окне 360 px, реальные границы кнопки,
+клавиатурную активацию и возврат фокуса, повторную фильтрацию, архив, выбранную
+папку и сохранение черновика. До получения списка чатов пустота не объявляется
+завершённым поиском. У placeholder GtkListBox сохраняется родитель при обновлении
+строк; очистка меняет только запрос. Без `--wayland` сцена работает в частном X11.
+
+English: This scene checks the explanation and clear button at 360 px, actual
+button bounds, keyboard activation and focus return, repeated filtering,
+archive/folder scope and draft preservation. Before chats are available, an
+empty list is not presented as a completed search. Refresh removes rows while
+retaining the native ListBox placeholder; clearing only changes the query.
+Omit `--wayland` for the private X11 run.
+
+Локальные проверки выполняются по одной, с одним Cargo job, пределом 3 GiB,
+без swap и с квотой одного CPU. Полная компиляция тестов в предыдущем этапе
+превысила этот предел в `grammers-tl-types`; повтор не запускается. Обязательные
+тесты, обе графические среды и защищённый деморежим проверяются обычным CI,
+результаты фиксируются в PR. Критерии выпуска не меняются.
+
+English: Local checks run sequentially with one Cargo job, a 3 GiB limit, no
+swap and one CPU. The previous stage's test compilation reached this limit in
+`grammers-tl-types` and is not repeated. Required tests, both display backends
+and the protected demo remain in normal CI, with results in the PR; release
+criteria are unchanged.
+
 ## Запуск проверок
 
 ```sh
