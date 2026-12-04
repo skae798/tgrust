@@ -4,6 +4,7 @@ use adw::prelude::*;
 use gtk::{glib, graphene};
 
 const GAP: i32 = 2;
+const MIN_WIDTH: i32 = 160;
 const NATURAL_WIDTH: i32 = 480;
 
 #[derive(Clone, Copy, Debug)]
@@ -135,7 +136,7 @@ mod imp {
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             if orientation == gtk::Orientation::Horizontal {
-                return (160, NATURAL_WIDTH, -1, -1);
+                return (MIN_WIDTH, NATURAL_WIDTH, -1, -1);
             }
             let aspects: Vec<_> = self
                 .children
@@ -143,18 +144,24 @@ mod imp {
                 .iter()
                 .map(|(_, ratio)| *ratio)
                 .collect();
-            let height = layout(
-                &aspects,
-                if for_size < 0 {
-                    NATURAL_WIDTH
-                } else {
-                    for_size
-                },
-            )
-            .iter()
-            .map(|tile| tile.y + tile.height)
-            .max()
-            .unwrap_or(0);
+            let height_for_width = |width| {
+                layout(&aspects, width)
+                    .iter()
+                    .map(|tile| tile.y + tile.height)
+                    .max()
+                    .unwrap_or(0)
+            };
+            if for_size < 0 {
+                // A compact album needs less height than one at natural width.
+                // Do not turn the natural height into an unconditional minimum.
+                return (
+                    height_for_width(MIN_WIDTH),
+                    height_for_width(NATURAL_WIDTH),
+                    -1,
+                    -1,
+                );
+            }
+            let height = height_for_width(for_size);
             (height, height, -1, -1)
         }
 
@@ -241,5 +248,40 @@ impl MediaCollage {
             collage.imp().children.borrow_mut().push((child, ratio));
         }
         collage
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated graphical display"]
+    fn unconstrained_minimum_allows_compact_albums() {
+        gtk::test_synced(|| {
+            for count in 2..=10 {
+                let collage = MediaCollage::new((0..count).map(|index| {
+                    let button = gtk::Button::with_label("Вложение");
+                    let dimensions = if index % 3 == 0 {
+                        (600, 1000)
+                    } else {
+                        (1600, 900)
+                    };
+                    (button.upcast(), Some(dimensions))
+                }));
+                let (minimum_width, natural_width, _, _) =
+                    collage.measure(gtk::Orientation::Horizontal, -1);
+                let (minimum_height, natural_height, _, _) =
+                    collage.measure(gtk::Orientation::Vertical, -1);
+                assert!(natural_height >= minimum_height);
+                for width in [minimum_width, 240, 360, natural_width] {
+                    let (height, _, _, _) = collage.measure(gtk::Orientation::Vertical, width);
+                    assert!(
+                        minimum_height <= height,
+                        "Album of {count} items needs {height}px at width {width}, but its unconstrained minimum forces {minimum_height}px"
+                    );
+                }
+            }
+        });
     }
 }

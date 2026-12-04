@@ -913,6 +913,7 @@ mod tests {
             assert_eq!(prompt.focus(), Some(cancel.upcast::<gtk::Widget>()));
             prompt.force_close();
             window.close();
+            crate::test_windows::close_plain_window(&window);
         });
     }
 }

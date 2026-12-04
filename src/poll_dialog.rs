@@ -1215,6 +1215,7 @@ mod tests {
             assert!(fresh.selection().unwrap().is_none());
             assert!(window.width() <= 360);
             window.close();
+            crate::test_windows::close_application_window(&window);
         });
     }
 
@@ -1392,6 +1393,7 @@ mod tests {
             assert!(next.selection().unwrap().is_none());
             assert!(window.width() <= 360);
             window.close();
+            crate::test_windows::close_application_window(&window);
         });
     }
 
