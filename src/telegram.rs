@@ -2859,6 +2859,20 @@ impl Telegram {
             return Ok(None);
         };
         match media {
+            crate::model::PollAttachment::Document(document) => {
+                let uploaded = self.upload_file(document.upload().clone()).await?;
+                let prepared = self
+                    .client
+                    .upload_media(peer, poll_document_upload(document, uploaded))
+                    .await?
+                    .context("Telegram не вернул файл опроса")?;
+                let Media::Document(prepared) = prepared else {
+                    anyhow::bail!("Telegram не подтвердил файл опроса");
+                };
+                let mut media = prepared.to_raw_input_media();
+                media.spoiler = false;
+                Ok(Some(media.into()))
+            }
             crate::model::PollAttachment::Video(video) => {
                 let uploaded = self.upload_file(video.upload().clone()).await?;
                 let thumb = if let Some(preview) = video.preview() {
@@ -4413,6 +4427,31 @@ fn poll_vote_error(error: InvocationError) -> anyhow::Error {
     error.into()
 }
 
+fn poll_document_upload(
+    document: &crate::poll_document::Document,
+    file: Uploaded,
+) -> enums::InputMedia {
+    types::InputMediaUploadedDocument {
+        nosound_video: false,
+        force_file: true,
+        spoiler: false,
+        file: file.raw,
+        thumb: None,
+        mime_type: document.mime().into(),
+        attributes: vec![
+            types::DocumentAttributeFilename {
+                file_name: document.upload().name.clone(),
+            }
+            .into(),
+        ],
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }
+    .into()
+}
+
 fn poll_video_upload(
     video: &crate::poll_video::Video,
     file: Uploaded,
@@ -5368,6 +5407,94 @@ mod tests {
         }))
         .to_string();
         assert!(refused.contains("номера вашего аккаунта") && refused.contains("не входит"));
+    }
+
+    #[test]
+    fn poll_documents_force_file_upload_and_keep_question_and_solution_distinct() {
+        let document = crate::poll_document::fixture("handout.webm", "video/webm", b"Snapshot");
+        let file = Uploaded {
+            raw: types::InputFileBig {
+                id: 21,
+                parts: 1,
+                name: "handout.webm".into(),
+            }
+            .into(),
+        };
+        let enums::InputMedia::UploadedDocument(raw) =
+            poll_document_upload(&document, file.clone())
+        else {
+            panic!("Explicit files must use a document upload");
+        };
+        assert_eq!(raw.file, file.raw);
+        assert!(raw.force_file && !raw.spoiler && !raw.nosound_video);
+        assert_eq!(raw.mime_type, "video/webm");
+        assert_eq!(
+            raw.attributes,
+            vec![
+                types::DocumentAttributeFilename {
+                    file_name: "handout.webm".into()
+                }
+                .into()
+            ]
+        );
+        assert!(
+            raw.thumb.is_none()
+                && raw.stickers.is_none()
+                && raw.video_cover.is_none()
+                && raw.video_timestamp.is_none()
+                && raw.ttl_seconds.is_none()
+        );
+        let confirmed = |id| {
+            enums::InputMedia::Document(types::InputMediaDocument {
+                spoiler: false,
+                id: types::InputDocument {
+                    id,
+                    access_hash: 8,
+                    file_reference: vec![7],
+                }
+                .into(),
+                ttl_seconds: None,
+                query: None,
+                video_cover: None,
+                video_timestamp: None,
+            })
+        };
+        let question = confirmed(31);
+        let solution = confirmed(32);
+        let draft = PollDraft {
+            question: "Вопрос".into(),
+            choices: vec!["Первый".into(), "Второй".into()],
+            attached_media: Some(crate::model::PollAttachment::Document(document.clone())),
+            solution_media: Some(crate::model::PollAttachment::Document(document)),
+            quiz: Some(crate::model::PollQuizDraft {
+                correct: vec![1],
+                solution: String::new(),
+            }),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap();
+        let request = poll_media(
+            draft,
+            54,
+            None,
+            None,
+            Some(question.clone()),
+            Some(solution.clone()),
+            Vec::new(),
+        );
+        assert_eq!(request.attached_media, Some(question));
+        assert_eq!(request.solution_media, Some(solution));
+        assert_eq!(request.correct_answers, Some(vec![1]));
+        assert!(request.solution.is_none());
+        let enums::Poll::Poll(poll) = request.poll;
+        assert!(poll.quiz);
+        assert!(poll.answers.iter().all(|answer| {
+            let enums::PollAnswer::InputPollAnswer(answer) = answer else {
+                return false;
+            };
+            answer.media.is_none()
+        }));
     }
 
     #[test]

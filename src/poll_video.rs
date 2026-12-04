@@ -107,19 +107,7 @@ impl Video {
     }
 
     pub async fn save(&self, path: PathBuf) -> Result<()> {
-        use tokio::io::AsyncReadExt;
-
-        let mut source = self.upload.stream().await?;
-        let mut output = crate::storage::PendingSave::new(path)?;
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            let read = source.read(&mut buffer).await?;
-            if read == 0 {
-                break;
-            }
-            output.write(&buffer[..read]).await?;
-        }
-        output.finish(Some(self.upload.size())).await
+        self.upload.save(path).await
     }
 }
 

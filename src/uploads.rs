@@ -79,6 +79,21 @@ impl Upload {
         self.data.size
     }
 
+    pub async fn save(&self, destination: PathBuf) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let mut source = self.stream().await?;
+        let mut output = crate::storage::PendingSave::new(destination)?;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = source.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            output.write(&buffer[..read]).await?;
+        }
+        output.finish(Some(self.size())).await
+    }
+
     pub async fn stream(&self) -> Result<tokio::fs::File> {
         // Opening procfs creates an independent offset; try_clone would share
         // the offset with simultaneous readers/retries of this snapshot.

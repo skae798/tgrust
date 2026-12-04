@@ -232,6 +232,118 @@ fn created_poll_choices_open_and_save_their_selected_photo_and_video() {
 
 #[test]
 #[ignore = "requires an isolated graphical display"]
+fn created_poll_documents_keep_snapshot_saves_and_explanation_visibility() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = setup("io.github.skae798.tgrust.CreatedPollDocuments");
+        struct Close(adw::ApplicationWindow);
+        impl Drop for Close {
+            fn drop(&mut self) {
+                crate::test_windows::close_application_window(&self.0);
+            }
+        }
+        let _close = Close(window.clone());
+        let area = tempfile::tempdir().unwrap();
+        let originals: [&[u8]; 2] = [
+            b"Fictitious question handout\n",
+            include_bytes!("../../../data/demo-video.webm"),
+        ];
+        let selected: Vec<_> = ["handout.txt", "explanation-as-file.webm"]
+            .into_iter()
+            .zip(originals)
+            .map(|(name, bytes)| {
+                let path = area.path().join(name);
+                std::fs::write(&path, bytes).unwrap();
+                let media = ui
+                    .runtime
+                    .block_on(crate::poll_media::load_document(path.clone()))
+                    .unwrap();
+                std::fs::write(path, b"Changed original").unwrap();
+                media
+            })
+            .collect();
+        let mut draft = demo::sample_quiz();
+        draft.attached_media = Some(selected[0].clone());
+        draft.solution_media = Some(selected[1].clone());
+        draft.quiz.as_mut().unwrap().solution.clear();
+        let id = ui.add_demo_poll(6.into(), draft.validate().unwrap());
+        settle(|| ui.messages.borrow().contains_key(&id));
+        {
+            let messages = ui.messages.borrow();
+            let message = &messages[&id];
+            assert_eq!(message.attachment.as_deref(), Some("handout.txt"));
+            assert!(
+                message.playback.is_none() && message.thumbnail.is_none() && !message.photo_preview
+            );
+            assert!(message.poll.as_ref().unwrap().solution_media.is_none());
+        }
+        let question = ui.demo_poll_attachment(6, id).unwrap();
+        assert!(question == selected[0]);
+        let copy = area.path().join("saved-question.txt");
+        ui.runtime
+            .block_on(crate::poll_media::save(&question, copy.clone()))
+            .unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), originals[0]);
+        assert!(
+            ui.runtime
+                .block_on(crate::poll_media::save(&question, copy.clone()))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(copy).unwrap(), originals[0]);
+        let request = PollMediaRequest {
+            target: 6.into(),
+            message: id,
+            poll: i64::from(id),
+            slot: PollMediaSlot::Solution,
+            file: AttachmentThumbnail::Document(-i64::from(id)),
+        };
+        assert!(ui.demo_poll_slot_attachment(&request).is_err());
+        ui.vote(6, id, i64::from(id), vec![vec![1]]);
+        settle(|| ui.current_poll_media(&request).is_some());
+        let media = ui.current_poll_media(&request).unwrap();
+        assert!(
+            !media.photo && !media.spoiler && media.playback.is_none() && media.thumbnail.is_none()
+        );
+        assert_eq!(media.name, "explanation-as-file.webm");
+        assert!(named(&root, &format!("{}-open", tag(&request))).is_none());
+        let saves = Rc::new(RefCell::new(Vec::new()));
+        ui.poll_save_hook.replace(Some({
+            let saves = saves.clone();
+            Rc::new(move |source, name| saves.borrow_mut().push((source.clone(), name.to_owned())))
+        }));
+        let save = control(&root, &request, "save");
+        settle(|| save.is_mapped());
+        save.emit_clicked();
+        assert_eq!(saves.borrow().as_slice(), &[(request.clone(), media.name)]);
+        let attachment = ui.demo_poll_slot_attachment(&request).unwrap().unwrap();
+        assert!(attachment == selected[1]);
+        let copy = area.path().join("saved-explanation.webm");
+        ui.runtime
+            .block_on(crate::poll_media::save(&attachment, copy.clone()))
+            .unwrap();
+        assert_eq!(std::fs::read(copy).unwrap(), originals[1]);
+        assert!(
+            ui.demo_poll_media_bytes(&request).is_err(),
+            "Documents must stay streamed outside GTK"
+        );
+        let mut stale = request.clone();
+        stale.file = AttachmentThumbnail::Document(98765);
+        assert!(ui.current_poll_media(&stale).is_none());
+        assert!(ui.demo_poll_slot_attachment(&stale).is_err());
+        ui.show_chat(1, None);
+        assert!(ui.current_poll_media(&request).is_none());
+        ui.show_chat(6, None);
+        settle(|| ui.messages.borrow().contains_key(&id));
+        assert!(ui.current_poll_media(&request).is_some());
+        assert_eq!(
+            editor_text(&ui.input.buffer()).text,
+            "Черновик перед просмотром опроса"
+        );
+        assert!(window.width() <= 360);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
 fn created_quiz_explanation_keeps_selected_pixels_video_and_reveal_boundaries() {
     gtk::test_synced(|| {
         let (window, ui, root) = setup("io.github.skae798.tgrust.CreatedQuizExplanation");
