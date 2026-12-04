@@ -83,6 +83,184 @@ impl Drop for CloseWindows {
     }
 }
 
+#[test]
+#[ignore = "requires isolated Wayland; scripts/test-ui.sh --wayland"]
+fn viewer_mov_non_square_pixels_keep_the_display_proportions() {
+    gtk::test_synced(|| {
+        adw::init().unwrap();
+        gst::init().unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.skae798.tgrust.ViewerMovProportions")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        for encoder in ["", "jpegenc !"] {
+            for par in ["1/1", "6/5"] {
+                for rotated in [false, true] {
+                    check_mov_proportions(&app, encoder, par, rotated);
+                }
+            }
+        }
+    });
+}
+
+fn check_mov_proportions(app: &adw::Application, encoder: &str, par: &str, rotated: bool) {
+    let faststart = (encoder.is_empty() != rotated) != (par == "6/5");
+    let encoded_width = if par == "6/5" { 192 } else { 160 };
+    let expected = if rotated {
+        (96, encoded_width)
+    } else {
+        (encoded_width, 96)
+    };
+    let orientation = if rotated {
+        "taginject tags=\"image-orientation=rotate-90\" !"
+    } else {
+        ""
+    };
+    let area = tempfile::tempdir().unwrap();
+    let path = area.path().join("non-square.mov");
+    let description = format!(
+        "qtmux name=mux ! filesink name=output \
+        videotestsrc pattern=white num-buffers=30 ! video/x-raw,format=RGB,width=160,height=96,framerate=10/1,pixel-aspect-ratio={par} \
+        ! {encoder} {orientation} mux."
+    );
+    let pipeline = gst::parse::launch(&description)
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+    pipeline
+        .by_name("output")
+        .unwrap()
+        .set_property("location", path.to_str().unwrap());
+    pipeline
+        .by_name("mux")
+        .unwrap()
+        .set_property("faststart", faststart);
+    pipeline.set_state(gst::State::Playing).unwrap();
+    let result = pipeline
+        .bus()
+        .unwrap()
+        .timed_pop_filtered(
+            gst::ClockTime::from_seconds(5),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        )
+        .unwrap();
+    pipeline.set_state(gst::State::Null).unwrap();
+    assert!(
+        matches!(result.view(), gst::MessageView::Eos(_)),
+        "{result:?}"
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let video = runtime
+        .block_on(crate::poll_video::load(path.clone()))
+        .unwrap();
+    assert_eq!(video.dimensions(), expected);
+    let kind = PlayableMedia::Video {
+        width: 160,
+        height: 96,
+        duration: Some(3),
+        size: std::fs::metadata(&path).unwrap().len(),
+    };
+    let source = Rc::new(RefCell::new(Some(PlaybackSource::File(PlaybackFile {
+        file: std::fs::File::open(path).unwrap(),
+        media: kind,
+    }))));
+    let parent = adw::ApplicationWindow::builder().application(app).build();
+    parent.present();
+    let viewer = open(
+        &parent,
+        PlaybackContext {
+            runtime: runtime.handle().clone(),
+            media: kind,
+            muted: true,
+            load: Box::new(move |_, _| {
+                let source = source.borrow_mut().take().unwrap();
+                Box::pin(async move { Ok(source) })
+            }),
+        },
+        None,
+    );
+    let _close = CloseWindows(viewer.clone(), parent);
+    let picture = picture(&viewer).unwrap();
+    settle("MOV prepared and displayed", || {
+        picture.is_mapped()
+            && picture
+                .paintable()
+                .and_downcast::<gtk::MediaFile>()
+                .is_some_and(|media| media.is_prepared() && media.timestamp() > 100_000)
+    });
+    picture
+        .paintable()
+        .and_downcast::<gtk::MediaFile>()
+        .unwrap()
+        .pause();
+    let paintable = gtk::WidgetPaintable::new(Some(&picture));
+    let mut dimensions = None;
+    settle("white MOV frame", || {
+        let width = picture.width();
+        let height = picture.height();
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+        let Some(node) = snapshot.to_node() else {
+            return false;
+        };
+        let texture = picture
+            .native()
+            .unwrap()
+            .renderer()
+            .unwrap()
+            .render_texture(
+                &node,
+                Some(&gtk::graphene::Rect::new(
+                    0.0,
+                    0.0,
+                    width as f32,
+                    height as f32,
+                )),
+            );
+        let mut downloader = gtk::gdk::TextureDownloader::new(&texture);
+        downloader.set_format(gtk::gdk::MemoryFormat::R8g8b8a8);
+        let (bytes, stride) = downloader.download_bytes();
+        let mut bounds = (width, height, -1, -1);
+        for y in 0..height {
+            for x in 0..width {
+                let offset = y as usize * stride + x as usize * 4;
+                if bytes[offset..offset + 4]
+                    .iter()
+                    .all(|channel| *channel > 240)
+                {
+                    bounds = (
+                        bounds.0.min(x),
+                        bounds.1.min(y),
+                        bounds.2.max(x),
+                        bounds.3.max(y),
+                    );
+                }
+            }
+        }
+        if bounds.2 < bounds.0 {
+            return false;
+        }
+        dimensions = Some((bounds.2 - bounds.0 + 1, bounds.3 - bounds.1 + 1));
+        true
+    });
+    let (width, height) = dimensions.unwrap();
+    eprintln!(
+        "MOV {encoder:?} PAR {par} rotated={rotated} faststart={faststart}: painted {width}x{height}, expected {expected:?}"
+    );
+    assert!(
+        (width * expected.1 - height * expected.0).abs() <= 3 * expected.0.max(expected.1),
+        "Expected displayed {expected:?}, painted {width}x{height}"
+    );
+}
+
 fn viewer_frames(
     streaming: bool,
     rotated: bool,
