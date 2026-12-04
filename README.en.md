@@ -32,6 +32,8 @@ New [releases](https://github.com/skae798/tgrust/releases) attach `tgrust-x86_64
 
 Flatpak shows the short source revision in `--version` and About. A permanent app-update repository is not configured yet: download a new bundle and use `flatpak install --user --reinstall ./tgrust-x86_64.flatpak` to update. The built-in automatic updater applies to the native build.
 
+Maintainers can run the full release manually with Actions → Rust checks → Run workflow → main. Other branches run checks only; publication requires current main and all mandatory checks.
+
 ## Features
 
 - **Private chat export** — chat profile → actions menu → **Сохранить переписку** (Save conversation). Choose the last N days (24-hour periods), last N messages, or all available history. Readable HTML and JSON containing original Telegram fields are saved together in a new local folder. Available media can be downloaded separately, with sizes and SHA-256 hashes. Progress and cancellation are supported; existing destinations are never overwritten. Timed message content is omitted; deleted messages and earlier edits are unavailable. Archives are not encrypted. Verified with fictitious data; live test-account export remains unverified.
