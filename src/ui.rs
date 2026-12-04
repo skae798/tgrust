@@ -7262,6 +7262,11 @@ impl Ui {
             self.demo_quizzes.borrow_mut().insert(i64::from(id), quiz);
         }
         let attachment = draft.attached_media.clone();
+        let choice_media: Vec<_> = draft
+            .choices
+            .iter()
+            .map(|choice| choice.media.clone())
+            .collect();
         if let Some(media) = draft
             .solution_media
             .clone()
@@ -7285,6 +7290,28 @@ impl Ui {
             reply_preview,
             ..demo::poll_message(id, draft)
         };
+        if let Some(poll) = message.poll.as_mut() {
+            for (index, (choice, media)) in poll.choices.iter_mut().zip(choice_media).enumerate() {
+                let Some(media) = media else { continue };
+                // These IDs are only for synthetic sources and remain distinct
+                // from the question and explanation within this message's cache.
+                let file = -(i64::from(id) * 16 + index as i64 + 1);
+                let identity = if media.as_photo().is_some() {
+                    AttachmentThumbnail::Photo(file)
+                } else {
+                    AttachmentThumbnail::Document(file)
+                };
+                choice.media = Some(Arc::new(media.poll_media(identity)));
+                self.demo_poll_slot_media.borrow_mut().insert(
+                    (
+                        target.chat,
+                        id,
+                        crate::model::PollMediaSlot::Choice(choice.option.clone()),
+                    ),
+                    media,
+                );
+            }
+        }
         if let Some(attachment) = attachment {
             let thumbnail = match &attachment {
                 crate::model::PollAttachment::Photo(_) => {
@@ -7370,7 +7397,11 @@ impl Ui {
                     .borrow()
                     .clone()
                     .context("Нет подключения к Telegram")?;
-                let timeout = if draft.has_media() { 120 } else { 35 };
+                let timeout = if draft.has_media() {
+                    120 * draft.media_count() as u64
+                } else {
+                    35
+                };
                 let video = draft.has_video();
                 let send_request = request.clone();
                 let task = ui.runtime.spawn(async move {
@@ -9784,7 +9815,9 @@ mod tests {
             };
             let draft = crate::model::PollDraft {
                 question: "Найдите правильный ответ".into(),
-                choices: (0..5).map(|index| format!("Ответ {index}")).collect(),
+                choices: (0..5)
+                    .map(|index| format!("Ответ {index}").into())
+                    .collect(),
                 shuffle_answers: true,
                 quiz: Some(quiz.clone()),
                 ..crate::model::PollDraft::default()

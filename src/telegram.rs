@@ -2720,6 +2720,13 @@ impl Telegram {
         let attachment = self
             .upload_poll_attachment(peer, poll.attached_media.as_ref())
             .await?;
+        let mut choice_media = Vec::with_capacity(poll.choices.len());
+        for choice in &poll.choices {
+            choice_media.push(
+                self.upload_poll_attachment(peer, choice.media.as_ref())
+                    .await?,
+            );
+        }
         let solution_media = self
             .upload_poll_attachment(peer, poll.solution_media.as_ref())
             .await?;
@@ -2737,6 +2744,7 @@ impl Telegram {
             close_date,
             attachment,
             solution_media,
+            choice_media,
         );
         let message = self
             .client
@@ -4430,6 +4438,7 @@ fn poll_media(
     close_date: Option<i32>,
     attached_media: Option<enums::InputMedia>,
     solution_media: Option<enums::InputMedia>,
+    choice_media: Vec<Option<enums::InputMedia>>,
 ) -> types::InputMediaPoll {
     let (correct_answers, solution) = match poll.quiz {
         Some(quiz) => (
@@ -4462,10 +4471,11 @@ fn poll_media(
             answers: poll
                 .choices
                 .into_iter()
-                .map(|choice| {
+                .enumerate()
+                .map(|(index, choice)| {
                     types::InputPollAnswer {
-                        text: text(choice),
-                        media: None,
+                        text: text(choice.label),
+                        media: choice_media.get(index).cloned().flatten(),
                     }
                     .into()
                 })
@@ -5174,6 +5184,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         );
         let enums::Poll::Poll(poll) = media.poll;
         assert!(poll.public_voters && !poll.quiz && !poll.revoting_disabled);
@@ -5191,6 +5202,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         );
         let enums::Poll::Poll(poll) = media.poll;
         assert_eq!(poll.id, 123);
@@ -5207,7 +5219,15 @@ mod tests {
         assert_eq!(media.solution_entities, Some(vec![]));
 
         draft.quiz.as_mut().unwrap().solution.clear();
-        let media = poll_media(draft.validate().unwrap(), 123, None, None, None, None);
+        let media = poll_media(
+            draft.validate().unwrap(),
+            123,
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+        );
         assert_eq!(media.correct_answers, Some(vec![1]));
         assert!(media.solution.is_none() && media.solution_entities.is_none());
     }
@@ -5231,7 +5251,7 @@ mod tests {
             .validate()
             .unwrap();
             let (period, date) = draft.close_fields(now, 3600).unwrap();
-            let request = poll_media(draft, 41, period, date, None, None);
+            let request = poll_media(draft, 41, period, date, None, None, Vec::new());
             let enums::Poll::Poll(poll) = request.poll;
             assert!(poll.quiz && poll.hide_results_until_close && poll.revoting_disabled);
             assert_eq!((poll.close_period, poll.close_date), (period, date));
@@ -5254,7 +5274,7 @@ mod tests {
         .validate()
         .unwrap();
         let (period, date) = draft.close_fields(1_800_000_000, 3600).unwrap();
-        let request = poll_media(draft, 42, period, date, None, None);
+        let request = poll_media(draft, 42, period, date, None, None, Vec::new());
         let enums::Poll::Poll(poll) = request.poll;
         assert!(poll.public_voters && poll.open_answers && poll.hide_results_until_close);
         assert!(!poll.quiz);
@@ -5273,7 +5293,7 @@ mod tests {
             }
             .validate()
             .unwrap();
-            let request = poll_media(draft, 43, None, None, None, None);
+            let request = poll_media(draft, 43, None, None, None, None, Vec::new());
             let enums::Poll::Poll(poll) = request.poll;
             assert!(!poll.quiz);
             assert_eq!(poll.revoting_disabled, locked);
@@ -5296,7 +5316,7 @@ mod tests {
             }
             .validate()
             .unwrap();
-            let request = poll_media(draft, 17, None, None, None, None);
+            let request = poll_media(draft, 17, None, None, None, None, Vec::new());
             let enums::Poll::Poll(poll) = request.poll;
             assert!(poll.shuffle_answers);
             let enums::PollAnswer::InputPollAnswer(first) = &poll.answers[0] else {
@@ -5325,7 +5345,7 @@ mod tests {
         .unwrap();
         assert_eq!(draft.countries, ["PL", "UA"]);
         assert_eq!(draft.clone().into_poll(50).countries, ["PL", "UA"]);
-        let request = poll_media(draft, 50, None, None, None, None);
+        let request = poll_media(draft, 50, None, None, None, None, Vec::new());
         let enums::Poll::Poll(mut raw) = request.poll;
         assert_eq!(
             raw.countries_iso2.as_deref(),
@@ -5336,7 +5356,7 @@ mod tests {
         assert_eq!(poll_definition(&raw).countries, ["PL", "UA"]);
         raw.countries_iso2 = Some(vec!["XX".into(), "UA".into()]);
         assert_eq!(poll_definition(&raw).countries, ["XX", "UA"]);
-        let unrestricted = poll_media(PollDraft::default(), 51, None, None, None, None);
+        let unrestricted = poll_media(PollDraft::default(), 51, None, None, None, None, Vec::new());
         let enums::Poll::Poll(raw) = unrestricted.poll;
         assert!(raw.countries_iso2.is_none());
         assert!(poll_definition(&raw).countries.is_empty());
@@ -5439,6 +5459,7 @@ mod tests {
                 Some(1_900_000_000),
                 Some(confirmed.clone().into()),
                 None,
+                Vec::new(),
             );
             assert_eq!(request.attached_media, Some(confirmed.into()));
             assert_eq!(request.correct_answers, Some(vec![1]));
@@ -5455,6 +5476,94 @@ mod tests {
             assert!(raw.close_period.is_none());
             assert_eq!(raw.countries_iso2, Some(vec!["UA".into()]));
         });
+    }
+
+    #[test]
+    fn poll_request_keeps_answer_media_aligned_after_blank_rows_are_removed() {
+        let photo: crate::model::PollAttachment = crate::poll_photo::prepare(
+            "choice.webp".into(),
+            include_bytes!("../data/demo-sticker.webp").to_vec(),
+        )
+        .unwrap()
+        .into();
+        let input = |id| {
+            enums::InputMedia::Photo(types::InputMediaPhoto {
+                spoiler: false,
+                id: types::InputPhoto {
+                    id,
+                    access_hash: id + 1,
+                    file_reference: vec![7],
+                }
+                .into(),
+                ttl_seconds: None,
+                live_photo: false,
+                video: None,
+            })
+        };
+        for quiz in [false, true] {
+            let draft = PollDraft {
+                question: "Медиа вариантов".into(),
+                choices: vec![
+                    crate::model::PollChoiceDraft {
+                        label: " Первый ".into(),
+                        media: Some(photo.clone()),
+                    },
+                    crate::model::PollChoiceDraft {
+                        label: " ".into(),
+                        media: Some(photo.clone()),
+                    },
+                    "Только текст".into(),
+                    crate::model::PollChoiceDraft {
+                        label: "Третий".into(),
+                        media: Some(photo.clone().with_spoiler(true)),
+                    },
+                ],
+                quiz: quiz.then(|| crate::model::PollQuizDraft {
+                    correct: vec![3],
+                    solution: String::new(),
+                }),
+                shuffle_answers: true,
+                deadline: Some(crate::model::PollDeadline::After(60)),
+                ..PollDraft::default()
+            }
+            .validate()
+            .unwrap();
+            // Upload only the normalized rows, preserving an empty slot for text.
+            let uploaded = draft
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(index, choice)| choice.media.as_ref().map(|_| input(100 + index as i64)))
+                .collect();
+            let request = poll_media(
+                draft,
+                91,
+                Some(60),
+                None,
+                Some(input(9)),
+                quiz.then(|| input(19)),
+                uploaded,
+            );
+            assert_eq!(request.attached_media, Some(input(9)));
+            assert_eq!(request.solution_media, quiz.then(|| input(19)));
+            assert_eq!(request.correct_answers, quiz.then(|| vec![2]));
+            let enums::Poll::Poll(raw) = request.poll;
+            assert!(raw.shuffle_answers);
+            assert_eq!(raw.quiz, quiz);
+            assert_eq!(raw.close_period, Some(60));
+            assert_eq!(raw.answers.len(), 3);
+            for (index, answer) in raw.answers.into_iter().enumerate() {
+                let enums::PollAnswer::InputPollAnswer(answer) = answer else {
+                    panic!("Expected input answer")
+                };
+                assert_eq!(
+                    answer.media,
+                    (index != 1).then(|| input(100 + index as i64))
+                );
+                let enums::TextWithEntities::Entities(text) = answer.text;
+                assert_eq!(text.text, ["Первый", "Только текст", "Третий"][index]);
+            }
+        }
     }
 
     #[test]
@@ -5502,6 +5611,7 @@ mod tests {
                     None,
                     question.clone(),
                     Some(explanation.clone()),
+                    Vec::new(),
                 );
                 assert_eq!(request.attached_media, question);
                 assert_eq!(request.solution_media, Some(explanation));
@@ -5556,7 +5666,15 @@ mod tests {
             live_photo: false,
             video: None,
         };
-        let request = poll_media(draft, 53, Some(60), None, Some(media.clone().into()), None);
+        let request = poll_media(
+            draft,
+            53,
+            Some(60),
+            None,
+            Some(media.clone().into()),
+            None,
+            Vec::new(),
+        );
         assert_eq!(request.attached_media, Some(media.into()));
         assert_eq!(request.correct_answers, Some(vec![1]));
         assert_eq!(request.solution.as_deref(), Some("Собака"));
@@ -5590,7 +5708,7 @@ mod tests {
                 );
             }
             let local = draft.clone().into_poll(47);
-            let request = poll_media(draft, 47, None, None, None, None);
+            let request = poll_media(draft, 47, None, None, None, None, Vec::new());
             let enums::Poll::Poll(raw) = request.poll;
             assert_eq!(local.subscribers_only, restricted);
             assert_eq!(raw.subscribers_only, restricted);
@@ -6598,7 +6716,7 @@ mod tests {
             ..PollDraft::default()
         };
         let mut poll = types::MessageMediaPoll {
-            poll: poll_media(draft, 52, None, None, None, None).poll,
+            poll: poll_media(draft, 52, None, None, None, None, Vec::new()).poll,
             results: types::PollResults {
                 min: true,
                 has_unread_votes: false,

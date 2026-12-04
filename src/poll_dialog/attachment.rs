@@ -15,7 +15,7 @@ struct State {
     runtime: Handle,
     window: glib::WeakRef<adw::ApplicationWindow>,
     row: adw::ActionRow,
-    title: &'static str,
+    title: String,
     picture: gtk::Picture,
     choose: gtk::Button,
     remove: gtk::Button,
@@ -34,9 +34,21 @@ impl Controls {
         dialog: &adw::Dialog,
         content: &gtk::Box,
         runtime: Handle,
-        title: &'static str,
+        title: &str,
     ) -> Self {
         let group = adw::PreferencesGroup::new();
+        let controls = Self::add_to_group(window, dialog, &group, runtime, title);
+        content.append(&group);
+        controls
+    }
+
+    pub(super) fn add_to_group(
+        window: &adw::ApplicationWindow,
+        dialog: &adw::Dialog,
+        group: &adw::PreferencesGroup,
+        runtime: Handle,
+        title: &str,
+    ) -> Self {
         let row = adw::ActionRow::builder()
             .title(title)
             .subtitle("Без вложения")
@@ -50,6 +62,7 @@ impl Controls {
         remove.set_visible(false);
         remove.set_tooltip_text(Some("Убрать вложение"));
         remove.update_property(&[gtk::accessible::Property::Label("Убрать вложение")]);
+        remove.update_property(&[gtk::accessible::Property::Description(title)]);
         row.add_suffix(&choose);
         row.add_suffix(&remove);
         row.set_activatable_widget(Some(&choose));
@@ -66,13 +79,13 @@ impl Controls {
             .title("Скрыть вложение спойлером")
             .visible(false)
             .build();
+        spoiler.update_property(&[gtk::accessible::Property::Description(title)]);
         group.add(&spoiler);
-        content.append(&group);
         let state = Rc::new(State {
             runtime,
             window: window.downgrade(),
             row,
-            title,
+            title: title.to_owned(),
             picture,
             choose,
             remove,
@@ -122,6 +135,11 @@ impl Controls {
     pub(super) fn load(&self, path: PathBuf) {
         self.0.load(path);
     }
+
+    #[cfg(test)]
+    pub(super) fn picture(&self) -> gtk::Picture {
+        self.0.picture.clone()
+    }
 }
 
 impl State {
@@ -158,7 +176,7 @@ impl State {
         };
         self.cancel();
         let generation = self.generation.get();
-        let picker = gtk::FileDialog::builder().title(self.title).build();
+        let picker = gtk::FileDialog::builder().title(&self.title).build();
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("Фото JPEG, PNG, WebP и видео"));
         for mime in ["image/jpeg", "image/png", "image/webp", "video/*"] {

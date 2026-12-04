@@ -2726,7 +2726,7 @@ pub struct PollDraft {
     pub hide_results_until_close: bool,
     pub question: String,
     pub open_answers: bool,
-    pub choices: Vec<String>,
+    pub choices: Vec<PollChoiceDraft>,
     pub multiple: bool,
     pub shuffle_answers: bool,
     pub revoting_disabled: bool,
@@ -2736,6 +2736,24 @@ pub struct PollDraft {
     pub attached_media: Option<PollAttachment>,
     pub solution_media: Option<PollAttachment>,
     pub quiz: Option<PollQuizDraft>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PollChoiceDraft {
+    pub label: String,
+    pub media: Option<PollAttachment>,
+}
+
+impl From<String> for PollChoiceDraft {
+    fn from(label: String) -> Self {
+        Self { label, media: None }
+    }
+}
+
+impl From<&str> for PollChoiceDraft {
+    fn from(label: &str) -> Self {
+        label.to_owned().into()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2873,11 +2891,11 @@ impl PollDraft {
         );
         let (positions, choices): (Vec<_>, Vec<_>) = self
             .choices
-            .iter()
+            .into_iter()
             .enumerate()
-            .filter_map(|(index, choice)| {
-                let choice = choice.trim();
-                (!choice.is_empty()).then(|| (index, choice.to_owned()))
+            .filter_map(|(index, mut choice)| {
+                choice.label = choice.label.trim().to_owned();
+                (!choice.label.is_empty()).then_some((index, choice))
             })
             .unzip();
         anyhow::ensure!(
@@ -2885,7 +2903,9 @@ impl PollDraft {
             "Добавьте от 2 до {MAX_POLL_CHOICES} вариантов"
         );
         anyhow::ensure!(
-            choices.iter().all(|choice| choice.chars().count() <= 100),
+            choices
+                .iter()
+                .all(|choice| choice.label.chars().count() <= 100),
             "Вариант должен быть до 100 символов"
         );
         anyhow::ensure!(
@@ -2930,13 +2950,28 @@ impl PollDraft {
     }
 
     pub fn has_media(&self) -> bool {
-        self.attached_media.is_some() || self.solution_media.is_some()
+        self.media_count() != 0
+    }
+
+    pub fn media_count(&self) -> usize {
+        usize::from(self.attached_media.is_some())
+            + usize::from(self.solution_media.is_some())
+            + self
+                .choices
+                .iter()
+                .filter(|choice| choice.media.is_some())
+                .count()
     }
 
     pub fn has_video(&self) -> bool {
         [&self.attached_media, &self.solution_media]
             .into_iter()
             .flatten()
+            .chain(
+                self.choices
+                    .iter()
+                    .filter_map(|choice| choice.media.as_ref()),
+            )
             .any(|media| media.as_video().is_some())
     }
 
@@ -2952,10 +2987,10 @@ impl PollDraft {
                 .choices
                 .into_iter()
                 .enumerate()
-                .map(|(index, label)| PollChoice {
+                .map(|(index, choice)| PollChoice {
                     media: None,
                     option: vec![index as u8],
-                    label,
+                    label: choice.label,
                     votes: None,
                     chosen: false,
                     correct: false,
@@ -4304,6 +4339,61 @@ mod tests {
     }
 
     #[test]
+    fn poll_choice_media_stays_with_trimmed_answers_and_retry_identity() {
+        let photo: PollAttachment = crate::poll_photo::prepare(
+            "answer.webp".into(),
+            include_bytes!("../data/demo-sticker.webp").to_vec(),
+        )
+        .unwrap()
+        .into();
+        let hidden = photo.clone().with_spoiler(true);
+        let draft = PollDraft {
+            question: "Выберите ответ".into(),
+            choices: vec![
+                PollChoiceDraft {
+                    label: " Первый ".into(),
+                    media: Some(photo.clone()),
+                },
+                PollChoiceDraft {
+                    label: "  ".into(),
+                    media: Some(hidden.clone()),
+                },
+                PollChoiceDraft {
+                    label: "Первый".into(),
+                    media: Some(hidden.clone()),
+                },
+                "Текст".into(),
+            ],
+            quiz: Some(PollQuizDraft {
+                correct: vec![2],
+                solution: String::new(),
+            }),
+            ..PollDraft::default()
+        };
+        let normalized = draft.clone().validate().unwrap();
+        assert_eq!(normalized.choices.len(), 3);
+        assert_eq!(normalized.choices[0].label, "Первый");
+        assert!(normalized.choices[0].media.as_ref() == Some(&photo));
+        assert!(normalized.choices[1].media.as_ref() == Some(&hidden));
+        assert!(normalized.choices[2].media.is_none());
+        assert_eq!(normalized.quiz.as_ref().unwrap().correct, vec![1]);
+        assert_eq!(normalized.media_count(), 2);
+        assert!(normalized.has_media() && !normalized.has_video());
+        let mut changed_blank = draft.clone();
+        changed_blank.choices[1].media = None;
+        assert!(changed_blank.validate().unwrap() == normalized);
+        let mut changed_answer = draft.clone();
+        changed_answer.choices[2].media = None;
+        assert!(changed_answer.validate().unwrap() != normalized);
+        let mut duplicate = draft.clone();
+        duplicate.choices[2].media = Some(photo);
+        assert!(duplicate.validate().is_err());
+        let mut empty_correct = draft;
+        empty_correct.quiz.as_mut().unwrap().correct = vec![1];
+        assert!(empty_correct.validate().is_err());
+    }
+
+    #[test]
     fn quiz_solution_attachment_requires_a_quiz_and_stays_hidden_before_voting() {
         let photo = crate::poll_photo::prepare(
             "explanation.webp".into(),
@@ -4361,7 +4451,7 @@ mod tests {
                 " ".into(),
                 "Суббота".into(),
                 "Пятница".into(),
-                String::new(),
+                String::new().into(),
                 "Воскресенье".into(),
             ],
             multiple: true,
@@ -4514,7 +4604,9 @@ mod tests {
     fn shuffled_answers_keep_ids_votes_and_order_across_updates() {
         let mut poll = PollDraft {
             question: "Когда?".into(),
-            choices: (0..5).map(|index| format!("Ответ {index}")).collect(),
+            choices: (0..5)
+                .map(|index| format!("Ответ {index}").into())
+                .collect(),
             shuffle_answers: true,
             ..PollDraft::default()
         }
