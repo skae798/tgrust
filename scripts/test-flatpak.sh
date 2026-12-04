@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='Usage: scripts/test-flatpak.sh FINISHED_BUILD_DIRECTORY'
+usage='Usage: scripts/test-flatpak.sh FINISHED_BUILD_DIRECTORY [EXPECTED_REVISION]'
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     printf '%s\n' "$usage"
     exit 0
 fi
-if (( $# != 1 )); then
+if (( $# < 1 || $# > 2 )); then
     printf '%s\n' "$usage" >&2
+    exit 2
+fi
+export TGRUST_FLATPAK_EXPECT_REVISION=${2:-}
+if [[ -n $TGRUST_FLATPAK_EXPECT_REVISION && ! $TGRUST_FLATPAK_EXPECT_REVISION =~ ^[0-9a-f]{12,40}$ ]]; then
+    printf '%s\n' 'Expected a 12–40 character lowercase source revision.' >&2
     exit 2
 fi
 command -v flatpak >/dev/null || { printf '%s\n' 'Required: flatpak' >&2; exit 1; }
@@ -38,7 +43,7 @@ test_home=$XDG_RUNTIME_DIR/home
 mkdir -p -- "$test_home"
 # test-ui.sh supplies a private bus/display and hides physical GPU devices.
 # Flatpak maps that display to its own runtime directory; do not override it.
-exec env HOME="$test_home" FLATPAK_USER_DIR="$TGRUST_FLATPAK_INSTALLATION" \
+launch=(env HOME="$test_home" FLATPAK_USER_DIR="$TGRUST_FLATPAK_INSTALLATION" \
     "$TGRUST_FLATPAK_TOOL" build --runtime --readonly --die-with-parent \
     --unshare=network --nodevice=all --nofilesystem=host --nofilesystem=home \
     --socket=wayland --socket=x11 --socket=session-bus --nosocket=pulseaudio \
@@ -48,7 +53,20 @@ exec env HOME="$test_home" FLATPAK_USER_DIR="$TGRUST_FLATPAK_INSTALLATION" \
     --env=XDG_CACHE_HOME="$XDG_CACHE_HOME" --env=XDG_STATE_HOME="$XDG_STATE_HOME" \
     --env=GSK_RENDERER=cairo --env=LIBGL_ALWAYS_SOFTWARE=1 --env=GTK_A11Y=none \
     --env=GIO_USE_VFS=local --env=GSETTINGS_BACKEND=memory \
-    "$TGRUST_FLATPAK_BUILD" /app/bin/tgrust --demo
+    "$TGRUST_FLATPAK_BUILD" /app/bin/tgrust )
+if [[ -n ${TGRUST_FLATPAK_EXPECT_REVISION:-} ]]; then
+    version=$("${launch[@]}" --version)
+    printf '%s\n' "$version"
+    short=${TGRUST_FLATPAK_EXPECT_REVISION:0:12}
+    if [[ ! $version =~ ^tgrust[[:space:]][^[:space:]]+[[:space:]]\($short\)$ ]]; then
+        printf '%s\n' 'Flatpak CLI version does not match the expected source revision.' >&2
+        exit 1
+    fi
+fi
+exec "${launch[@]}" --demo
 DEMO
 chmod 700 "$runner/demo"
 "$root/scripts/test-ui.sh" --wayland --demo --binary "$runner/demo"
+if [[ -n $TGRUST_FLATPAK_EXPECT_REVISION ]]; then
+    printf 'Verified Flatpak CLI source: %s\n' "$TGRUST_FLATPAK_EXPECT_REVISION"
+fi

@@ -450,6 +450,14 @@ Mute blocks text, photos, video, voice, files, stickers/GIF/inline replies and p
 
 API: [channels.editBanned](https://core.telegram.org/method/channels.editBanned), [channels.getParticipant](https://core.telegram.org/method/channels.getParticipant).
 
+## Выпуск готового Flatpak / Publishing a finished Flatpak
+
+После зелёных проверок main и нативного выпуска отдельный CI job собирает x86-64 bundle в GNOME SDK 51 с Rust 1.100, проверяет его метаданные, фактическую CLI-ревизию и Wayland на Platform, затем установку в новом частном профиле. Проверки каталога и установки принимают необязательный второй аргумент — ожидаемую ревизию (12–40 символов); CLI должен показать её первые 12 символов без номера нативной сборки. Неверная ревизия останавливает проверку до демо.
+
+`publish-flatpak.py` прикрепляет пакет и SHA-256 к нативному выпуску с теми же полными source SHA и номером CI. Готовые файлы не перезаписываются, совпадающие проверяются по размеру и SHA-256, недостающий файл можно добавить отдельно. После загрузки хеши сверяются с GitHub API. Уже созданный выпуск можно дополнить пакетом своего коммита и после изменения main: загрузка файлов не меняет latest. Это отдельный bundle, а не постоянный репозиторий обновлений: обновляйте скачанным новым файлом через менеджер приложений или `flatpak install --user --reinstall`.
+
+English: After green main checks and the native release, a separate CI job builds an x86-64 GNOME SDK 51 / Rust 1.100 bundle and checks metadata, the actual CLI source revision, Platform Wayland startup and isolated installation. Both Flatpak smoke scripts accept an optional expected revision (12–40 characters); CLI must show its first 12 characters without a native build counter. A mismatch fails before demo startup. The publisher requires the matching full source SHA/build release, never overwrites assets, verifies existing/uploaded sizes and API SHA-256 digests, and can complete a partially uploaded pair. An already published release can receive its matching bundle after main advances; attaching assets does not change latest. This is a standalone bundle, not an app-update repository; install a downloaded newer file through the application manager or flatpak install --user --reinstall.
+
 ## Приоритет уже полученных сообщений / Received content priority
 
 Сообщения, правки и данные кнопок/команд ботов передаются в UI отдельно от фоновых изменений списка диалогов, папок и статуса связи. Во время потока уведомления о содержимом объединяются не чаще одного раза за 16 мс; фоновое уточнение сохраняет интервал около 100 мс. Первое событие после простоя не ждёт пакетного таймера. Очередь остаётся ограниченной одним уведомлением; после её освобождения берётся самое новое состояние. Фоновые счётчики сохраняются до своей передачи, в том числе после закрытия источника; непрерывный поток сообщений не откладывает их навсегда. Остановка окна отменяет ожидание таймера или свободного места.
