@@ -35,6 +35,8 @@ struct Viewer {
     retry: gtk::Button,
     media: RefCell<Option<gtk::MediaFile>>,
     picture: gtk::Picture,
+    video_frame: gtk::AspectFrame,
+    geometry: Cell<Option<crate::poll_video::quicktime::PlaybackGeometry>>,
     controls: Rc<crate::playback_controls::PlaybackControls>,
     source: RefCell<Option<PlaybackSource>>,
     task: RefCell<Option<tokio::task::AbortHandle>>,
@@ -135,7 +137,11 @@ pub fn open(
     let visual = gtk::Stack::new();
     visual.set_hhomogeneous(false);
     visual.set_vhomogeneous(false);
-    visual.add_named(&picture, Some("video"));
+    let video_frame = gtk::AspectFrame::builder()
+        .child(&picture)
+        .obey_child(true)
+        .build();
+    visual.add_named(&video_frame, Some("video"));
     let audio = gtk::Image::from_icon_name("audio-x-generic-symbolic");
     audio.set_pixel_size(56);
     audio.update_property(&[gtk::accessible::Property::Label("Воспроизведение аудио")]);
@@ -161,6 +167,8 @@ pub fn open(
         retry,
         media: RefCell::new(None),
         picture,
+        video_frame,
+        geometry: Cell::new(None),
         controls,
         source: RefCell::new(None),
         task: RefCell::new(None),
@@ -310,10 +318,19 @@ impl Viewer {
         self.progress.set_fraction(0.0);
         self.resize();
         let (progress, mut updates) = watch::channel(PlaybackProgress::default());
-        let task = self
-            .context
-            .runtime
-            .spawn((self.context.load)(progress, whole));
+        self.geometry.set(None);
+        let request = (self.context.load)(progress, whole);
+        let task = self.context.runtime.spawn(async move {
+            let source = request.await?;
+            let geometry = if let PlaybackSource::File(file) = &source
+                && matches!(file.media, PlayableMedia::Video { .. })
+            {
+                crate::poll_video::quicktime::inspect_playback(&file.file).await
+            } else {
+                None
+            };
+            Ok::<_, anyhow::Error>((source, geometry))
+        });
         self.task.replace(Some(task.abort_handle()));
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -350,7 +367,8 @@ impl Viewer {
             {
                 state.task.take();
                 match result {
-                    Ok(file) => {
+                    Ok((file, geometry)) => {
+                        state.geometry.set(geometry);
                         state.source.replace(Some(file));
                         state.start_playback();
                     }
@@ -434,7 +452,22 @@ impl Viewer {
             let width = media.intrinsic_width();
             let height = media.intrinsic_height();
             if width > 0 && height > 0 {
-                (width, height)
+                let correction = self
+                    .geometry
+                    .get()
+                    .and_then(|geometry| geometry.correction((width, height)));
+                self.picture.set_content_fit(if correction.is_some() {
+                    gtk::ContentFit::Fill
+                } else {
+                    gtk::ContentFit::Contain
+                });
+                self.video_frame.set_obey_child(correction.is_none());
+                if let Some((width, height)) = correction {
+                    self.video_frame.set_ratio(width as f32 / height as f32);
+                    (width, height)
+                } else {
+                    (width, height)
+                }
             } else {
                 self.source
                     .borrow()

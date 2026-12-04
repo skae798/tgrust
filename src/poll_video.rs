@@ -1,4 +1,4 @@
-mod quicktime;
+pub(crate) mod quicktime;
 
 use std::fs::File;
 use std::io::Read;
