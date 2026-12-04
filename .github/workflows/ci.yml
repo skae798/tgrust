@@ -13,6 +13,8 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     container: fedora:45
+    env:
+      RUST_BACKTRACE: '1'
     steps:
       - name: Install system dependencies
         run: dnf install -y bubblewrap ca-certificates clang-devel cmake curl desktop-file-utils gcc gcc-c++ git gtk4-devel libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free make pkgconf-pkg-config python3 xorg-x11-server-Xvfb xorg-x11-xauth mutter dbus-daemon dbus-tools mesa-libEGL mesa-dri-drivers
