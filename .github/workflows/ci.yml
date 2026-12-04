@@ -126,7 +126,11 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.repository == 'skae798/tgrust' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs['native-release'].outputs.release_tag != ''
     needs: [checks, bundle-checks, native-release]
     runs-on: ubuntu-24.04
-    container: fedora:45
+    # Flatpak's nested Bubblewrap sandbox needs namespace creation in Docker,
+    # as in the upstream flatpak-github-actions setup. This job is main-only.
+    container:
+      image: fedora:45
+      options: --privileged
     permissions:
       contents: write
     concurrency:
@@ -143,6 +147,8 @@ jobs:
           persist-credentials: false
       - name: Trust the checked-out archive source
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Verify nested sandbox support
+        run: bwrap --unshare-user --ro-bind / / /usr/bin/true
       - name: Install Rust for locked vendoring
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/tgrust-rustup.sh
