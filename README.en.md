@@ -32,7 +32,7 @@ New [releases](https://github.com/skae798/tgrust/releases) attach `tgrust-x86_64
 
 Flatpak shows the short source revision in `--version` and About. A permanent app-update repository is not configured yet: download a new bundle and use `flatpak install --user --reinstall ./tgrust-x86_64.flatpak` to update. The built-in automatic updater applies to the native build.
 
-Containerized Flatpak CI needs nested namespace support. Rust, SDK builds and package checks run as a dedicated unprivileged container user; the main-only SDK job is described in the [guide](docs/guide.md#вложенный-sandbox-sdk-в-ci--nested-sdk-sandbox-in-ci).
+Flatpak SDK builds use a separate Fedora container with nested namespace support. The finished tree and bundle pass through a checksummed archive to a separate Ubuntu job, whose ordinary runner user performs both isolated checks before publication. See the [guide](docs/guide.md#sdk-и-проверки-пакета-в-ci--sdk-build-and-package-checks-in-ci) for the design and actual CI results.
 
 Maintainers can run the full release manually with Actions → Rust checks → Run workflow → main. Other branches run checks only; publication requires current main and all mandatory checks.
 
