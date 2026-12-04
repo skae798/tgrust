@@ -18,6 +18,8 @@ struct State {
     title: String,
     picture: gtk::Picture,
     choose: gtk::Button,
+    document: Option<gtk::Button>,
+    allow_documents: bool,
     remove: gtk::Button,
     spoiler: adw::SwitchRow,
     selected: RefCell<Option<PollAttachment>>,
@@ -35,9 +37,10 @@ impl Controls {
         content: &gtk::Box,
         runtime: Handle,
         title: &str,
+        allow_documents: bool,
     ) -> Self {
         let group = adw::PreferencesGroup::new();
-        let controls = Self::add_to_group(window, dialog, &group, runtime, title);
+        let controls = Self::add_to_group(window, dialog, &group, runtime, title, allow_documents);
         content.append(&group);
         controls
     }
@@ -48,15 +51,25 @@ impl Controls {
         group: &adw::PreferencesGroup,
         runtime: Handle,
         title: &str,
+        allow_documents: bool,
     ) -> Self {
         let row = adw::ActionRow::builder()
             .title(title)
             .subtitle("Без вложения")
             .use_markup(false)
+            .title_lines(2)
+            .subtitle_lines(2)
             .build();
-        let choose = gtk::Button::with_label("Выбрать");
+        let choose = gtk::Button::with_label(if allow_documents {
+            "Фото/видео"
+        } else {
+            "Выбрать"
+        });
         choose.set_valign(gtk::Align::Center);
-        choose.update_property(&[gtk::accessible::Property::Label(title)]);
+        choose.update_property(&[
+            gtk::accessible::Property::Label("Выбрать фото или видео"),
+            gtk::accessible::Property::Description(title),
+        ]);
         let remove = gtk::Button::from_icon_name("user-trash-symbolic");
         remove.set_valign(gtk::Align::Center);
         remove.set_visible(false);
@@ -64,6 +77,17 @@ impl Controls {
         remove.update_property(&[gtk::accessible::Property::Label("Убрать вложение")]);
         remove.update_property(&[gtk::accessible::Property::Description(title)]);
         row.add_suffix(&choose);
+        let document = allow_documents.then(|| {
+            let file = gtk::Button::from_icon_name("text-x-generic-symbolic");
+            file.set_valign(gtk::Align::Center);
+            file.set_tooltip_text(Some("Выбрать файл"));
+            file.update_property(&[
+                gtk::accessible::Property::Label("Выбрать файл"),
+                gtk::accessible::Property::Description(title),
+            ]);
+            row.add_suffix(&file);
+            file
+        });
         row.add_suffix(&remove);
         row.set_activatable_widget(Some(&choose));
         group.add(&row);
@@ -88,6 +112,8 @@ impl Controls {
             title: title.to_owned(),
             picture,
             choose,
+            document,
+            allow_documents,
             remove,
             spoiler,
             selected: RefCell::default(),
@@ -100,8 +126,15 @@ impl Controls {
         state.choose.connect_clicked(glib::clone!(
             #[weak]
             state,
-            move |_| state.choose()
+            move |_| state.choose(false)
         ));
+        if let Some(file) = &state.document {
+            file.connect_clicked(glib::clone!(
+                #[weak]
+                state,
+                move |_| state.choose(true)
+            ));
+        }
         state.remove.connect_clicked(glib::clone!(
             #[weak]
             state,
@@ -133,7 +166,17 @@ impl Controls {
 
     #[cfg(test)]
     pub(super) fn load(&self, path: PathBuf) {
-        self.0.load(path);
+        self.0.load_mode(path, false);
+    }
+
+    #[cfg(test)]
+    pub(super) fn load_document(&self, path: PathBuf) {
+        self.0.load_mode(path, true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn document_button(&self) -> Option<gtk::Button> {
+        self.0.document.clone()
     }
 
     #[cfg(test)]
@@ -162,13 +205,27 @@ impl State {
         self.spoiler.set_active(false);
         self.spoiler.set_visible(false);
         self.row.set_subtitle("Без вложения");
-        self.choose.set_label("Выбрать");
-        self.choose.set_sensitive(true);
+        self.choose.set_label(if self.allow_documents {
+            "Фото/видео"
+        } else {
+            "Выбрать"
+        });
+        self.set_choosers_sensitive(true);
         self.remove.set_visible(false);
     }
 
-    fn choose(self: &Rc<Self>) {
+    fn set_choosers_sensitive(&self, sensitive: bool) {
+        self.choose.set_sensitive(sensitive);
+        if let Some(document) = &self.document {
+            document.set_sensitive(sensitive);
+        }
+    }
+
+    fn choose(self: &Rc<Self>, document: bool) {
         if self.closed.get() || self.busy.get() || self.chooser.borrow().is_some() {
+            return;
+        }
+        if document && !self.allow_documents {
             return;
         }
         let Some(window) = self.window.upgrade() else {
@@ -178,16 +235,21 @@ impl State {
         let generation = self.generation.get();
         let picker = gtk::FileDialog::builder().title(&self.title).build();
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("Фото JPEG, PNG, WebP и видео"));
-        for mime in ["image/jpeg", "image/png", "image/webp", "video/*"] {
-            filter.add_mime_type(mime);
+        if document {
+            filter.set_name(Some("Все файлы"));
+            filter.add_pattern("*");
+        } else {
+            filter.set_name(Some("Фото JPEG, PNG, WebP и видео"));
+            for mime in ["image/jpeg", "image/png", "image/webp", "video/*"] {
+                filter.add_mime_type(mime);
+            }
         }
         let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         picker.set_filters(Some(&filters));
         let cancel = gtk::gio::Cancellable::new();
         self.chooser.replace(Some(cancel.clone()));
-        self.choose.set_sensitive(false);
+        self.set_choosers_sensitive(false);
         picker.open(
             Some(&window),
             Some(&cancel),
@@ -199,12 +261,12 @@ impl State {
                         return;
                     }
                     state.chooser.take();
-                    state.choose.set_sensitive(true);
+                    state.set_choosers_sensitive(true);
                     if let Ok(file) = result {
                         if let Some(path) = file.path() {
-                            state.load(path);
+                            state.load_mode(path, document);
                         } else {
-                            state.failed("Выберите локальный файл с фото или видео");
+                            state.failed("Выберите локальный файл");
                         }
                     }
                 }
@@ -212,17 +274,27 @@ impl State {
         );
     }
 
-    fn load(self: &Rc<Self>, path: PathBuf) {
+    fn load_mode(self: &Rc<Self>, path: PathBuf, document: bool) {
         if self.closed.get() {
+            return;
+        }
+        if document && !self.allow_documents {
+            self.failed("Файлы доступны к опросу и пояснению");
             return;
         }
         self.cancel();
         let generation = self.generation.get();
         self.busy.set(true);
         self.row.set_subtitle("Подготовка вложения…");
-        self.choose.set_sensitive(false);
+        self.set_choosers_sensitive(false);
         self.remove.set_visible(true);
-        let task = self.runtime.spawn(crate::poll_media::load(path));
+        let task = self.runtime.spawn(async move {
+            if document {
+                crate::poll_media::load_document(path).await
+            } else {
+                crate::poll_media::load(path).await
+            }
+        });
         self.task.replace(Some(task.abort_handle()));
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -238,7 +310,7 @@ impl State {
             }
             state.task.take();
             state.busy.set(false);
-            state.choose.set_sensitive(true);
+            state.set_choosers_sensitive(true);
             match result {
                 Ok(media) => {
                     let texture = media
@@ -249,7 +321,10 @@ impl State {
                         Ok(texture) => {
                             state.picture.set_paintable(texture.as_ref());
                             state.picture.set_visible(texture.is_some());
-                            state.spoiler.set_visible(true);
+                            state.spoiler.set_visible(media.as_document().is_none());
+                            if media.as_document().is_some() {
+                                state.spoiler.set_active(false);
+                            }
                             let subtitle = if let Some(video) = media.as_video() {
                                 let (width, height) = video.dimensions();
                                 format!(
@@ -261,11 +336,21 @@ impl State {
                                         ""
                                     }
                                 )
+                            } else if let Some(document) = media.as_document() {
+                                format!(
+                                    "{} · {}",
+                                    media.name(),
+                                    glib::format_size(document.upload().size() as u64)
+                                )
                             } else {
                                 media.name().into()
                             };
                             state.row.set_subtitle(&subtitle);
-                            state.choose.set_label("Заменить");
+                            state.choose.set_label(if state.allow_documents {
+                                "Фото/видео"
+                            } else {
+                                "Заменить"
+                            });
                             state.selected.replace(Some(media));
                         }
                         Err(error) => state.failed(&error.to_string()),

@@ -2760,6 +2760,7 @@ impl From<&str> for PollChoiceDraft {
 pub enum PollAttachment {
     Photo(crate::poll_photo::Photo),
     Video(crate::poll_video::Video),
+    Document(crate::poll_document::Document),
 }
 
 impl PollAttachment {
@@ -2769,13 +2770,15 @@ impl PollAttachment {
             name: match self {
                 Self::Photo(_) => "poll-photo.jpg".into(),
                 Self::Video(video) => video.upload().name.clone(),
+                Self::Document(document) => document.upload().name.clone(),
             },
             photo: self.as_photo().is_some(),
             playback: self.as_video().map(crate::poll_video::Video::media),
-            dimensions: Some(match self {
-                Self::Photo(photo) => photo.dimensions(),
-                Self::Video(video) => video.dimensions(),
-            }),
+            dimensions: match self {
+                Self::Photo(photo) => Some(photo.dimensions()),
+                Self::Video(video) => Some(video.dimensions()),
+                Self::Document(_) => None,
+            },
             thumbnail: self.preview().map(|_| identity),
             spoiler: self.spoiler(),
             timed: false,
@@ -2786,6 +2789,7 @@ impl PollAttachment {
         match self {
             Self::Photo(photo) => photo.name(),
             Self::Video(video) => &video.upload().name,
+            Self::Document(document) => &document.upload().name,
         }
     }
 
@@ -2793,6 +2797,7 @@ impl PollAttachment {
         match self {
             Self::Photo(photo) => Some(photo.preview()),
             Self::Video(video) => video.preview(),
+            Self::Document(_) => None,
         }
     }
 
@@ -2800,6 +2805,7 @@ impl PollAttachment {
         match self {
             Self::Photo(photo) => photo.spoiler(),
             Self::Video(video) => video.spoiler(),
+            Self::Document(_) => false,
         }
     }
 
@@ -2807,20 +2813,29 @@ impl PollAttachment {
         match self {
             Self::Photo(photo) => Self::Photo(photo.with_spoiler(spoiler)),
             Self::Video(video) => Self::Video(video.with_spoiler(spoiler)),
+            Self::Document(document) => Self::Document(document),
         }
     }
 
     pub fn as_photo(&self) -> Option<&crate::poll_photo::Photo> {
         match self {
             Self::Photo(photo) => Some(photo),
-            Self::Video(_) => None,
+            Self::Video(_) | Self::Document(_) => None,
         }
     }
 
     pub fn as_video(&self) -> Option<&crate::poll_video::Video> {
         match self {
             Self::Video(video) => Some(video),
-            Self::Photo(_) => None,
+            Self::Photo(_) | Self::Document(_) => None,
+        }
+    }
+
+    pub fn as_document(&self) -> Option<&crate::poll_document::Document> {
+        if let Self::Document(document) = self {
+            Some(document)
+        } else {
+            None
         }
     }
 }
@@ -2899,6 +2914,13 @@ impl PollDraft {
             })
             .unzip();
         anyhow::ensure!(
+            choices.iter().all(|choice| choice
+                .media
+                .as_ref()
+                .is_none_or(|media| media.as_document().is_none())),
+            "Файлы доступны к опросу и пояснению, но не к вариантам ответа"
+        );
+        anyhow::ensure!(
             (2..=MAX_POLL_CHOICES).contains(&choices.len()),
             "Добавьте от 2 до {MAX_POLL_CHOICES} вариантов"
         );
@@ -2973,6 +2995,19 @@ impl PollDraft {
                     .filter_map(|choice| choice.media.as_ref()),
             )
             .any(|media| media.as_video().is_some())
+    }
+
+    pub fn has_file_uploads(&self) -> bool {
+        self.has_video()
+            || [&self.attached_media, &self.solution_media]
+                .into_iter()
+                .flatten()
+                .chain(
+                    self.choices
+                        .iter()
+                        .filter_map(|choice| choice.media.as_ref()),
+                )
+                .any(|media| media.as_document().is_some())
     }
 
     pub fn into_poll(self, id: i64) -> Poll {
@@ -4336,6 +4371,53 @@ mod tests {
         ));
         cache.store(1, cached.messages, true, revision, now, now);
         assert!(cache.restore(1, now + CACHE_RETENTION).is_none());
+    }
+
+    #[test]
+    fn poll_document_slots_preserve_upload_identity_and_reject_file_answers() {
+        let file = PollAttachment::Document(crate::poll_document::fixture(
+            "handout.txt",
+            "text/plain",
+            b"Fictional handout",
+        ));
+        let mut draft = PollDraft {
+            question: "Вопрос".into(),
+            choices: vec!["Первый".into(), "Второй".into()],
+            attached_media: Some(file.clone()),
+            ..PollDraft::default()
+        };
+        assert!(draft.clone().validate().is_ok());
+        assert!(draft.has_media() && draft.has_file_uploads() && !draft.has_video());
+        let metadata = file.poll_media(AttachmentThumbnail::Document(71));
+        assert_eq!(metadata.name, "handout.txt");
+        assert!(
+            metadata.playback.is_none()
+                && metadata.thumbnail.is_none()
+                && metadata.dimensions.is_none()
+        );
+        assert!(!metadata.photo && !metadata.spoiler && !metadata.timed);
+        draft.solution_media = Some(file.clone());
+        assert!(draft.clone().validate().is_err());
+        draft.quiz = Some(PollQuizDraft {
+            correct: vec![1],
+            solution: String::new(),
+        });
+        assert!(draft.clone().validate().is_ok());
+        assert_eq!(draft.media_count(), 2);
+        draft.choices[0].media = Some(file.clone());
+        assert!(draft.clone().validate().is_err());
+        draft.choices[0].media = None;
+        draft.choices.insert(
+            0,
+            PollChoiceDraft {
+                label: " ".into(),
+                media: Some(file),
+            },
+        );
+        draft.quiz.as_mut().unwrap().correct = vec![2];
+        let normalized = draft.validate().unwrap();
+        assert_eq!(normalized.quiz.as_ref().unwrap().correct, vec![1]);
+        assert_eq!(normalized.media_count(), 2);
     }
 
     #[test]

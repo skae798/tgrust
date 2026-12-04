@@ -7324,6 +7324,10 @@ impl Ui {
                     message.playback = Some(video.media());
                     AttachmentThumbnail::Document(i64::from(id))
                 }
+                crate::model::PollAttachment::Document(document) => {
+                    message.attachment = Some(document.upload().name.clone());
+                    AttachmentThumbnail::Document(i64::from(id))
+                }
             };
             message.thumbnail = attachment.preview().map(|_| thumbnail);
             message.media_spoiler = attachment.spoiler().then_some(thumbnail);
@@ -7402,7 +7406,7 @@ impl Ui {
                 } else {
                     35
                 };
-                let video = draft.has_video();
+                let file_upload = draft.has_file_uploads();
                 let send_request = request.clone();
                 let task = ui.runtime.spawn(async move {
                     let delivery = async move {
@@ -7412,10 +7416,10 @@ impl Ui {
                             client.send_poll(chat, draft, random_id, target.topic).await
                         }
                     };
-                    // Large immutable videos use the upload transport's progress/
+                    // Large immutable files use the upload transport's progress/
                     // retry lifetime, like ordinary file sends. A wall-clock poll
                     // deadline is checked again after the upload by send_poll.
-                    if video {
+                    if file_upload {
                         return delivery.await;
                     }
                     tokio::time::timeout(Duration::from_secs(timeout), delivery)
@@ -8760,19 +8764,21 @@ impl Ui {
                 return;
             };
             let client = ui.client.borrow().clone();
-            let selected_video = ui
+            let selected_media = ui
                 .is_demo
                 .get()
                 .then(|| match poll_media.as_ref() {
                     Some(request) => ui.demo_poll_slot_attachment(request).ok().flatten(),
                     None => ui.demo_poll_attachment(chat, id),
                 })
-                .flatten()
-                .and_then(|media| media.as_video().cloned());
+                .flatten();
             let fixture = ui
                 .is_demo
                 .get()
                 .then(|| {
+                    if selected_media.is_some() {
+                        return None;
+                    }
                     if let Some(request) = poll_media.as_ref() {
                         return ui.demo_poll_media_bytes(request).ok();
                     }
@@ -8820,8 +8826,8 @@ impl Ui {
                         } else {
                             client.save(chat, id, path).await
                         }
-                    } else if let Some(video) = selected_video {
-                        video.save(path).await
+                    } else if let Some(media) = selected_media {
+                        crate::poll_media::save(&media, path).await
                     } else {
                         let bytes = fixture.context("Демонстрационное вложение недоступно")?;
                         let mut output = PendingSave::new(path)?;

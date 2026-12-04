@@ -134,8 +134,9 @@ impl Ui {
         if let Some(selected) = self.demo_poll_slot_attachment(request)? {
             return match selected {
                 crate::model::PollAttachment::Photo(photo) => Ok(photo.bytes().to_vec()),
-                crate::model::PollAttachment::Video(_) => {
-                    anyhow::bail!("Выбранное видео читается потоково")
+                crate::model::PollAttachment::Video(_)
+                | crate::model::PollAttachment::Document(_) => {
+                    anyhow::bail!("Выбранный файл читается потоково")
                 }
             };
         }

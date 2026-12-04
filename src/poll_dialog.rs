@@ -336,7 +336,8 @@ fn build(
         &dialog,
         &content,
         runtime.clone(),
-        "Фото или видео к вопросу",
+        "Вложение к опросу",
+        true,
     );
     let exposed_attachment = attachment.clone();
     let answers_title = label("Варианты ответа");
@@ -412,6 +413,7 @@ fn build(
             &group,
             runtime,
             &format!("Фото или видео к варианту {number}"),
+            false,
         );
         container.append(&group);
         rows.borrow_mut().push((row.clone(), correct, media));
@@ -572,7 +574,8 @@ fn build(
         &dialog,
         &explanation,
         runtime,
-        "Фото или видео к пояснению",
+        "Вложение к пояснению",
+        true,
     );
     let exposed_solution = solution_attachment.clone();
     quiz.bind_property("active", &explanation, "visible")
@@ -901,6 +904,199 @@ mod tests {
 
     #[test]
     #[ignore = "requires an isolated graphical display"]
+    fn poll_files_are_available_for_question_and_explanation_only() {
+        gtk::test_synced(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let app = adw::Application::builder()
+                .application_id("io.github.skae798.tgrust.PollDocumentEditor")
+                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let window = adw::ApplicationWindow::builder()
+                .application(&app)
+                .default_width(360)
+                .default_height(720)
+                .build();
+            struct Close(adw::ApplicationWindow);
+            impl Drop for Close {
+                fn drop(&mut self) {
+                    crate::test_windows::close_application_window(&self.0);
+                }
+            }
+            let _close = Close(window.clone());
+            window.present();
+            let sent = Rc::new(RefCell::new(Vec::<(PollDraft, i64)>::new()));
+            let captured = sent.clone();
+            let (dialog, question_media, explanation_media, rows) = build(
+                &window,
+                PollCreateOptions::default(),
+                runtime.handle().clone(),
+                move |draft, id| {
+                    captured.borrow_mut().push((draft, id));
+                    Box::pin(async { anyhow::bail!("Synthetic lost response") })
+                },
+            );
+            settle(|| dialog.is_mapped());
+            assert!(
+                find(&dialog, &|button: &gtk::Button| button
+                    .tooltip_text()
+                    .as_deref()
+                    == Some("Выбрать файл"))
+                .is_some(),
+                "Poll editor needs an explicit ordinary-file choice"
+            );
+            settle(|| question_media.document_button().unwrap().is_mapped());
+            assert!(!explanation_media.document_button().unwrap().is_mapped());
+            assert!(
+                rows.borrow()
+                    .iter()
+                    .all(|(_, _, media)| media.document_button().is_none())
+            );
+            find(&dialog, &|row: &adw::EntryRow| row.title() == "Вопрос")
+                .unwrap()
+                .set_text("Выберите ответ");
+            rows.borrow()[0].0.set_text("Первый");
+            rows.borrow()[1].0.set_text("Второй");
+            let quiz = find(&dialog, &|row: &adw::SwitchRow| row.title() == "Викторина").unwrap();
+            quiz.set_active(true);
+            rows.borrow()[1].1.set_active(true);
+            settle(|| explanation_media.document_button().unwrap().is_mapped());
+            let area = tempfile::tempdir().unwrap();
+            let question_path = area
+                .path()
+                .join(format!("{}handout.txt", "fictional-poll-".repeat(8)));
+            let explanation_path = area.path().join("explanation-as-file.webm");
+            std::fs::write(&question_path, b"Fictional poll handout.\n").unwrap();
+            std::fs::write(&explanation_path, include_bytes!("../data/demo-video.webm")).unwrap();
+            assert!(question_media.document_button().unwrap().grab_focus());
+            // Inject the selected local path at the chooser-return seam.
+            question_media.load_document(question_path.clone());
+            explanation_media.load_document(explanation_path.clone());
+            assert!(!question_media.document_button().unwrap().is_sensitive());
+            settle(|| {
+                question_media
+                    .selection()
+                    .is_ok_and(|media| media.is_some())
+                    && explanation_media
+                        .selection()
+                        .is_ok_and(|media| media.is_some())
+            });
+            let original_question = question_media.selection().unwrap().unwrap();
+            let original_explanation = explanation_media.selection().unwrap().unwrap();
+            assert!(
+                original_question.as_document().is_some()
+                    && original_explanation.as_document().is_some()
+            );
+            assert!(
+                original_question.preview().is_none() && original_explanation.preview().is_none()
+            );
+            assert!(!original_question.spoiler() && !original_explanation.spoiler());
+            let question_row = find(&dialog, &|row: &adw::ActionRow| {
+                row.title() == "Вложение к опросу"
+            })
+            .unwrap();
+            let explanation_row = find(&dialog, &|row: &adw::ActionRow| {
+                row.title() == "Вложение к пояснению"
+            })
+            .unwrap();
+            assert!(
+                question_row
+                    .subtitle()
+                    .unwrap()
+                    .contains(original_question.name())
+            );
+            assert!(
+                explanation_row
+                    .subtitle()
+                    .unwrap()
+                    .contains("explanation-as-file.webm")
+            );
+            settle(|| question_row.width() > 0 && explanation_row.width() > 0);
+            for row in [&question_row, &explanation_row] {
+                for tooltip in ["Выбрать файл", "Убрать вложение"] {
+                    let button = find(row, &|button: &gtk::Button| {
+                        button.tooltip_text().as_deref() == Some(tooltip)
+                    })
+                    .unwrap();
+                    let bounds = button.compute_bounds(&dialog).unwrap();
+                    assert!(
+                        bounds.x() >= 0.0 && bounds.x() + bounds.width() <= dialog.width() as f32,
+                        "Attachment control extends beyond the narrow dialog: {tooltip}"
+                    );
+                }
+            }
+            std::fs::write(&question_path, b"Changed original handout").unwrap();
+            std::fs::write(explanation_path, b"Changed original video").unwrap();
+            let submit = find(&dialog, &|button: &gtk::Button| {
+                button.label().as_deref() == Some("Создать викторину")
+            })
+            .unwrap();
+            let send = |count| {
+                assert!(submit.grab_focus());
+                submit.emit_clicked();
+                settle(|| sent.borrow().len() == count && submit.is_sensitive());
+            };
+            send(1);
+            send(2);
+            assert_eq!(sent.borrow()[0].1, sent.borrow()[1].1);
+            assert!(sent.borrow()[0].0.attached_media.as_ref() == Some(&original_question));
+            assert!(sent.borrow()[0].0.solution_media.as_ref() == Some(&original_explanation));
+            assert_eq!(sent.borrow()[0].0.quiz.as_ref().unwrap().correct, vec![1]);
+            assert!(
+                sent.borrow()[0]
+                    .0
+                    .quiz
+                    .as_ref()
+                    .unwrap()
+                    .solution
+                    .is_empty()
+            );
+            assert_eq!(sent.borrow()[0].0.media_count(), 2);
+            assert!(sent.borrow()[0].0.has_file_uploads() && !sent.borrow()[0].0.has_video());
+            question_media.load_document(question_path.clone());
+            settle(|| {
+                question_media
+                    .selection()
+                    .is_ok_and(|media| media.is_some())
+            });
+            send(3);
+            assert_ne!(sent.borrow()[1].1, sent.borrow()[2].1);
+            assert!(sent.borrow()[2].0.attached_media.as_ref() != Some(&original_question));
+            assert!(sent.borrow()[2].0.solution_media.as_ref() == Some(&original_explanation));
+            question_media.load_document(area.path().join("missing.txt"));
+            settle(|| question_media.selection().is_ok());
+            send(4);
+            assert_eq!(sent.borrow()[2].1, sent.borrow()[3].1);
+            quiz.set_active(false);
+            send(5);
+            assert!(
+                sent.borrow()[4].0.quiz.is_none() && sent.borrow()[4].0.solution_media.is_none()
+            );
+            quiz.set_active(true);
+            send(6);
+            assert!(sent.borrow()[5].0.solution_media.as_ref() == Some(&original_explanation));
+            let remove = find(&question_row, &|button: &gtk::Button| {
+                button.tooltip_text().as_deref() == Some("Убрать вложение")
+            })
+            .unwrap();
+            remove.emit_clicked();
+            send(7);
+            assert!(sent.borrow()[6].0.attached_media.is_none());
+            assert!(sent.borrow()[6].0.solution_media.as_ref() == Some(&original_explanation));
+            question_media.load_document(question_path);
+            dialog.force_close();
+            settle(|| dialog.root().is_none());
+            assert!(question_media.selection().is_err() && explanation_media.selection().is_err());
+            assert!(window.width() <= 360);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated graphical display"]
     fn poll_choices_offer_independent_media_without_losing_answer_identity() {
         gtk::test_synced(|| {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1087,14 +1283,14 @@ mod tests {
             quiz.set_active(true);
             assert!(
                 find(&dialog, &|row: &adw::ActionRow| {
-                    row.title() == "Фото или видео к пояснению"
+                    row.title() == "Вложение к пояснению"
                 })
                 .is_some_and(|row| row.is_visible()),
                 "Quiz explanation needs its own media selection, separate from the question"
             );
             let explanation = find(&dialog, &|group: &adw::PreferencesGroup| {
                 find(group, &|row: &adw::ActionRow| {
-                    row.title() == "Фото или видео к пояснению"
+                    row.title() == "Вложение к пояснению"
                 })
                 .is_some()
             })
