@@ -473,6 +473,7 @@ where
 mod tests {
     use super::*;
     use crate::model::PollDraft;
+    use crate::test_windows::ApplicationWindowGuard;
     use crate::ui::{Account, Accounts, build_window, editor_text};
     use std::cell::RefCell;
     use std::time::Instant;
@@ -532,6 +533,7 @@ mod tests {
                 .default_height(720)
                 .build();
             window.set_content(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+            let _window_guard = ApplicationWindowGuard::new(&window);
             window.present();
             let (reply, pending) = oneshot::channel();
             let pending = RefCell::new(Some(pending));
@@ -602,6 +604,7 @@ mod tests {
                 runtime,
             );
             window.set_default_size(360, 720);
+            let _window_guard = ApplicationWindowGuard::new(&window);
             settle(|| (340..=360).contains(&window.width()));
             ui.show_chat(1, None);
             let target = ui.conversation().unwrap();
