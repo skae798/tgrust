@@ -15,6 +15,7 @@ struct State {
     runtime: Handle,
     window: glib::WeakRef<adw::ApplicationWindow>,
     row: adw::ActionRow,
+    title: String,
     picture: gtk::Picture,
     choose: gtk::Button,
     remove: gtk::Button,
@@ -33,23 +34,35 @@ impl Controls {
         dialog: &adw::Dialog,
         content: &gtk::Box,
         runtime: Handle,
+        title: &str,
     ) -> Self {
         let group = adw::PreferencesGroup::new();
+        let controls = Self::add_to_group(window, dialog, &group, runtime, title);
+        content.append(&group);
+        controls
+    }
+
+    pub(super) fn add_to_group(
+        window: &adw::ApplicationWindow,
+        dialog: &adw::Dialog,
+        group: &adw::PreferencesGroup,
+        runtime: Handle,
+        title: &str,
+    ) -> Self {
         let row = adw::ActionRow::builder()
-            .title("Фото или видео к вопросу")
+            .title(title)
             .subtitle("Без вложения")
             .use_markup(false)
             .build();
         let choose = gtk::Button::with_label("Выбрать");
         choose.set_valign(gtk::Align::Center);
-        choose.update_property(&[gtk::accessible::Property::Label(
-            "Выбрать фото или видео к вопросу",
-        )]);
+        choose.update_property(&[gtk::accessible::Property::Label(title)]);
         let remove = gtk::Button::from_icon_name("user-trash-symbolic");
         remove.set_valign(gtk::Align::Center);
         remove.set_visible(false);
         remove.set_tooltip_text(Some("Убрать вложение"));
         remove.update_property(&[gtk::accessible::Property::Label("Убрать вложение")]);
+        remove.update_property(&[gtk::accessible::Property::Description(title)]);
         row.add_suffix(&choose);
         row.add_suffix(&remove);
         row.set_activatable_widget(Some(&choose));
@@ -60,18 +73,19 @@ impl Controls {
             .height_request(140)
             .visible(false)
             .build();
-        picture.update_property(&[gtk::accessible::Property::Label("Медиа к вопросу")]);
+        picture.update_property(&[gtk::accessible::Property::Label(title)]);
         group.add(&picture);
         let spoiler = adw::SwitchRow::builder()
             .title("Скрыть вложение спойлером")
             .visible(false)
             .build();
+        spoiler.update_property(&[gtk::accessible::Property::Description(title)]);
         group.add(&spoiler);
-        content.append(&group);
         let state = Rc::new(State {
             runtime,
             window: window.downgrade(),
             row,
+            title: title.to_owned(),
             picture,
             choose,
             remove,
@@ -121,6 +135,11 @@ impl Controls {
     pub(super) fn load(&self, path: PathBuf) {
         self.0.load(path);
     }
+
+    #[cfg(test)]
+    pub(super) fn picture(&self) -> gtk::Picture {
+        self.0.picture.clone()
+    }
 }
 
 impl State {
@@ -157,9 +176,7 @@ impl State {
         };
         self.cancel();
         let generation = self.generation.get();
-        let picker = gtk::FileDialog::builder()
-            .title("Фото или видео к вопросу опроса")
-            .build();
+        let picker = gtk::FileDialog::builder().title(&self.title).build();
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("Фото JPEG, PNG, WebP и видео"));
         for mime in ["image/jpeg", "image/png", "image/webp", "video/*"] {

@@ -80,6 +80,8 @@ fn poll() -> types::MessageMediaPoll {
         None,
         None,
         None,
+        None,
+        Vec::new(),
     )
     .poll;
     let enums::Poll::Poll(definition) = &mut raw;

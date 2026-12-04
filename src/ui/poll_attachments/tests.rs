@@ -87,6 +87,346 @@ fn image(viewer: &adw::Window) -> gtk::gdk::Texture {
 
 #[test]
 #[ignore = "requires an isolated graphical display"]
+fn created_poll_choices_open_and_save_their_selected_photo_and_video() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = setup("io.github.skae798.tgrust.CreatedChoiceMedia");
+        struct Close(adw::ApplicationWindow);
+        impl Drop for Close {
+            fn drop(&mut self) {
+                crate::test_windows::close_application_window(&self.0);
+            }
+        }
+        let _close = Close(window.clone());
+        let area = tempfile::tempdir().unwrap();
+        let path = area.path().join("choice.png");
+        image::RgbImage::from_pixel(88, 48, image::Rgb([30_u8, 190, 80]))
+            .save(&path)
+            .unwrap();
+        let photo = ui
+            .runtime
+            .block_on(crate::poll_photo::load(path.clone()))
+            .unwrap();
+        std::fs::write(path, b"changed original image").unwrap();
+        let path = area.path().join("choice.webm");
+        let video_bytes = include_bytes!("../../../data/demo-video.webm");
+        std::fs::write(&path, video_bytes).unwrap();
+        let video = ui
+            .runtime
+            .block_on(crate::poll_video::load(path.clone()))
+            .unwrap();
+        std::fs::write(path, b"changed original video").unwrap();
+        let selected = [
+            crate::model::PollAttachment::Photo(photo.clone().with_spoiler(true)),
+            crate::model::PollAttachment::Video(video),
+        ];
+        let draft = crate::model::PollDraft {
+            question: "Выберите медиа".into(),
+            choices: vec![
+                crate::model::PollChoiceDraft {
+                    label: "Фото".into(),
+                    media: Some(selected[0].clone()),
+                },
+                crate::model::PollChoiceDraft {
+                    label: " ".into(),
+                    media: Some(selected[1].clone()),
+                },
+                crate::model::PollChoiceDraft {
+                    label: "Видео".into(),
+                    media: Some(selected[1].clone()),
+                },
+            ],
+            shuffle_answers: true,
+            ..crate::model::PollDraft::default()
+        }
+        .validate()
+        .unwrap();
+        let id = ui.add_demo_poll(6.into(), draft);
+        settle(|| ui.messages.borrow().contains_key(&id));
+        let poll = ui.messages.borrow()[&id].poll.clone().unwrap();
+        assert_eq!(poll.choices.len(), 2);
+        assert!(poll.choices.iter().all(|choice| !choice.chosen));
+        let saved = Rc::new(RefCell::new(Vec::<PollMediaRequest>::new()));
+        ui.poll_save_hook.replace(Some({
+            let saved = saved.clone();
+            Rc::new(move |request, _| saved.borrow_mut().push(request.clone()))
+        }));
+        for (index, choice) in poll.choices.iter().enumerate() {
+            let request = PollMediaRequest {
+                target: 6.into(),
+                message: id,
+                poll: poll.id,
+                slot: PollMediaSlot::Choice(choice.option.clone()),
+                file: choice.media.as_ref().unwrap().identity.unwrap(),
+            };
+            assert!(
+                ui.demo_poll_slot_attachment(&request).unwrap().as_ref() == Some(&selected[index])
+            );
+            if index == 0 {
+                assert!(!ui.poll_preview_current(&request));
+                ui.open_poll_media(request.clone());
+                assert!(ui.media_viewer.upgrade().is_none());
+                control(&root, &request, "reveal").emit_clicked();
+            }
+            settle(|| ui.poll_preview_current(&request));
+            control(&root, &request, "open").emit_clicked();
+            settle(|| {
+                ui.media_viewer
+                    .upgrade()
+                    .is_some_and(|viewer| viewer.is_visible())
+            });
+            let viewer = ui.media_viewer.upgrade().unwrap();
+            if index == 0 {
+                let expected =
+                    gtk::gdk::Texture::from_bytes(&glib::Bytes::from(photo.bytes())).unwrap();
+                assert_eq!(
+                    image(&viewer).save_to_png_bytes().as_ref(),
+                    expected.save_to_png_bytes().as_ref()
+                );
+                assert_eq!(ui.demo_poll_media_bytes(&request).unwrap(), photo.bytes());
+            } else {
+                settle(|| {
+                    find(&viewer, &|picture: &gtk::Picture| {
+                        picture
+                            .paintable()
+                            .and_downcast::<gtk::MediaFile>()
+                            .is_some_and(|media| media.is_prepared() && media.has_video())
+                    })
+                    .is_some()
+                });
+                let destination = area.path().join("saved-choice.webm");
+                ui.runtime
+                    .block_on(
+                        selected[index]
+                            .as_video()
+                            .unwrap()
+                            .save(destination.clone()),
+                    )
+                    .unwrap();
+                assert_eq!(std::fs::read(destination).unwrap(), video_bytes);
+                assert!(ui.demo_poll_media_bytes(&request).is_err());
+            }
+            find(&viewer, &|button: &gtk::Button| {
+                button.tooltip_text().as_deref() == Some("Сохранить вложение")
+            })
+            .unwrap()
+            .emit_clicked();
+            assert_eq!(saved.borrow().last(), Some(&request));
+            close_viewer(&ui);
+            drop(viewer);
+            let mut wrong = request.clone();
+            wrong.slot = PollMediaSlot::Choice(poll.choices[1 - index].option.clone());
+            assert!(ui.demo_poll_slot_attachment(&wrong).is_err());
+            ui.show_chat(1, None);
+            ui.open_poll_media(request.clone());
+            assert!(ui.media_viewer.upgrade().is_none());
+            ui.show_chat(6, None);
+            settle(|| ui.messages.borrow().contains_key(&id));
+        }
+        assert_eq!(
+            editor_text(&ui.input.buffer()).text,
+            "Черновик перед просмотром опроса"
+        );
+        assert!(window.width() <= 360);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn created_quiz_explanation_keeps_selected_pixels_video_and_reveal_boundaries() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = setup("io.github.skae798.tgrust.CreatedQuizExplanation");
+        struct Close(adw::ApplicationWindow);
+        impl Drop for Close {
+            fn drop(&mut self) {
+                crate::test_windows::close_application_window(&self.0);
+            }
+        }
+        let _close = Close(window.clone());
+        let area = tempfile::tempdir().unwrap();
+        let photo_path = area.path().join("explanation.png");
+        image::RgbImage::from_pixel(96, 64, image::Rgb([210_u8, 20, 10]))
+            .save(&photo_path)
+            .unwrap();
+        let photo = ui
+            .runtime
+            .block_on(crate::poll_photo::load(photo_path.clone()))
+            .unwrap();
+        std::fs::write(photo_path, b"changed original photo").unwrap();
+        let video_path = area.path().join("explanation.webm");
+        let video_bytes = include_bytes!("../../../data/demo-video.webm");
+        std::fs::write(&video_path, video_bytes).unwrap();
+        let video = ui
+            .runtime
+            .block_on(crate::poll_video::load(video_path.clone()))
+            .unwrap();
+        std::fs::write(video_path, b"changed original video").unwrap();
+        let question = crate::poll_photo::prepare(
+            "question.webp".into(),
+            include_bytes!("../../../data/demo-sticker.webp").to_vec(),
+        )
+        .unwrap();
+        let saved = Rc::new(RefCell::new(Vec::<PollMediaRequest>::new()));
+        ui.poll_save_hook.replace(Some({
+            let saved = saved.clone();
+            Rc::new(move |request, _| saved.borrow_mut().push(request.clone()))
+        }));
+        for selected in [
+            crate::model::PollAttachment::Photo(photo.clone().with_spoiler(true)),
+            crate::model::PollAttachment::Video(video.clone().with_spoiler(true)),
+        ] {
+            let is_video = selected.as_video().is_some();
+            let mut draft = demo::sample_quiz();
+            draft.question = "Какой вариант выбран?".into();
+            draft.attached_media = Some(question.clone().into());
+            draft.solution_media = Some(selected.clone());
+            draft.hide_results_until_close = true;
+            draft.deadline = Some(crate::model::PollDeadline::After(60));
+            if !is_video {
+                draft.quiz.as_mut().unwrap().solution.clear();
+            }
+            let id = ui.add_demo_poll(6.into(), draft.validate().unwrap());
+            settle(|| ui.messages.borrow().contains_key(&id));
+            if is_video {
+                // Model a participant/admin view: creators can see hidden results.
+                ui.messages
+                    .borrow_mut()
+                    .get_mut(&id)
+                    .unwrap()
+                    .poll
+                    .as_mut()
+                    .unwrap()
+                    .creator = false;
+                ui.demo_messages
+                    .borrow_mut()
+                    .get_mut(&6)
+                    .unwrap()
+                    .iter_mut()
+                    .find(|message| message.id == id)
+                    .unwrap()
+                    .poll
+                    .as_mut()
+                    .unwrap()
+                    .creator = false;
+            }
+            let request = PollMediaRequest {
+                target: 6.into(),
+                message: id,
+                poll: i64::from(id),
+                slot: PollMediaSlot::Solution,
+                file: if is_video {
+                    AttachmentThumbnail::Document(-i64::from(id))
+                } else {
+                    AttachmentThumbnail::Photo(-i64::from(id))
+                },
+            };
+            assert!(
+                ui.messages.borrow()[&id]
+                    .poll
+                    .as_ref()
+                    .unwrap()
+                    .solution_media
+                    .is_none()
+            );
+            assert!(ui.demo_poll_slot_attachment(&request).is_err());
+            ui.vote(6, id, i64::from(id), vec![vec![1]]);
+            if is_video {
+                assert!(
+                    ui.demo_poll_slot_attachment(&request).is_err(),
+                    "Hidden results leaked explanation media"
+                );
+                ui.close_poll(6.into(), id, i64::from(id));
+                let messages = ui.messages.borrow();
+                let poll = messages[&id].poll.as_ref().unwrap();
+                assert!(poll.closed && poll.choices[0].correct);
+                assert!(poll.solution.is_some());
+            } else {
+                assert!(
+                    ui.messages.borrow()[&id]
+                        .poll
+                        .as_ref()
+                        .unwrap()
+                        .solution
+                        .is_none()
+                );
+            }
+            settle(|| {
+                ui.messages.borrow()[&id]
+                    .poll
+                    .as_ref()
+                    .unwrap()
+                    .media_for_slot(&request.slot)
+                    .is_some()
+            });
+            assert!(ui.demo_poll_slot_attachment(&request).unwrap().as_ref() == Some(&selected));
+            assert_ne!(ui.messages.borrow()[&id].thumbnail, Some(request.file));
+            assert!(!ui.poll_preview_current(&request));
+            ui.open_poll_media(request.clone());
+            assert!(ui.media_viewer.upgrade().is_none());
+            control(&root, &request, "reveal").emit_clicked();
+            settle(|| ui.poll_preview_current(&request));
+            control(&root, &request, "open").emit_clicked();
+            settle(|| {
+                ui.media_viewer
+                    .upgrade()
+                    .is_some_and(|viewer| viewer.is_visible())
+            });
+            let viewer = ui.media_viewer.upgrade().unwrap();
+            if is_video {
+                settle(|| {
+                    find(&viewer, &|picture: &gtk::Picture| {
+                        picture
+                            .paintable()
+                            .and_downcast::<gtk::MediaFile>()
+                            .is_some_and(|media| media.is_prepared() && media.has_video())
+                    })
+                    .is_some()
+                });
+                let copy = area.path().join("saved-explanation.webm");
+                let selected = ui.demo_poll_slot_attachment(&request).unwrap().unwrap();
+                ui.runtime
+                    .block_on(selected.as_video().unwrap().save(copy.clone()))
+                    .unwrap();
+                assert_eq!(std::fs::read(copy).unwrap(), video_bytes);
+                assert!(
+                    ui.demo_poll_media_bytes(&request).is_err(),
+                    "Video must stay streamed outside the GTK thread"
+                );
+            } else {
+                let expected =
+                    gtk::gdk::Texture::from_bytes(&glib::Bytes::from(photo.bytes())).unwrap();
+                assert_eq!(
+                    image(&viewer).save_to_png_bytes().as_ref(),
+                    expected.save_to_png_bytes().as_ref()
+                );
+                assert_eq!(ui.demo_poll_media_bytes(&request).unwrap(), photo.bytes());
+            }
+            find(&viewer, &|button: &gtk::Button| {
+                button.tooltip_text().as_deref() == Some("Сохранить вложение")
+            })
+            .unwrap()
+            .emit_clicked();
+            assert_eq!(saved.borrow().last(), Some(&request));
+            close_viewer(&ui);
+            drop(viewer);
+            let mut stale = request.clone();
+            stale.file = AttachmentThumbnail::Photo(123_456);
+            assert!(ui.demo_poll_slot_attachment(&stale).is_err());
+            ui.show_chat(1, None);
+            ui.open_poll_media(request.clone());
+            assert!(ui.media_viewer.upgrade().is_none());
+            ui.show_chat(6, None);
+            settle(|| ui.messages.borrow().contains_key(&id));
+        }
+        assert_eq!(
+            editor_text(&ui.input.buffer()).text,
+            "Черновик перед просмотром опроса"
+        );
+        assert!(window.width() <= 360);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
 fn poll_answer_and_solution_viewers_and_saves_keep_the_exact_media_source() {
     gtk::test_synced(|| {
         let (window, ui, root) = setup("io.github.skae798.tgrust.PollNestedViewers");
