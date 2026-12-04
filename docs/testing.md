@@ -2,6 +2,34 @@
 
 [README на русском](../README.md) · [English README](../README.en.md) · [Руководство](guide.md)
 
+## Поиск чатов с клавиатуры / Keyboard chat search
+
+`scripts/test-ui.sh --wayland chat_search_keyboard_opens_current_results_and_preserves_drafts`
+проверяет Ctrl+L из редактора в окне 360 px, Enter до отложенного `search-changed`,
+Down без открытия чата (в том числе с Caps Lock), сохранение фокуса после фильтрации,
+пустую выдачу, границу архива, Escape, независимые черновики, широкое окно и запрет
+перехода за открытым диалогом или с экрана входа. Используются только демоданные.
+Сцену можно также запустить без `--wayland` на частном X11.
+
+English: The scene covers Ctrl+L from the composer at 360 px, Enter before the
+debounced search update, Down including Caps Lock without opening a chat, focus
+after filtering, no matches, archive boundaries, Escape, independent drafts, a
+wide window, and modal/login guards. It uses fictitious demo data only; omit
+`--wayland` for the separate X11 run.
+
+Локальные проверки этой ветки выполняются последовательно: один Cargo job,
+отдельный cgroup с пределом памяти 3 GiB, без swap и с квотой одного CPU.
+Подготовка тестового бинарника остановлена этим пределом при компиляции
+`grammers-tl-types`; завершённого локального GTK-прогона это не подтверждает.
+Полные обязательные проверки остаются в CI; их результаты фиксируются в PR.
+Лимиты относятся только к процессам проверки, а не к приложению пользователя.
+
+English: Local checks run sequentially with one Cargo job in a separate cgroup
+limited to 3 GiB, no swap and one CPU. The test-binary prebuild reached that
+memory limit in `grammers-tl-types`; it is not a completed local GTK run. Full
+required CI gates remain unchanged, with results recorded in the PR. These
+limits apply to check processes only, not the user's application.
+
 ## Запуск проверок
 
 ```sh

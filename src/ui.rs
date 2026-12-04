@@ -4,6 +4,7 @@ mod bot_controls;
 mod bot_password;
 #[cfg(test)]
 mod bot_tests;
+mod chat_navigation;
 #[cfg(test)]
 mod collage_tests;
 #[cfg(test)]
@@ -519,10 +520,12 @@ fn build_window(
     let side_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let filter = gtk::SearchEntry::builder()
         .placeholder_text("Найти чат")
+        .tooltip_text("Найти чат (Ctrl+L)")
         .margin_top(8)
         .margin_start(10)
         .margin_end(10)
         .build();
+    filter.update_property(&[gtk::accessible::Property::Label("Найти чат")]);
     side_body.append(&filter);
     let folder_picker = gtk::DropDown::from_strings(&["Все чаты"]);
     folder_picker.set_margin_start(10);
@@ -974,6 +977,7 @@ fn build_window(
         has_older: Cell::new(false),
     });
     ui.install_bot_suggestion_navigation();
+    ui.install_chat_navigation(app, &window);
     ui.bot_reply_toggle.connect_toggled(glib::clone!(
         #[weak]
         ui,
