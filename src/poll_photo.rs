@@ -16,6 +16,7 @@ pub struct Photo {
     name: String,
     bytes: Arc<[u8]>,
     preview: Arc<[u8]>,
+    dimensions: (i32, i32),
     spoiler: bool,
 }
 
@@ -28,6 +29,10 @@ impl PartialEq for Photo {
 impl Eq for Photo {}
 
 impl Photo {
+    pub fn dimensions(&self) -> (i32, i32) {
+        self.dimensions
+    }
+
     pub fn spoiler(&self) -> bool {
         self.spoiler
     }
@@ -136,6 +141,7 @@ pub(crate) fn prepare(name: String, bytes: Vec<u8>) -> Result<Photo> {
         name,
         bytes: bytes.into(),
         preview: encoded_preview.into(),
+        dimensions: (rgb.width() as i32, rgb.height() as i32),
         spoiler: false,
     })
 }
@@ -166,6 +172,7 @@ mod tests {
         assert_eq!(photo.name(), "sample.png");
         let decoded = image::load_from_memory(photo.bytes()).unwrap();
         assert_eq!(decoded.dimensions(), (80, 40));
+        assert_eq!(photo.dimensions(), (80, 40));
         assert!(
             decoded
                 .to_rgb8()
@@ -191,6 +198,7 @@ mod tests {
         encoder.set_exif_metadata(b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00".to_vec()).unwrap();
         encoder.encode_image(&rgb).unwrap();
         let photo = prepare("oriented.jpg".into(), bytes).unwrap();
+        assert_eq!(photo.dimensions(), (40, 80));
         assert_eq!(
             image::load_from_memory(photo.bytes()).unwrap().dimensions(),
             (40, 80)

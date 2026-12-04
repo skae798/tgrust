@@ -305,7 +305,7 @@ fn build(
     options: PollCreateOptions,
     runtime: tokio::runtime::Handle,
     send: impl Fn(PollDraft, i64) -> SendPoll + 'static,
-) -> (adw::Dialog, attachment::Controls) {
+) -> (adw::Dialog, attachment::Controls, attachment::Controls) {
     let dialog = adw::Dialog::builder()
         .title("Новый опрос")
         .content_width(430)
@@ -324,7 +324,13 @@ fn build(
     let quiz = adw::SwitchRow::builder().title("Викторина").build();
     question_group.add(&quiz);
     content.append(&question_group);
-    let attachment = attachment::Controls::append(window, &dialog, &content, runtime);
+    let attachment = attachment::Controls::append(
+        window,
+        &dialog,
+        &content,
+        runtime.clone(),
+        "Фото или видео к вопросу",
+    );
     let exposed_attachment = attachment.clone();
     let answers = adw::PreferencesGroup::builder()
         .title("Варианты ответа")
@@ -503,6 +509,14 @@ fn build(
         .build();
     solution.update_property(&[gtk::accessible::Property::Label("Пояснение к ответу")]);
     explanation.append(&solution);
+    let solution_attachment = attachment::Controls::append(
+        window,
+        &dialog,
+        &explanation,
+        runtime,
+        "Фото или видео к пояснению",
+    );
+    let exposed_solution = solution_attachment.clone();
     quiz.bind_property("active", &explanation, "visible")
         .sync_create()
         .build();
@@ -591,6 +605,18 @@ fn build(
                         status.set_visible(true);
                         return;
                     }
+                },
+                solution_media: if quiz.is_active() {
+                    match solution_attachment.selection() {
+                        Ok(attachment) => attachment,
+                        Err(error) => {
+                            status.set_text(&error.to_string());
+                            status.set_visible(true);
+                            return;
+                        }
+                    }
+                } else {
+                    None
                 },
                 countries: match countries.selection() {
                     Ok(codes) => codes,
@@ -690,7 +716,7 @@ fn build(
     toolbar.add_bottom_bar(&actions);
     dialog.set_child(Some(&toolbar));
     dialog.present(Some(window));
-    (dialog, exposed_attachment)
+    (dialog, exposed_attachment, exposed_solution)
 }
 
 const POLL_PERIODS: [(&str, i32); 6] = [
@@ -792,6 +818,201 @@ mod timing_tests {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "requires an isolated graphical display"]
+    fn quiz_explanation_offers_its_own_media_selection() {
+        gtk::test_synced(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let app = adw::Application::builder()
+                .application_id("io.github.skae798.tgrust.QuizSolutionMediaTest")
+                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let window = adw::ApplicationWindow::builder()
+                .application(&app)
+                .default_width(360)
+                .default_height(720)
+                .build();
+            struct Close(adw::ApplicationWindow);
+            impl Drop for Close {
+                fn drop(&mut self) {
+                    crate::test_windows::close_application_window(&self.0);
+                }
+            }
+            let _close = Close(window.clone());
+            window.present();
+            let sent = Rc::new(RefCell::new(Vec::<(PollDraft, i64)>::new()));
+            let captured = sent.clone();
+            let (dialog, question_media, explanation_media) = build(
+                &window,
+                PollCreateOptions::default(),
+                runtime.handle().clone(),
+                move |draft, id| {
+                    captured.borrow_mut().push((draft, id));
+                    Box::pin(async { anyhow::bail!("Synthetic lost response") })
+                },
+            );
+            settle(|| dialog.is_mapped());
+            let quiz = find(&dialog, &|row: &adw::SwitchRow| row.title() == "Викторина").unwrap();
+            quiz.set_active(true);
+            assert!(
+                find(&dialog, &|row: &adw::ActionRow| {
+                    row.title() == "Фото или видео к пояснению"
+                })
+                .is_some_and(|row| row.is_visible()),
+                "Quiz explanation needs its own media selection, separate from the question"
+            );
+            let explanation = find(&dialog, &|group: &adw::PreferencesGroup| {
+                find(group, &|row: &adw::ActionRow| {
+                    row.title() == "Фото или видео к пояснению"
+                })
+                .is_some()
+            })
+            .unwrap();
+            for (title, text) in [
+                ("Вопрос", "Какой цвет выбран?"),
+                ("Вариант 1", "Красный"),
+                ("Вариант 2", "Синий"),
+            ] {
+                find(&dialog, &|row: &adw::EntryRow| row.title() == title)
+                    .unwrap()
+                    .set_text(text);
+            }
+            let first = find(&dialog, &|row: &adw::EntryRow| row.title() == "Вариант 1").unwrap();
+            find(&first, &|_: &gtk::CheckButton| true)
+                .unwrap()
+                .set_active(true);
+            let area = tempfile::tempdir().unwrap();
+            let question_path = area.path().join("question.png");
+            let path = area.path().join("explanation.png");
+            image::RgbImage::from_pixel(80, 40, image::Rgb([10_u8, 20, 200]))
+                .save(&question_path)
+                .unwrap();
+            image::RgbImage::from_pixel(96, 64, image::Rgb([200_u8, 20, 10]))
+                .save(&path)
+                .unwrap();
+            question_media.load(question_path);
+            explanation_media.load(path.clone());
+            settle(|| {
+                question_media
+                    .selection()
+                    .is_ok_and(|media| media.is_some())
+                    && explanation_media
+                        .selection()
+                        .is_ok_and(|media| media.is_some())
+            });
+            let question_snapshot = question_media.selection().unwrap().unwrap();
+            let snapshot = explanation_media.selection().unwrap().unwrap();
+            assert_eq!(snapshot.as_photo().unwrap().dimensions(), (96, 64));
+            std::fs::write(&path, b"changed after selection").unwrap();
+            let submit = find(&dialog, &|button: &gtk::Button| {
+                button.label().as_deref() == Some("Создать викторину")
+            })
+            .unwrap();
+            let send = |count| {
+                assert!(submit.grab_focus());
+                submit.emit_clicked();
+                settle(|| sent.borrow().len() == count && submit.is_sensitive());
+            };
+            send(1);
+            send(2);
+            assert_eq!(sent.borrow()[0].1, sent.borrow()[1].1);
+            assert!(sent.borrow()[0].0.attached_media.as_ref() == Some(&question_snapshot));
+            assert!(sent.borrow()[0].0.solution_media.as_ref() == Some(&snapshot));
+            let spoiler = find(&explanation, &|row: &adw::SwitchRow| {
+                row.title() == "Скрыть вложение спойлером"
+            })
+            .unwrap();
+            spoiler.set_active(true);
+            send(3);
+            assert_ne!(sent.borrow()[1].1, sent.borrow()[2].1);
+            assert!(
+                sent.borrow()[2]
+                    .0
+                    .solution_media
+                    .as_ref()
+                    .unwrap()
+                    .spoiler()
+            );
+            assert!(
+                !sent.borrow()[2]
+                    .0
+                    .attached_media
+                    .as_ref()
+                    .unwrap()
+                    .spoiler()
+            );
+            quiz.set_active(false);
+            send(4);
+            assert!(sent.borrow()[3].0.quiz.is_none());
+            assert!(sent.borrow()[3].0.solution_media.is_none());
+            assert!(sent.borrow()[3].0.attached_media.as_ref() == Some(&question_snapshot));
+            quiz.set_active(true);
+            send(5);
+            assert!(
+                sent.borrow()[4]
+                    .0
+                    .solution_media
+                    .as_ref()
+                    .unwrap()
+                    .spoiler()
+            );
+            explanation_media.load(path);
+            assert!(explanation_media.selection().is_err());
+            submit.emit_clicked();
+            assert_eq!(
+                sent.borrow().len(),
+                5,
+                "A preparing attachment must not be submitted"
+            );
+            settle(|| explanation_media.selection().is_ok());
+            assert_eq!(
+                explanation_media
+                    .selection()
+                    .unwrap()
+                    .unwrap()
+                    .as_photo()
+                    .unwrap()
+                    .bytes(),
+                snapshot.as_photo().unwrap().bytes()
+            );
+            send(6);
+            assert_eq!(sent.borrow()[4].1, sent.borrow()[5].1);
+            let video_path = area.path().join("explanation.webm");
+            std::fs::write(&video_path, include_bytes!("../data/demo-video.webm")).unwrap();
+            explanation_media.load(video_path.clone());
+            settle(|| {
+                explanation_media
+                    .selection()
+                    .is_ok_and(|media| media.is_some_and(|media| media.as_video().is_some()))
+            });
+            std::fs::write(video_path, b"changed video source").unwrap();
+            send(7);
+            assert!(sent.borrow()[6].0.has_video());
+            assert!(sent.borrow()[6].0.attached_media.as_ref() == Some(&question_snapshot));
+            assert_ne!(sent.borrow()[5].1, sent.borrow()[6].1);
+            let remove = find(&explanation, &|button: &gtk::Button| {
+                button.tooltip_text().as_deref() == Some("Убрать вложение")
+            })
+            .unwrap();
+            remove.emit_clicked();
+            send(8);
+            assert!(sent.borrow()[7].0.quiz.is_some());
+            assert!(sent.borrow()[7].0.solution_media.is_none());
+            assert!(!sent.borrow()[7].0.has_video());
+            assert_ne!(sent.borrow()[6].1, sent.borrow()[7].1);
+            dialog.force_close();
+            settle(|| dialog.root().is_none());
+            assert!(question_media.selection().is_err());
+            assert!(explanation_media.selection().is_err());
+            assert!(window.width() <= 360);
+        });
+    }
 
     #[track_caller]
     fn settle(mut ready: impl FnMut() -> bool) {
@@ -1096,7 +1317,7 @@ mod tests {
             window.present();
             let sent = Rc::new(RefCell::new(Vec::<(PollDraft, i64)>::new()));
             let captured = sent.clone();
-            let (dialog, media) = build(
+            let (dialog, media, _) = build(
                 &window,
                 PollCreateOptions::default(),
                 runtime.handle().clone(),
@@ -1202,7 +1423,7 @@ mod tests {
             media.load(video_path);
             dialog.close();
             settle(|| window.visible_dialog().is_none() && media.selection().is_err());
-            let (_, fresh) = build(
+            let (_, fresh, _) = build(
                 &window,
                 PollCreateOptions::default(),
                 runtime.handle().clone(),
@@ -1243,7 +1464,7 @@ mod tests {
             settle(|| window.width() > 0);
             let sent = Rc::new(RefCell::new(Vec::<(PollDraft, i64)>::new()));
             let captured = sent.clone();
-            let (dialog, photo) = build(
+            let (dialog, photo, _) = build(
                 &window,
                 PollCreateOptions {
                     requested_quiz: None,
@@ -1380,7 +1601,7 @@ mod tests {
             photo.load(path);
             dialog.close();
             settle(|| window.visible_dialog().is_none() && photo.selection().is_err());
-            let (_, next) = build(
+            let (_, next, _) = build(
                 &window,
                 PollCreateOptions::default(),
                 runtime.handle().clone(),

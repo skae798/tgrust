@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{PollMedia, PollMediaRequest, PollMediaSlot};
+use crate::model::{PlaybackSource, PollMedia, PollMediaRequest, PollMediaSlot};
 
 #[cfg(test)]
 pub(super) type SaveHook = Rc<dyn Fn(&PollMediaRequest, &str)>;
@@ -71,7 +71,7 @@ impl Ui {
         })
     }
 
-    pub(super) fn demo_poll_media_bytes(&self, request: &PollMediaRequest) -> Result<Vec<u8>> {
+    fn demo_poll_source_media(&self, request: &PollMediaRequest) -> Result<PollMedia> {
         let histories = self.demo_messages.borrow();
         let fallback;
         let history = if let Some(messages) = histories.get(&request.target.chat) {
@@ -99,6 +99,46 @@ impl Ui {
             media.identity == Some(request.file),
             "Вложение опроса изменилось"
         );
+        Ok(media.clone())
+    }
+
+    pub(super) fn demo_poll_slot_attachment(
+        &self,
+        request: &PollMediaRequest,
+    ) -> Result<Option<crate::model::PollAttachment>> {
+        self.demo_poll_source_media(request)?;
+        Ok(self
+            .demo_poll_slot_media
+            .borrow()
+            .get(&(request.target.chat, request.message, request.slot.clone()))
+            .cloned())
+    }
+
+    pub(super) fn demo_quiz_solution_media(&self, chat: i64, id: i32) -> Option<Arc<PollMedia>> {
+        let media = self
+            .demo_poll_slot_media
+            .borrow()
+            .get(&(chat, id, PollMediaSlot::Solution))?
+            .clone();
+        // Keep question and explanation identities distinct in the image cache.
+        let identity = if media.as_photo().is_some() {
+            AttachmentThumbnail::Photo(-i64::from(id))
+        } else {
+            AttachmentThumbnail::Document(-i64::from(id))
+        };
+        Some(Arc::new(media.poll_media(identity)))
+    }
+
+    pub(super) fn demo_poll_media_bytes(&self, request: &PollMediaRequest) -> Result<Vec<u8>> {
+        let media = self.demo_poll_source_media(request)?;
+        if let Some(selected) = self.demo_poll_slot_attachment(request)? {
+            return match selected {
+                crate::model::PollAttachment::Photo(photo) => Ok(photo.bytes().to_vec()),
+                crate::model::PollAttachment::Video(_) => {
+                    anyhow::bail!("Выбранное видео читается потоково")
+                }
+            };
+        }
         match media.playback {
             Some(PlayableMedia::Audio) => Ok(include_bytes!("../../data/demo-audio.wav").to_vec()),
             Some(PlayableMedia::Voice) => Ok(include_bytes!("../../data/demo-voice.ogg").to_vec()),
@@ -322,7 +362,14 @@ impl Ui {
             return;
         }
         if self.is_demo.get() {
-            if let Ok(bytes) = demo_bytes(request.file)
+            let bytes = self
+                .demo_poll_slot_attachment(&request)
+                .ok()
+                .flatten()
+                .and_then(|media| media.preview().map(<[u8]>::to_vec))
+                .map(Ok)
+                .unwrap_or_else(|| demo_bytes(request.file));
+            if let Ok(bytes) = bytes
                 && let Ok(texture) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
                 && let Some(texture) = scaled_thumbnail(&texture)
             {
@@ -408,6 +455,10 @@ impl Ui {
             self.inline_audio.take();
             let client = self.client.borrow().clone();
             let demo = self.is_demo.get();
+            let selected_video = demo
+                .then(|| self.demo_poll_slot_attachment(&request).ok().flatten())
+                .flatten()
+                .and_then(|media| media.as_video().cloned());
             let context = crate::media_viewer::PlaybackContext {
                 runtime: self.runtime.clone(),
                 media: kind,
@@ -415,9 +466,14 @@ impl Ui {
                 load: Box::new(move |progress, whole| {
                     let client = client.clone();
                     let request = request.clone();
+                    let selected_video = selected_video.clone();
                     Box::pin(async move {
                         if demo {
-                            demo::playback_preview(kind, progress, whole).await
+                            if let Some(video) = selected_video {
+                                video.playback().await.map(PlaybackSource::File)
+                            } else {
+                                demo::playback_preview(kind, progress, whole).await
+                            }
                         } else {
                             client
                                 .context("Нет подключения к Telegram")?

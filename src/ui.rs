@@ -308,6 +308,8 @@ struct Ui {
     poll_answer_refreshes: RefCell<HashMap<(i64, i32), poll_answers::AnswerRefresh>>,
     demo_image: OnceCell<gtk::gdk::MemoryTexture>,
     demo_poll_media: RefCell<HashMap<(i64, i32), crate::model::PollAttachment>>,
+    demo_poll_slot_media:
+        RefCell<HashMap<(i64, i32, crate::model::PollMediaSlot), crate::model::PollAttachment>>,
     media_viewer: glib::WeakRef<adw::Window>,
     inline_audio: RefCell<Option<InlineAudio>>,
     audio_cards: RefCell<HashMap<i32, crate::audio::AudioCard>>,
@@ -963,6 +965,7 @@ fn build_window(
         poll_answer_refreshes: RefCell::new(HashMap::new()),
         demo_image: OnceCell::new(),
         demo_poll_media: RefCell::new(HashMap::new()),
+        demo_poll_slot_media: RefCell::new(HashMap::new()),
         media_viewer: glib::WeakRef::new(),
         inline_audio: RefCell::new(None),
         audio_cards: RefCell::new(HashMap::new()),
@@ -7259,6 +7262,16 @@ impl Ui {
             self.demo_quizzes.borrow_mut().insert(i64::from(id), quiz);
         }
         let attachment = draft.attached_media.clone();
+        if let Some(media) = draft
+            .solution_media
+            .clone()
+            .filter(|_| draft.quiz.is_some())
+        {
+            self.demo_poll_slot_media.borrow_mut().insert(
+                (target.chat, id, crate::model::PollMediaSlot::Solution),
+                media,
+            );
+        }
         let reply_preview = reply_to.and_then(|id| {
             self.demo_messages
                 .borrow()
@@ -7357,15 +7370,8 @@ impl Ui {
                     .borrow()
                     .clone()
                     .context("Нет подключения к Telegram")?;
-                let timeout = if draft.attached_media.is_some() {
-                    120
-                } else {
-                    35
-                };
-                let video = draft
-                    .attached_media
-                    .as_ref()
-                    .is_some_and(|media| media.as_video().is_some());
+                let timeout = if draft.has_media() { 120 } else { 35 };
+                let video = draft.has_video();
                 let send_request = request.clone();
                 let task = ui.runtime.spawn(async move {
                     let delivery = async move {
@@ -7599,14 +7605,38 @@ impl Ui {
         let chat = target.chat;
         if self.is_demo.get() {
             poll.closed = true;
+            let quiz = self.demo_quizzes.borrow().get(&expected).cloned();
+            if let Some(quiz) = &quiz {
+                if poll.solution.is_none() {
+                    poll.solution = (!quiz.solution.is_empty()).then(|| quiz.solution.clone());
+                }
+                for (index, choice) in poll.choices.iter_mut().enumerate() {
+                    choice.correct = quiz.correct.contains(&index);
+                }
+            }
+            poll.solution_media = poll
+                .solution_media
+                .or_else(|| self.demo_quiz_solution_media(chat, id));
+            let results = quiz.is_some().then(|| {
+                poll.choices
+                    .iter()
+                    .map(|choice| PollVoteCount {
+                        option: choice.option.clone(),
+                        votes: choice.votes,
+                        chosen: choice.chosen,
+                        correct: choice.correct,
+                    })
+                    .collect()
+            });
+            let solution = poll.solution.clone();
             self.apply_poll_update(PollUpdate {
                 solution_media: None,
                 id: expected,
                 target: None,
                 definition: Some(poll),
-                results: None,
+                results,
                 total: None,
-                solution: None,
+                solution,
                 partial: false,
             });
             return;
@@ -7674,7 +7704,7 @@ impl Ui {
                 })
                 .collect();
             self.apply_poll_update(PollUpdate {
-                solution_media: None,
+                solution_media: self.demo_quiz_solution_media(chat, id),
                 id: expected,
                 target: None,
                 definition: None,
@@ -8511,6 +8541,9 @@ impl Ui {
 
     fn apply_deletion(self: &Rc<Self>, chat: i64, id: i32) {
         self.demo_poll_media.borrow_mut().remove(&(chat, id));
+        self.demo_poll_slot_media
+            .borrow_mut()
+            .retain(|(source_chat, source_id, _), _| (*source_chat, *source_id) != (chat, id));
         self.history_cache.borrow_mut().remove(chat);
         if self.is_demo.get()
             && let Some(messages) = self.demo_messages.borrow_mut().get_mut(&chat)
@@ -8696,9 +8729,13 @@ impl Ui {
                 return;
             };
             let client = ui.client.borrow().clone();
-            let selected_video = poll_media
-                .is_none()
-                .then(|| ui.demo_poll_attachment(chat, id))
+            let selected_video = ui
+                .is_demo
+                .get()
+                .then(|| match poll_media.as_ref() {
+                    Some(request) => ui.demo_poll_slot_attachment(request).ok().flatten(),
+                    None => ui.demo_poll_attachment(chat, id),
+                })
                 .flatten()
                 .and_then(|media| media.as_video().cloned());
             let fixture = ui

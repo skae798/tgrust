@@ -2734,6 +2734,7 @@ pub struct PollDraft {
     pub subscribers_only: bool,
     pub countries: Vec<String>,
     pub attached_media: Option<PollAttachment>,
+    pub solution_media: Option<PollAttachment>,
     pub quiz: Option<PollQuizDraft>,
 }
 
@@ -2744,6 +2745,25 @@ pub enum PollAttachment {
 }
 
 impl PollAttachment {
+    pub fn poll_media(&self, identity: AttachmentThumbnail) -> PollMedia {
+        PollMedia {
+            identity: Some(identity),
+            name: match self {
+                Self::Photo(_) => "poll-photo.jpg".into(),
+                Self::Video(video) => video.upload().name.clone(),
+            },
+            photo: self.as_photo().is_some(),
+            playback: self.as_video().map(crate::poll_video::Video::media),
+            dimensions: Some(match self {
+                Self::Photo(photo) => photo.dimensions(),
+                Self::Video(video) => video.dimensions(),
+            }),
+            thumbnail: self.preview().map(|_| identity),
+            spoiler: self.spoiler(),
+            timed: false,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Self::Photo(photo) => photo.name(),
@@ -2838,6 +2858,10 @@ impl PollDraft {
     pub fn validate(self) -> anyhow::Result<Self> {
         let countries = crate::countries::normalize(self.countries)?;
         anyhow::ensure!(
+            self.solution_media.is_none() || self.quiz.is_some(),
+            "Медиа к пояснению доступны только в викторине"
+        );
+        anyhow::ensure!(
             !self.open_answers || (self.public && self.quiz.is_none()),
             "Добавление вариантов доступно в обычном публичном опросе"
         );
@@ -2903,6 +2927,17 @@ impl PollDraft {
             revoting_disabled,
             ..self
         })
+    }
+
+    pub fn has_media(&self) -> bool {
+        self.attached_media.is_some() || self.solution_media.is_some()
+    }
+
+    pub fn has_video(&self) -> bool {
+        [&self.attached_media, &self.solution_media]
+            .into_iter()
+            .flatten()
+            .any(|media| media.as_video().is_some())
     }
 
     pub fn into_poll(self, id: i64) -> Poll {
@@ -4266,6 +4301,33 @@ mod tests {
         ));
         cache.store(1, cached.messages, true, revision, now, now);
         assert!(cache.restore(1, now + CACHE_RETENTION).is_none());
+    }
+
+    #[test]
+    fn quiz_solution_attachment_requires_a_quiz_and_stays_hidden_before_voting() {
+        let photo = crate::poll_photo::prepare(
+            "explanation.webp".into(),
+            include_bytes!("../data/demo-sticker.webp").to_vec(),
+        )
+        .unwrap();
+        let mut draft = PollDraft {
+            question: "Какой ответ верный?".into(),
+            choices: vec!["Первый".into(), " ".into(), "Второй".into()],
+            solution_media: Some(photo.into()),
+            ..PollDraft::default()
+        };
+        assert!(draft.clone().validate().is_err());
+        draft.quiz = Some(PollQuizDraft {
+            correct: vec![2],
+            solution: String::new(),
+        });
+        let draft = draft.validate().unwrap();
+        assert!(draft.has_media() && !draft.has_video());
+        assert!(draft.attached_media.is_none());
+        assert_eq!(draft.quiz.as_ref().unwrap().correct, vec![1]);
+        let poll = draft.into_poll(71);
+        assert!(poll.solution_media.is_none());
+        assert!(poll.choices.iter().all(|choice| !choice.correct));
     }
 
     #[test]

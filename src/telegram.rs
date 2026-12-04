@@ -2720,14 +2720,24 @@ impl Telegram {
         let attachment = self
             .upload_poll_attachment(peer, poll.attached_media.as_ref())
             .await?;
-        if poll.attached_media.is_some()
+        let solution_media = self
+            .upload_poll_attachment(peer, poll.solution_media.as_ref())
+            .await?;
+        if poll.has_media()
             && let Some(request) = bot_request
         {
             self.validate_bot_poll(request, &poll).await?;
         }
         let (close_period, close_date) =
             poll.close_fields(crate::model::unix_now(), max_seconds)?;
-        let media = poll_media(poll, random_id, close_period, close_date, attachment);
+        let media = poll_media(
+            poll,
+            random_id,
+            close_period,
+            close_date,
+            attachment,
+            solution_media,
+        );
         let message = self
             .client
             .send_message(
@@ -4419,6 +4429,7 @@ fn poll_media(
     close_period: Option<i32>,
     close_date: Option<i32>,
     attached_media: Option<enums::InputMedia>,
+    solution_media: Option<enums::InputMedia>,
 ) -> types::InputMediaPoll {
     let (correct_answers, solution) = match poll.quiz {
         Some(quiz) => (
@@ -4469,7 +4480,7 @@ fn poll_media(
         attached_media,
         solution_entities: solution.as_ref().map(|_| Vec::new()),
         solution,
-        solution_media: None,
+        solution_media,
     }
 }
 
@@ -5156,7 +5167,14 @@ mod tests {
             public: true,
             ..PollDraft::default()
         };
-        let media = poll_media(draft.clone().validate().unwrap(), 123, None, None, None);
+        let media = poll_media(
+            draft.clone().validate().unwrap(),
+            123,
+            None,
+            None,
+            None,
+            None,
+        );
         let enums::Poll::Poll(poll) = media.poll;
         assert!(poll.public_voters && !poll.quiz && !poll.revoting_disabled);
         assert!(media.correct_answers.is_none());
@@ -5166,7 +5184,14 @@ mod tests {
             correct: vec![2],
             solution: "Среда идёт после вторника.".into(),
         });
-        let media = poll_media(draft.clone().validate().unwrap(), 123, None, None, None);
+        let media = poll_media(
+            draft.clone().validate().unwrap(),
+            123,
+            None,
+            None,
+            None,
+            None,
+        );
         let enums::Poll::Poll(poll) = media.poll;
         assert_eq!(poll.id, 123);
         assert!(poll.public_voters && poll.quiz && poll.revoting_disabled);
@@ -5182,7 +5207,7 @@ mod tests {
         assert_eq!(media.solution_entities, Some(vec![]));
 
         draft.quiz.as_mut().unwrap().solution.clear();
-        let media = poll_media(draft.validate().unwrap(), 123, None, None, None);
+        let media = poll_media(draft.validate().unwrap(), 123, None, None, None, None);
         assert_eq!(media.correct_answers, Some(vec![1]));
         assert!(media.solution.is_none() && media.solution_entities.is_none());
     }
@@ -5206,7 +5231,7 @@ mod tests {
             .validate()
             .unwrap();
             let (period, date) = draft.close_fields(now, 3600).unwrap();
-            let request = poll_media(draft, 41, period, date, None);
+            let request = poll_media(draft, 41, period, date, None, None);
             let enums::Poll::Poll(poll) = request.poll;
             assert!(poll.quiz && poll.hide_results_until_close && poll.revoting_disabled);
             assert_eq!((poll.close_period, poll.close_date), (period, date));
@@ -5229,7 +5254,7 @@ mod tests {
         .validate()
         .unwrap();
         let (period, date) = draft.close_fields(1_800_000_000, 3600).unwrap();
-        let request = poll_media(draft, 42, period, date, None);
+        let request = poll_media(draft, 42, period, date, None, None);
         let enums::Poll::Poll(poll) = request.poll;
         assert!(poll.public_voters && poll.open_answers && poll.hide_results_until_close);
         assert!(!poll.quiz);
@@ -5248,7 +5273,7 @@ mod tests {
             }
             .validate()
             .unwrap();
-            let request = poll_media(draft, 43, None, None, None);
+            let request = poll_media(draft, 43, None, None, None, None);
             let enums::Poll::Poll(poll) = request.poll;
             assert!(!poll.quiz);
             assert_eq!(poll.revoting_disabled, locked);
@@ -5271,7 +5296,7 @@ mod tests {
             }
             .validate()
             .unwrap();
-            let request = poll_media(draft, 17, None, None, None);
+            let request = poll_media(draft, 17, None, None, None, None);
             let enums::Poll::Poll(poll) = request.poll;
             assert!(poll.shuffle_answers);
             let enums::PollAnswer::InputPollAnswer(first) = &poll.answers[0] else {
@@ -5300,7 +5325,7 @@ mod tests {
         .unwrap();
         assert_eq!(draft.countries, ["PL", "UA"]);
         assert_eq!(draft.clone().into_poll(50).countries, ["PL", "UA"]);
-        let request = poll_media(draft, 50, None, None, None);
+        let request = poll_media(draft, 50, None, None, None, None);
         let enums::Poll::Poll(mut raw) = request.poll;
         assert_eq!(
             raw.countries_iso2.as_deref(),
@@ -5311,7 +5336,7 @@ mod tests {
         assert_eq!(poll_definition(&raw).countries, ["PL", "UA"]);
         raw.countries_iso2 = Some(vec!["XX".into(), "UA".into()]);
         assert_eq!(poll_definition(&raw).countries, ["XX", "UA"]);
-        let unrestricted = poll_media(PollDraft::default(), 51, None, None, None);
+        let unrestricted = poll_media(PollDraft::default(), 51, None, None, None, None);
         let enums::Poll::Poll(raw) = unrestricted.poll;
         assert!(raw.countries_iso2.is_none());
         assert!(poll_definition(&raw).countries.is_empty());
@@ -5413,6 +5438,7 @@ mod tests {
                 None,
                 Some(1_900_000_000),
                 Some(confirmed.clone().into()),
+                None,
             );
             assert_eq!(request.attached_media, Some(confirmed.into()));
             assert_eq!(request.correct_answers, Some(vec![1]));
@@ -5429,6 +5455,68 @@ mod tests {
             assert!(raw.close_period.is_none());
             assert_eq!(raw.countries_iso2, Some(vec!["UA".into()]));
         });
+    }
+
+    #[test]
+    fn quiz_request_keeps_question_and_explanation_media_separate_with_optional_text() {
+        let photo = crate::poll_photo::prepare(
+            "explanation.webp".into(),
+            include_bytes!("../data/demo-sticker.webp").to_vec(),
+        )
+        .unwrap();
+        let input = |id, spoiler| {
+            enums::InputMedia::Photo(types::InputMediaPhoto {
+                spoiler,
+                id: types::InputPhoto {
+                    id,
+                    access_hash: id + 1,
+                    file_reference: vec![7],
+                }
+                .into(),
+                ttl_seconds: None,
+                live_photo: false,
+                video: None,
+            })
+        };
+        for text in ["", "Второй вариант верен."] {
+            let draft = PollDraft {
+                question: "Какой вариант верен?".into(),
+                choices: vec!["Первый".into(), " ".into(), "Второй".into()],
+                quiz: Some(crate::model::PollQuizDraft {
+                    correct: vec![2],
+                    solution: text.into(),
+                }),
+                solution_media: Some(photo.clone().with_spoiler(true).into()),
+                deadline: Some(crate::model::PollDeadline::After(60)),
+                hide_results_until_close: true,
+                ..PollDraft::default()
+            }
+            .validate()
+            .unwrap();
+            for question in [None, Some(input(9, false))] {
+                let explanation = input(19, true);
+                let request = poll_media(
+                    draft.clone(),
+                    71,
+                    Some(60),
+                    None,
+                    question.clone(),
+                    Some(explanation.clone()),
+                );
+                assert_eq!(request.attached_media, question);
+                assert_eq!(request.solution_media, Some(explanation));
+                assert_eq!(
+                    request.solution.as_deref(),
+                    (!text.is_empty()).then_some(text)
+                );
+                assert_eq!(request.solution_entities, (!text.is_empty()).then(Vec::new));
+                assert_eq!(request.correct_answers, Some(vec![1]));
+                let enums::Poll::Poll(raw) = request.poll;
+                assert!(raw.quiz && raw.hide_results_until_close);
+                assert_eq!(raw.close_period, Some(60));
+                assert_eq!(raw.answers.len(), 2);
+            }
+        }
     }
 
     #[test]
@@ -5468,7 +5556,7 @@ mod tests {
             live_photo: false,
             video: None,
         };
-        let request = poll_media(draft, 53, Some(60), None, Some(media.clone().into()));
+        let request = poll_media(draft, 53, Some(60), None, Some(media.clone().into()), None);
         assert_eq!(request.attached_media, Some(media.into()));
         assert_eq!(request.correct_answers, Some(vec![1]));
         assert_eq!(request.solution.as_deref(), Some("Собака"));
@@ -5502,7 +5590,7 @@ mod tests {
                 );
             }
             let local = draft.clone().into_poll(47);
-            let request = poll_media(draft, 47, None, None, None);
+            let request = poll_media(draft, 47, None, None, None, None);
             let enums::Poll::Poll(raw) = request.poll;
             assert_eq!(local.subscribers_only, restricted);
             assert_eq!(raw.subscribers_only, restricted);
@@ -6510,7 +6598,7 @@ mod tests {
             ..PollDraft::default()
         };
         let mut poll = types::MessageMediaPoll {
-            poll: poll_media(draft, 52, None, None, None).poll,
+            poll: poll_media(draft, 52, None, None, None, None).poll,
             results: types::PollResults {
                 min: true,
                 has_unread_votes: false,
