@@ -1,5 +1,144 @@
 use super::*;
 
+#[test]
+#[ignore = "requires a graphical display"]
+fn chat_search_keyboard_opens_current_results_and_preserves_drafts() {
+    gtk::test_synced(|| {
+        let app = crate::application(true);
+        app.set_application_id(Some("io.github.skae798.tgrust.ChatSearchKeyboardTest"));
+        app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (window, ui) = build_window(
+            &app,
+            Accounts::new(&app, true),
+            Account::Demo(0),
+            None,
+            runtime,
+        );
+        window.set_default_size(360, 720);
+        ui.show_chat(1, None);
+        settle(|| ui.input.is_mapped() && ui.loaded.get());
+        ui.input.buffer().set_text("Черновик команды");
+        assert!(ui.input.grab_focus());
+        assert!(gtk::prelude::WidgetExt::activate_action(&window, "win.find-chat", None).is_ok());
+        settle(|| {
+            gtk::prelude::RootExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&ui.filter))
+        });
+        assert!(window.width() <= 360);
+        assert!(!ui.split.shows_content());
+        assert_eq!(app.accels_for_action("win.find-chat"), ["<Control>l"]);
+
+        ui.filter.set_text("Демо");
+        let navigation = ui
+            .filter
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(|controller| controller.ok()?.downcast::<gtk::EventControllerKey>().ok())
+            .find(|controller| controller.name().as_deref() == Some("chat-search-navigation"))
+            .unwrap();
+        assert!(!navigation.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &gtk::gdk::Key::Down,
+                &0u32,
+                &gtk::gdk::ModifierType::SHIFT_MASK,
+            ]
+        ));
+        assert!(navigation.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &gtk::gdk::Key::Down,
+                &0u32,
+                &gtk::gdk::ModifierType::LOCK_MASK,
+            ]
+        ));
+        let first = ui.list.row_at_index(0).unwrap();
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(first.clone().upcast())
+        );
+        assert_eq!(ui.selection.get(), Some(1), "Down opened a chat");
+        // The pending search-changed signal must preserve the focused row.
+        let until = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < until {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window).unwrap().widget_name(),
+            first.widget_name()
+        );
+        gtk::prelude::WidgetExt::activate_action(&window, "win.find-chat", None).unwrap();
+
+        // Enter must use the new text, even before SearchEntry's debounce fires.
+        ui.filter.set_text("Избранное");
+        ui.filter.emit_by_name::<()>("activate", &[]);
+        let saved = demo::chats()
+            .into_iter()
+            .find(|chat| chat.saved_messages)
+            .unwrap()
+            .id;
+        settle(|| ui.selection.get() == Some(saved) && ui.input.is_mapped() && ui.loaded.get());
+        ui.input.buffer().set_text("Черновик избранного");
+        gtk::prelude::WidgetExt::activate_action(&window, "win.find-chat", None).unwrap();
+        settle(|| ui.filter.is_mapped());
+        ui.filter.set_text("нет такого вымышленного чата");
+        ui.filter.emit_by_name::<()>("activate", &[]);
+        assert_eq!(ui.selection.get(), Some(saved));
+        assert!(!ui.split.shows_content());
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик избранного");
+
+        ui.filter.set_text("Новости проекта");
+        ui.filter.emit_by_name::<()>("activate", &[]);
+        assert_eq!(
+            ui.selection.get(),
+            Some(saved),
+            "Search escaped the archive filter"
+        );
+        ui.archive.set_active(true);
+        ui.filter.emit_by_name::<()>("activate", &[]);
+        settle(|| ui.selection.get() == Some(3) && ui.input.is_mapped());
+        gtk::prelude::WidgetExt::activate_action(&window, "win.find-chat", None).unwrap();
+        settle(|| ui.filter.is_mapped());
+        ui.archive.set_active(false);
+
+        ui.filter.emit_by_name::<()>("stop-search", &[]);
+        assert!(ui.filter.text().is_empty());
+        ui.filter.set_text("Дизайн-команда");
+        ui.filter.emit_by_name::<()>("activate", &[]);
+        settle(|| ui.selection.get() == Some(1) && ui.input.is_mapped() && ui.loaded.get());
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик команды");
+        window.set_default_size(1050, 720);
+        settle(|| !ui.split.is_collapsed());
+        gtk::prelude::WidgetExt::activate_action(&window, "win.find-chat", None).unwrap();
+        settle(|| {
+            gtk::prelude::RootExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&ui.filter))
+        });
+        ui.filter.set_text("Избранное");
+        ui.filter.emit_by_name::<()>("activate", &[]);
+        settle(|| ui.selection.get() == Some(saved) && ui.loaded.get());
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Черновик избранного");
+        ui.open_chat_profile();
+        let dialog = window.visible_dialog().unwrap();
+        gtk::prelude::WidgetExt::activate_action(&window, "win.find-chat", None).unwrap();
+        assert!(
+            ui.split.shows_content(),
+            "Shortcut navigated behind a modal dialog"
+        );
+        dialog.close();
+        settle(|| window.visible_dialog().is_none());
+        ui.root.set_visible_child_name("login");
+        gtk::prelude::WidgetExt::activate_action(&window, "win.find-chat", None).unwrap();
+        assert_eq!(ui.root.visible_child_name().as_deref(), Some("login"));
+        crate::test_windows::close_application_window(&window);
+    });
+}
+
 #[track_caller]
 fn settle(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
