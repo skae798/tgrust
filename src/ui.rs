@@ -137,6 +137,7 @@ struct Ui {
     split: adw::NavigationSplitView,
     toasts: adw::ToastOverlay,
     list: gtk::ListBox,
+    chat_search_empty: adw::StatusPage,
     chat_menu: gtk::Popover,
     menu_chat: Cell<Option<i64>>,
     restore_chat_focus: Cell<bool>,
@@ -533,6 +534,19 @@ fn build_window(
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
     list.add_css_class("navigation-sidebar");
+    let clear_chat_search = gtk::Button::builder()
+        .label("Очистить поиск")
+        .halign(gtk::Align::Center)
+        .build();
+    let chat_search_empty = adw::StatusPage::builder()
+        .title("Чаты не найдены")
+        .description("Измените запрос или очистите поиск.")
+        .icon_name("system-search-symbolic")
+        .child(&clear_chat_search)
+        .css_classes(["compact"])
+        .visible(false)
+        .build();
+    list.set_placeholder(Some(&chat_search_empty));
     let list_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -789,6 +803,7 @@ fn build_window(
         split,
         toasts,
         list,
+        chat_search_empty,
         chat_menu,
         menu_chat: Cell::new(None),
         restore_chat_focus: Cell::new(false),
@@ -1231,6 +1246,15 @@ fn build_window(
         #[weak]
         ui,
         move |_| ui.render_chats()
+    ));
+    clear_chat_search.connect_clicked(glib::clone!(
+        #[weak]
+        ui,
+        move |_| {
+            ui.filter.set_text("");
+            ui.render_chats();
+            ui.filter.grab_focus();
+        }
     ));
     ui.list.connect_row_activated(glib::clone!(
         #[weak]
@@ -2253,13 +2277,16 @@ impl Ui {
             .and_then(|widget| widget.ancestor(gtk::ListBoxRow::static_type()))
             .filter(|row| row.parent().is_some_and(|parent| parent == self.list))
             .and_then(|row| row.widget_name().parse().ok());
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
+        while let Some(row) = self.list.row_at_index(0) {
+            self.list.remove(&row);
         }
         let query = self.filter.text().trim().to_lowercase();
         let archive = self.archive.is_active();
         let folder = (!archive).then(|| self.selected_folder()).flatten();
         let chats = self.chats.borrow();
+        // An empty list before loading is not a completed search result.
+        self.chat_search_empty
+            .set_visible(!query.is_empty() && !chats.is_empty());
         let mut visible = chats
             .iter()
             .filter(|chat| {
