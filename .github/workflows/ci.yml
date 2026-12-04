@@ -139,37 +139,52 @@ jobs:
     env:
       XDG_CACHE_HOME: /tmp/tgrust-flatpak-cache
       CARGO_BUILD_JOBS: '2'
+      CARGO_HOME: /home/tgrust-build/.cargo
+      RUSTUP_HOME: /home/tgrust-build/.rustup
     steps:
       - name: Install Flatpak build and isolated UI dependencies
-        run: dnf install -y appstream appstream-compose bubblewrap ca-certificates curl dbus-daemon dbus-tools desktop-file-utils flatpak flatpak-builder flatpak-libs gdk-pixbuf2 gh git gzip mesa-dri-drivers mesa-libEGL mutter python3 python3-gobject tar util-linux-core xorg-x11-server-Xvfb xorg-x11-xauth
+        run: dnf install -y appstream appstream-compose bubblewrap ca-certificates curl dbus-daemon dbus-tools desktop-file-utils flatpak flatpak-builder flatpak-libs gdk-pixbuf2 gh git gzip mesa-dri-drivers mesa-libEGL mutter python3 python3-gobject shadow-utils tar util-linux-core xorg-x11-server-Xvfb xorg-x11-xauth
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Trust the checked-out archive source
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Create an unprivileged SDK build user
+        run: |
+          useradd --create-home --user-group --home-dir /home/tgrust-build --shell /bin/bash tgrust-build
+          install -d -o tgrust-build -g tgrust-build "$XDG_CACHE_HOME" "$GITHUB_WORKSPACE/dist"
+          runuser -u tgrust-build -- git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Verify nested sandbox support
-        run: bwrap --unshare-user --ro-bind / / /usr/bin/true
+        run: |
+          runuser -u tgrust-build -- sh -ec '
+            test "$(id -u)" -ne 0
+            bwrap --unshare-user --ro-bind / / /usr/bin/true
+          '
       - name: Install Rust for locked vendoring
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/tgrust-rustup.sh
-          sh /tmp/tgrust-rustup.sh -y --profile minimal --default-toolchain 1.100.0
-          printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          runuser -u tgrust-build -- bash -euo pipefail -c '
+            curl --proto "=https" --tlsv1.2 -fsSL https://sh.rustup.rs -o "$HOME/rustup-init.sh"
+            sh "$HOME/rustup-init.sh" -y --profile minimal --default-toolchain 1.100.0
+          '
       - name: Install GNOME 51 SDK and Platform
         run: |
-          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --assumeyes --noninteractive flathub org.gnome.Platform//51 org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.llvm22//26.08
+          runuser -u tgrust-build -- bash -euo pipefail -c '
+            flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+            flatpak install --user --assumeyes --noninteractive flathub org.gnome.Platform//51 org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.llvm22//26.08
+          '
       - name: Build and verify the Flatpak bundle
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          mkdir -p dist
-          cpus=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
-          taskset -c "$cpus" ./scripts/build-flatpak.sh "$PWD/dist/tgrust-x86_64.flatpak"
+          runuser -u tgrust-build -- env PATH="$CARGO_HOME/bin:$PATH" bash -euo pipefail -c '
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            cpus=$(python3 -c "import os; print(\",\".join(map(str, sorted(os.sched_getaffinity(0))[:2])))")
+            taskset -c "$cpus" ./scripts/build-flatpak.sh "$PWD/dist/tgrust-x86_64.flatpak"
+          '
       - name: Test finished Flatpak and isolated installation
         run: |
-          ./scripts/test-flatpak.sh "$XDG_CACHE_HOME/tgrust-flatpak/build" "$GITHUB_SHA"
-          ./scripts/test-installed-flatpak.sh "$PWD/dist/tgrust-x86_64.flatpak" "$GITHUB_SHA"
+          runuser -u tgrust-build -- env PATH="$CARGO_HOME/bin:$PATH" \
+            ./scripts/test-flatpak.sh "$XDG_CACHE_HOME/tgrust-flatpak/build" "$GITHUB_SHA"
+          runuser -u tgrust-build -- env PATH="$CARGO_HOME/bin:$PATH" \
+            ./scripts/test-installed-flatpak.sh "$PWD/dist/tgrust-x86_64.flatpak" "$GITHUB_SHA"
       - name: Publish the verified Flatpak without replacing assets
         env:
           GH_TOKEN: ${{ github.token }}
