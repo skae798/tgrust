@@ -22,7 +22,7 @@ pub(crate) struct Snapshot {
 }
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct Identity {
+pub struct Identity {
     name: String,
     kind: UploadKind,
     size: usize,
@@ -40,7 +40,7 @@ impl PartialEq for Upload {
 impl Eq for Upload {}
 
 impl Upload {
-    pub(crate) fn identity(&self) -> Identity {
+    pub fn identity(&self) -> Identity {
         Identity {
             name: self.name.clone(),
             kind: self.kind,
@@ -128,7 +128,7 @@ fn snapshot(
 }
 
 #[cfg(test)]
-pub(crate) fn fixture(name: &str, kind: UploadKind, bytes: &[u8]) -> Upload {
+pub fn fixture(name: &str, kind: UploadKind, bytes: &[u8]) -> Upload {
     snapshot(
         name.into(),
         kind,

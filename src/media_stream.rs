@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use gtk::{gio, glib};
 use tokio::runtime::Handle;
 use tokio::sync::{OnceCell, Semaphore, watch};
 

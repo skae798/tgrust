@@ -1,0 +1,82 @@
+<script lang="ts">
+  import { createVirtualizer } from '@tanstack/svelte-virtual';
+  import { get } from 'svelte/store';
+  import { tick, onDestroy } from 'svelte';
+  import type { Message } from './lib/generated/Message';
+  export let messages: Message[] = [];
+  export let hasOlder = false;
+  export let paging = false;
+  export let loadOlder: () => Promise<void>;
+  export let save: (message: Message) => void;
+  export let preview: (message: Message) => void;
+  let viewport: HTMLDivElement;
+  let atBottom = true;
+  let previousFirst: number | undefined;
+  let previousLast: number | undefined;
+  let previousCount = 0;
+  const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: 0, getScrollElement: () => viewport, estimateSize: () => 130, overscan: 5,
+  });
+  function configure(items: Message[], element: HTMLDivElement | undefined) {
+    const instance = get(virtualizer);
+    const offset = element?.scrollTop ?? 0;
+    const oldFirst = previousFirst;
+    const oldLast = previousLast;
+    const count = previousCount;
+    previousFirst = items[0]?.id; previousLast = items.at(-1)?.id; previousCount = items.length;
+    instance.setOptions({ count: items.length, getScrollElement: () => element ?? null, getItemKey: (index) => items[index]?.id ?? index });
+    if (items.length && (atBottom || count === 0) && oldLast !== previousLast) {
+      void tick().then(() => instance.scrollToIndex(items.length - 1, { align: 'end' }));
+    } else if (items.length > count && oldFirst !== previousFirst && oldLast === previousLast && oldFirst !== undefined) {
+      // Keyed measurements survive prepending; keep the first visible message at its offset.
+      const added = items.findIndex((message) => message.id === oldFirst);
+      if (added > 0) void tick().then(() => {
+        const height = instance.measurementsCache[added]?.start ?? 0;
+        instance.scrollToOffset(offset + height);
+      });
+    }
+  }
+  $: configure(messages, viewport);
+  function measure(node: HTMLDivElement) {
+    get(virtualizer).measureElement(node);
+    return { destroy() { get(virtualizer).measureElement(null); } };
+  }
+  function scroll() {
+    atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
+    if (viewport.scrollTop < 180 && hasOlder && !paging) void loadOlder();
+  }
+  function time(timestamp: number) {
+    return new Date(timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  onDestroy(() => { previousCount = 0; });
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus and scroll this viewport.) -->
+<div class="history" bind:this={viewport} on:scroll={scroll} role="region" aria-label="История сообщений" tabindex="0">
+  <div class="history-toolbar">
+    {#if hasOlder}<button on:click={loadOlder} disabled={paging}>{paging ? 'Загрузка…' : 'Загрузить предыдущие сообщения'}</button>{/if}
+  </div>
+  {#if !messages.length}<p class="empty-hint">В этом чате пока нет загруженных сообщений.</p>{/if}
+  <div class="virtual-history" style:height={`${$virtualizer.getTotalSize()}px`}>
+    {#each $virtualizer.getVirtualItems() as item (item.key)}
+      {@const message = messages[item.index]}
+      {#if message}
+        <div class="message-row" data-index={item.index} use:measure style:transform={`translateY(${item.start}px)`}>
+          <article class:outgoing={message.outgoing} class="message" aria-label={`${message.sender}, ${time(message.timestamp)}`}>
+            <div class="message-meta"><strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}</div>
+            {#if message.reply_to}<div class="reply-hint">Ответ на сообщение #{message.reply_to}</div>{/if}
+            <p class="message-text" dir="auto">{message.text}</p>
+            {#if message.attachment}
+              <div class="attachment"><span aria-hidden="true">↧</span><span>{message.attachment}</span></div>
+              <div class="message-actions">
+                {#if message.photo}<button on:click={() => preview(message)}>{message.spoiler ? 'Показать скрытое фото' : 'Открыть фото'}</button>{/if}
+                <button on:click={() => save(message)} aria-label={`Сохранить ${message.attachment}`}>Сохранить…</button>
+              </div>
+            {/if}
+            <footer>{#if message.edited}изменено · {/if}<time datetime={new Date(message.timestamp * 1000).toISOString()}>{time(message.timestamp)}</time>{#if message.outgoing}<span aria-label="Отправлено"> ✓</span>{/if}</footer>
+          </article>
+        </div>
+      {/if}
+    {/each}
+  </div>
+</div>

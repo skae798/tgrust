@@ -24,7 +24,7 @@ impl Telegram {
         }
     }
 
-    pub(crate) async fn refresh_timed_polls(
+    pub async fn refresh_timed_polls(
         &self,
         chat: i64,
         expected: &[(i32, i64)],

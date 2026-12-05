@@ -33,7 +33,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Lint
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -p tgrust -p grammers-client -p grammers-session -- -D warnings
       - name: Test
         run: cargo test --locked
       - name: Test patched search pagination
@@ -64,9 +64,83 @@ jobs:
       - name: Test metadata and exported bundles without an SDK
         run: python3 -m unittest discover -s tests -p 'test_flatpak_*.py' -v
 
+  tauri-preview:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install Tauri and demo test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap libclang-dev cmake build-essential pkg-config libwebkit2gtk-4.1-dev webkit2gtk-driver libgtk-3-dev xdotool libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad xvfb xauth dbus-x11 mutter libegl-mesa0 libgl1-mesa-dri desktop-file-utils appstream
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/tgrust-tauri-rustup.sh
+          sh /tmp/tgrust-tauri-rustup.sh -y --profile minimal --default-toolchain 1.100.0 --component rustfmt --component clippy
+          printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+      - name: Test Rust bridge and generate TypeScript bindings
+        run: cargo test --locked -p tgrust-tauri
+      - name: Verify committed IPC bindings
+        run: git diff --exit-code -- frontend/src/lib/generated
+      - name: Check Svelte and TypeScript
+        run: npm --prefix frontend run check
+      - name: Test chat and account races
+        run: npm --prefix frontend test
+      - name: Build frontend
+        run: npm --prefix frontend run build
+      - name: Lint Tauri bridge
+        run: cargo clippy --locked -p tgrust-tauri --all-targets -- -D warnings
+      - name: Build embedded Tauri client
+        run: cargo build --locked -p tgrust-tauri --features custom-protocol
+      - name: Validate Preview metadata
+        run: |
+          desktop-file-validate data/io.github.skae798.tgrust.preview.desktop
+          appstreamcli validate --no-net data/io.github.skae798.tgrust.preview.metainfo.xml
+      - name: Install WebDriver bridge
+        run: cargo install tauri-driver --version 2.2.0 --locked
+      # Ubuntu 24.04's default userns mediation prevents Bubblewrap's UID map.
+      # This disposable runner must support both the GPU guard and WebKit's sandbox.
+      # https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions
+      - name: Enable nested test namespaces on the disposable runner
+        run: |
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            policy=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)
+            printf 'TGRUST_CI_USERNS_POLICY=%s\n' "$policy" >> "$GITHUB_ENV"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-ipc -- /usr/bin/true
+      - name: Check synthetic Tauri scenarios on X11
+        run: ./scripts/test-tauri.sh
+      - name: Check synthetic Tauri scenarios on Wayland
+        if: ${{ !cancelled() }}
+        run: ./scripts/test-tauri.sh --wayland
+      - name: Restore runner namespace policy
+        if: ${{ always() && env.TGRUST_CI_USERNS_POLICY != '' }}
+        run: sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$TGRUST_CI_USERNS_POLICY"
+      - name: Upload Preview binary and synthetic screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: tgrust-tauri-preview-linux-x86_64
+          path: |
+            target/debug/tgrust-tauri
+            /tmp/tgrust-tauri-ui.*/*.png
+            /tmp/tgrust-tauri-ui.*/result.json
+            /tmp/tgrust-tauri-ui.*/webdriver.log
+          retention-days: 7
+
   native-release:
     if: github.ref == 'refs/heads/main' && github.repository == 'skae798/tgrust' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [checks, bundle-checks]
+    needs: [checks, bundle-checks, tauri-preview]
     runs-on: ubuntu-24.04
     container: fedora:45
     permissions:

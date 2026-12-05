@@ -7,17 +7,28 @@ description = "Неофициальный клиент Telegram для GNOME"
 license = "GPL-3.0-only"
 publish = false
 
+[features]
+default = ["legacy-gtk"]
+legacy-gtk = ["dep:adw", "dep:gtk", "dep:rlottie"]
+
+[[bin]]
+name = "tgrust"
+path = "src/main.rs"
+required-features = ["legacy-gtk"]
+
 [dependencies]
-adw = { package = "libadwaita", version = "0.8", features = ["v1_6"] }
+adw = { optional = true, package = "libadwaita", version = "0.8", features = ["v1_6"] }
 anyhow = "1"
 base64 = "0.22"
 bytes = "1"
+glib = { version = "0.21", features = ["v2_80"] }
+gio = "0.21"
 getrandom = "0.4"
 grammers-client = { version = "0.12", default-features = false, features = ["proxy"] }
 grammers-crypto = "0.12"
 grammers-session = "0.12"
 grammers-tl-types = { version = "0.12", features = ["impl-serde"] }
-gtk = { package = "gtk4", version = "0.10", features = ["v4_16"] }
+gtk = { optional = true, package = "gtk4", version = "0.10", features = ["v4_16"] }
 flate2 = "1"
 gstreamer = { version = "0.24", features = ["v1_24"] }
 gstreamer-app = { version = "0.24", features = ["v1_24"] }
@@ -27,7 +38,7 @@ image = { version = "0.25", default-features = false, features = ["webp", "png",
 num-bigint = "0.5"
 qrcodegen = "1.8"
 rustix = { version = "1.1", features = ["fs"] }
-rlottie = { version = "0.5.4", default-features = false, features = ["vendor-telegram"] }
+rlottie = { optional = true, version = "0.5.4", default-features = false, features = ["vendor-telegram"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -45,7 +56,7 @@ debug = 0
 
 [workspace]
 resolver = "3"
-members = ["patches/grammers-client", "patches/grammers-session"]
+members = ["desktop", "patches/grammers-client", "patches/grammers-session"]
 default-members = ["."]
 exclude = ["patches/grammers-mtsender", "patches/rlottie-sys"]
 

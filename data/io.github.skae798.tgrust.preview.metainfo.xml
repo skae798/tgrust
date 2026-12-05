@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.skae798.tgrust.preview</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>tgrust Preview</name>
+  <summary>Experimental Tauri interface for Telegram</summary>
+  <summary xml:lang="ru">Экспериментальный интерфейс Tauri для Telegram</summary>
+  <description>
+    <p>Preview the migration to Tauri and Svelte. Restore a local session, browse chats and history, send text and save available attachments. The GTK client remains available separately while other features are migrated.</p>
+    <p xml:lang="ru">Предварительная версия переноса на Tauri и Svelte. Восстанавливайте локальную сессию, читайте историю, отправляйте текст и сохраняйте доступные вложения. Пока остальные возможности переносятся, GTK-клиент доступен отдельно.</p>
+  </description>
+  <launchable type="desktop-id">io.github.skae798.tgrust.preview.desktop</launchable>
+  <url type="homepage">https://github.com/skae798/tgrust</url>
+  <url type="bugtracker">https://github.com/skae798/tgrust/issues</url>
+  <developer id="io.github.skae798"><name>skae798</name></developer>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-contacts">intense</content_attribute>
+  </content_rating>
+</component>

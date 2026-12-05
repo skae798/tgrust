@@ -1,12 +1,17 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, ensure};
+#[cfg(feature = "legacy-gtk")]
+use anyhow::ensure;
+use anyhow::{Context, Result};
+#[cfg(feature = "legacy-gtk")]
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use grammers_client::tl::enums;
 use grammers_session::updates::UpdatesLike;
-use gtk::{gdk, glib};
+#[cfg(feature = "legacy-gtk")]
+use gtk::gdk;
 use tokio::sync::{mpsc, watch};
 
+#[cfg(feature = "legacy-gtk")]
 pub fn texture(token: &[u8]) -> Result<gdk::MemoryTexture> {
     use qrcodegen::{QrCode, QrCodeEcc};
     ensure!(!token.is_empty(), "Telegram вернул пустой код входа");
@@ -129,6 +134,7 @@ mod tests {
         assert!(!wait(&mut updates, &mut receiver, deadline).await.unwrap());
     }
 
+    #[cfg(feature = "legacy-gtk")]
     #[test]
     #[ignore = "requires a graphical display"]
     fn login_qr_builds_a_scan_sized_texture() {

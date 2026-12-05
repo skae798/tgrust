@@ -1,6 +1,6 @@
 mod demo;
 mod render;
-pub(crate) use demo::export_demo;
+pub use demo::export_demo;
 #[cfg(test)]
 mod tests;
 

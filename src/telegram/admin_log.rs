@@ -493,7 +493,7 @@ fn invite_details(invite: &enums::ExportedChatInvite) -> String {
         parts.push(format!("Лимит вступлений · {limit}"));
     }
     if let Some(expires) = raw.expire_date.filter(|date| *date > 0)
-        && let Ok(date) = gtk::glib::DateTime::from_unix_local(i64::from(expires))
+        && let Ok(date) = glib::DateTime::from_unix_local(i64::from(expires))
         && let Ok(formatted) = date.format("%d.%m.%Y %H:%M")
     {
         parts.push(format!("До {formatted}"));

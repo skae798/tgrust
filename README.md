@@ -4,6 +4,26 @@
 
 Неофициальный клиент Telegram для GNOME/Wayland на Rust, GTK 4 и Libadwaita.
 
+## Tauri Preview
+
+Начат перенос на Tauri 2 + Svelte + TypeScript. Рабочая GTK-версия пока остаётся основной. Preview запускается отдельным файлом `tgrust-tauri`; [матрица переноса и проверок](docs/tauri-migration.md) показывает оставшиеся функции. В первом срезе доступны восстановление локальной сессии и автоподключение, выбор аккаунта/чата, вход по номеру, история, отправка текста, просмотр фото и ручное сохранение доступных вложений. QR-вход, отправка вложений, действия с сообщениями, воспроизведение медиа, опросы, боты и остальные функции ещё переносятся. Сетевые сценарии нового интерфейса с настоящим тестовым аккаунтом пока не проверены.
+
+Для сборки Preview нужны Rust 1.100+, Node.js 24 с npm, CMake/libclang, WebKitGTK 4.1/GTK3 и GStreamer. На Fedora дополнительно установите `webkit2gtk4.1-devel gtk3-devel`; общие зависимости Rust/GStreamer перечислены в [руководстве](docs/guide.md). Tauri на Linux использует WebKitGTK: системные GTK-зависимости сохраняются.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run check
+npm --prefix frontend test
+npm --prefix frontend run build
+cargo build --locked -p tgrust-tauri --features custom-protocol
+cargo run --locked -p tgrust-tauri --features custom-protocol -- --demo
+```
+
+Без `--demo` Preview использует прежние нативные пути сессий и настроек, включая сохранённые ключи и SOCKS5. Закройте GTK-клиент перед открытием того же аккаунта; блокировка файла сессии предотвращает параллельное использование. Изменять или переносить файлы не требуется. Возврат: закройте Preview и запустите прежний `tgrust`.
+
+После включения переноса в `main`, `scripts/update.sh --tauri-preview` собирает и устанавливает Preview отдельным бинарником и ярлыком. Обычный скрипт и автообновление GTK продолжают обслуживать рабочий клиент; Preview не подключён к его каналу автообновлений. Пакет Preview собирается `scripts/build-tauri-flatpak.sh ./tgrust-preview.flatpak` из закоммиченного `HEAD`. Его отдельный ID `io.github.skae798.tgrust.preview` оставляет рабочий Flatpak установленным; данные этой песочницы изолированы, автоматический импорт прежней Flatpak-сессии пока не реализован. Проверка пакета без изменения рабочей установки: `scripts/test-installed-flatpak.sh --preview ./tgrust-preview.flatpak РЕВИЗИЯ`. Проверка готового каталога с `test-flatpak.sh --preview` также использует временный экспорт и отдельную установку: SVG-декодеру GNOME runtime нужен зарегистрированный ref приложения. Подробные команды разработки, проверки и отката — в матрице.
+
+
 ## Быстрый старт
 
 Для Fedora 45 x86_64 скачайте `tgrust-fedora45-x86_64` из [последнего выпуска](https://github.com/skae798/tgrust/releases/latest). Из папки со скачанным файлом установите клиент и запустите деморежим.

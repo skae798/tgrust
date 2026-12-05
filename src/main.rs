@@ -21,6 +21,7 @@ mod inline_sticker;
 mod invite_links;
 mod invite_members;
 mod join_requests;
+mod launch;
 mod links;
 mod media_collage;
 mod media_preview_frame;
@@ -59,6 +60,7 @@ mod update_dialog;
 mod updater;
 mod uploads;
 mod video_decoding;
+mod waveform;
 #[cfg(test)]
 mod zz_gtk_lifecycle;
 

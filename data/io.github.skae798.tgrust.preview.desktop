@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=tgrust Preview
+GenericName=Telegram client preview
+GenericName[ru]=Предварительная версия клиента Telegram
+Comment=Experimental Tauri interface; the GTK client remains available separately
+Comment[ru]=Экспериментальный интерфейс Tauri; GTK-клиент остаётся доступен отдельно
+Exec=tgrust-tauri
+Icon=io.github.skae798.tgrust.preview
+Terminal=false
+StartupNotify=true
+StartupWMClass=tgrust-tauri
+Categories=Network;InstantMessaging;

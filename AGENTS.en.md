@@ -10,19 +10,19 @@ Develop an unofficial Telegram client in Rust for GNOME and Wayland. Verify adve
 
 ## Code
 
-- Keep GTK widgets and UI state on the GLib main thread. Run network requests and downloads in Tokio. Pass models from `src/model.rs` to the UI.
+- During migration retain the working GTK client and a separate Tauri Preview. Track parity in `docs/tauri-migration.md`; do not claim completion before scenarios are implemented and verified. Legacy GTK widgets stay on the main GLib thread; the new DOM belongs to Svelte. Run networking/downloads on Tokio. Share the core through `src/lib.rs`; Tauri receives typed DTOs and events from `desktop/src/api.rs`.
 - Use grammers and Telegram types for MTProto. When updating grammers, check all its package versions together and review changes to the Telegram schema.
 - When switching chats, make sure responses to earlier requests reach the correct chat. Preserve drafts and prevent duplicate messages.
 - For downloads, use the local path chosen by the user and write to a temporary file in the same directory. Finalize without overwriting existing files. Use the Telegram filename as a suggestion in the save dialog.
 - Respect the separate restrictions on self-destructing messages. Downloads use the account's usual authorization and message data that the account can access.
 - Preserve the current behavior for sponsored messages and manual saving of accessible attachments. Update the API limitations in both README versions if this behavior changes.
-- Keep the UI usable with a keyboard and in narrow windows. Use standard Libadwaita components and system colors.
+- Keep the UI usable with a keyboard and in narrow windows. Use standard Libadwaita components in the legacy UI; preserve system theme, semantic elements and visible focus in Svelte. Never insert messages as HTML.
 
 ## Sessions and verification
 
 - Keep phone numbers, sign-in codes, two-step verification passwords, API hashes, session files, and conversations out of commits. Use fictional data in demo mode, tests, logs, and screenshots.
 - Before pushing a commit, run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `git diff --check`.
-- Test UI changes with `cargo run --locked -- --demo`. For network changes, record what you verified with a test account. Automated checks run without a Telegram account.
+- Check the legacy UI with `cargo run --locked -- --demo`. For Preview run `npm --prefix frontend ci`, `npm --prefix frontend run check`, `npm --prefix frontend test`, `npm --prefix frontend run build`, `cargo clippy --locked -p tgrust-tauri --all-targets -- -D warnings`, `cargo test --locked -p tgrust-tauri`, and `cargo build --locked -p tgrust-tauri --features custom-protocol`; visually check only `--demo` (see the matrix). Do not install Preview over the working client. For network changes, record what you verified with a test account. Automated checks require no Telegram account.
 - Keep `Cargo.lock` in the repository and update it alongside dependency changes.
 
 ## GitHub
