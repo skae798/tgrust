@@ -92,6 +92,20 @@ try {
   await screenshot('tauri-message-menu.png');
   await keys('\uE00C');
   assert.equal(await script('return !document.querySelector(".message-menu[open]") && document.activeElement.matches(".message-menu summary") && !!document.querySelector(".chat-button.selected");'), true, 'Escape did not close the menu and retain its focus/chat');
+  const sourceAction = (title) => script('const source=document.querySelector(`[data-message-id="${arguments[0]}"]`);source.querySelector("summary").click();[...source.querySelectorAll(".message-menu button")].find(n=>n.textContent===arguments[1]).click();', [sourceId, title]);
+  await sourceAction('Закрепить');
+  await until(() => script('return !!document.querySelector(`[data-message-id="${arguments[0]}"] [title="Закреплено"]`);', [sourceId]), 'Pin did not return through IPC');
+  await sourceAction('Открепить');
+  await until(() => script('return !document.querySelector(`[data-message-id="${arguments[0]}"] [title="Закреплено"]`);', [sourceId]), 'Unpin did not return through IPC');
+  await sourceAction('Закрепить');
+  await until(() => script('return !!document.querySelector(`[data-message-id="${arguments[0]}"] [title="Закреплено"]`);', [sourceId]), 'Second pin failed');
+  await sourceAction('👍');
+  await until(() => script('return document.querySelector(`[data-message-id="${arguments[0]}"] .message-reactions button`)?.getAttribute("aria-pressed")==="true";', [sourceId]), 'Reaction did not return through IPC');
+  await script('document.querySelector(`[data-message-id="${arguments[0]}"] .message-reactions button`).click();', [sourceId]);
+  await until(() => script('return !document.querySelector(`[data-message-id="${arguments[0]}"] .message-reactions`);', [sourceId]), 'Reaction was not removed');
+  await sourceAction('❤️');
+  await until(() => script('return document.querySelector(`[data-message-id="${arguments[0]}"] .message-reactions`)?.textContent.includes("❤️");', [sourceId]), 'Independent emoji selection failed');
+  await screenshot('tauri-reactions.png');
   await script('const source=document.querySelector(`[data-message-id="${arguments[0]}"]`);source.querySelector("summary").click();[...source.querySelectorAll(".message-menu button")].find(n=>n.textContent==="Ответить").click();', [sourceId]);
   await until(() => script('return document.querySelector(".reply-draft")?.textContent.includes("Synthetic Tauri smoke message");'), 'Reply draft did not appear');
   await script('document.querySelectorAll(".chat-button")[1].click();');
@@ -270,7 +284,7 @@ try {
     await input('#login-value', value); await script('document.querySelector(".login-form").requestSubmit();');
   }
   await until(() => script('return !document.querySelector("#login-value") && document.querySelector(".sidebar-footer").textContent.includes("Подключено") && document.querySelectorAll(".chat-button").length>0;'), 'Explicit demo login did not restore chats');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

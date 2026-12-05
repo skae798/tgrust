@@ -153,6 +153,26 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
                 Ok(Response::Saved { saved: false })
             }
         }
+        Request::SetMessagePinned {
+            account,
+            chat,
+            message,
+            pinned,
+        } => {
+            state
+                .set_message_pinned(&account, chat_id(&chat)?, message, pinned)
+                .await
+        }
+        Request::ToggleReaction {
+            account,
+            chat,
+            message,
+            emoji,
+        } => {
+            state
+                .toggle_reaction(&account, chat_id(&chat)?, message, emoji)
+                .await
+        }
         Request::DeleteMessage {
             account,
             chat,

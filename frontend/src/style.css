@@ -25,3 +25,5 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 .message-menu>div[popover]{position:fixed;inset:auto;left:var(--menu-left,8px);top:var(--menu-top,8px);margin:0;width:180px;min-width:0;color:var(--text)}.message-menu>div[popover]:not(:popover-open){display:none}
 
 .auth-back{font-size:14px;align-self:flex-start;margin-bottom:15px}.resume-login{margin:0 16px 10px;color:var(--accent)}
+
+.reaction-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:5px}.reaction-picker button{padding:6px;text-align:center}.message-reactions{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}.message-reactions button{border:1px solid var(--line);padding:3px 8px;border-radius:14px;background:var(--surface);overflow-wrap:anywhere;max-width:100%}.message-reactions button[aria-pressed=true],.reaction-picker button[aria-pressed=true]{background:var(--selected);color:var(--accent)}

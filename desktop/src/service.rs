@@ -56,6 +56,7 @@ pub struct Session {
     tasks: StdMutex<Vec<JoinHandle<()>>>,
     // Same account sends are bounded and retries with the same random_id serialized.
     send: Mutex<()>,
+    actions: Mutex<()>,
 }
 
 impl Drop for Session {
@@ -127,6 +128,10 @@ impl Service {
                 ],
                 auto_connect: Some("demo".into()),
                 has_credentials: false,
+                common_reactions: model::COMMON_REACTIONS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
             });
         }
         tokio::task::spawn_blocking(|| {
@@ -149,6 +154,10 @@ impl Service {
                 accounts,
                 auto_connect,
                 has_credentials: launch::application_credentials().ok().flatten().is_some(),
+                common_reactions: model::COMMON_REACTIONS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
             })
         })
         .await?
@@ -259,6 +268,7 @@ impl Service {
             stop: watch::channel(false).0,
             tasks: StdMutex::default(),
             send: Mutex::new(()),
+            actions: Mutex::new(()),
         }))
     }
 

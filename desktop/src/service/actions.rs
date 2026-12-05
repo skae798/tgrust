@@ -1,6 +1,114 @@
 use super::*;
 
 impl Service {
+    pub async fn set_message_pinned(
+        &self,
+        key: &str,
+        chat: i64,
+        id: i32,
+        pinned: bool,
+    ) -> Result<api::Response> {
+        ensure!(id > 0, "Некорректное сообщение");
+        let session = self.authorized(key).await?;
+        let _action = session.actions.lock().await;
+        let message = self.message(key, chat, id).await?;
+        ensure!(
+            message.can_reply && !message.ephemeral,
+            "Закрепление недоступно"
+        );
+        match &session.backend {
+            Backend::Telegram(client) => client.set_message_pinned(chat, id, pinned).await?,
+            Backend::Demo(demo) => {
+                let mut demo = demo.lock().await;
+                let message = demo
+                    .history
+                    .get_mut(&chat)
+                    .and_then(|h| h.get_mut(&id))
+                    .context("Сообщение больше недоступно")?;
+                ensure!(
+                    message.can_reply && !message.ephemeral,
+                    "Закрепление недоступно"
+                );
+                message.pinned = pinned;
+                for ((owner, _), message) in &mut demo.sent {
+                    if *owner == chat && message.id == id {
+                        message.pinned = pinned;
+                    }
+                }
+            }
+        }
+        Ok(api::Response::MessagePinned {
+            account: key.into(),
+            chat: chat.to_string(),
+            message: id,
+            pinned,
+        })
+    }
+
+    pub async fn toggle_reaction(
+        &self,
+        key: &str,
+        chat: i64,
+        id: i32,
+        emoji: String,
+    ) -> Result<api::Response> {
+        ensure!(
+            id > 0 && !emoji.is_empty() && emoji.len() <= 128,
+            "Некорректная реакция"
+        );
+        let session = self.authorized(key).await?;
+        let _action = session.actions.lock().await;
+        let message = self.message(key, chat, id).await?;
+        ensure!(
+            message.can_reply && !message.ephemeral,
+            "Реакции недоступны"
+        );
+        ensure!(
+            model::COMMON_REACTIONS.contains(&emoji.as_str())
+                || message.reactions.iter().any(|r| r.emoji == emoji),
+            "Реакция недоступна"
+        );
+        let reactions = match &session.backend {
+            Backend::Telegram(client) => client.toggle_reaction(chat, id, emoji).await?,
+            Backend::Demo(demo) => {
+                let mut demo = demo.lock().await;
+                let message = demo
+                    .history
+                    .get_mut(&chat)
+                    .and_then(|h| h.get_mut(&id))
+                    .context("Сообщение больше недоступно")?;
+                ensure!(
+                    message.can_reply && !message.ephemeral,
+                    "Реакции недоступны"
+                );
+                if let Some(reaction) = message.reactions.iter_mut().find(|r| r.emoji == emoji) {
+                    reaction.chosen = !reaction.chosen;
+                    reaction.count += if reaction.chosen { 1 } else { -1 };
+                    message.reactions.retain(|r| r.count > 0);
+                } else {
+                    message.reactions.push(model::Reaction {
+                        emoji,
+                        count: 1,
+                        chosen: true,
+                    });
+                }
+                let reactions = message.reactions.clone();
+                for ((owner, _), message) in &mut demo.sent {
+                    if *owner == chat && message.id == id {
+                        message.reactions = reactions.clone();
+                    }
+                }
+                reactions
+            }
+        };
+        Ok(api::Response::Reactions {
+            account: key.into(),
+            chat: chat.to_string(),
+            message: id,
+            reactions: reactions.into_iter().map(Into::into).collect(),
+        })
+    }
+
     pub async fn edit_message(
         &self,
         key: &str,
@@ -79,6 +187,120 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pin_and_emoji_reactions_are_scoped_serialized_and_preserve_retry_metadata() {
+        let service = Service::new(true);
+        service.connect("demo").await.unwrap();
+        service.connect("demo-work").await.unwrap();
+        let submission = api::Submission {
+            text: "Synthetic metadata".into(),
+            spans: vec![],
+            nonces: vec!["998".into()],
+            uploads: vec![],
+            reply_to: None,
+        };
+        let api::Response::Sent { messages, .. } =
+            service.send("demo", 1, submission.clone()).await.unwrap()
+        else {
+            panic!()
+        };
+        let id = messages[0].id;
+        for _ in 0..2 {
+            service
+                .set_message_pinned("demo", 1, id, true)
+                .await
+                .unwrap();
+        }
+        let (a, b, c) = tokio::join!(
+            service.toggle_reaction("demo", 1, id, "👍".into()),
+            service.toggle_reaction("demo", 1, id, "👍".into()),
+            service.toggle_reaction("demo", 1, id, "👍".into())
+        );
+        for result in [a, b, c] {
+            assert!(result.is_ok());
+        }
+        let api::Response::Sent { messages, .. } =
+            service.send("demo", 1, submission).await.unwrap()
+        else {
+            panic!()
+        };
+        assert!(messages[0].pinned);
+        assert_eq!(
+            messages[0].reactions,
+            vec![api::Reaction {
+                emoji: "👍".into(),
+                count: 1,
+                chosen: true
+            }]
+        );
+        assert!(
+            service
+                .set_message_pinned("demo-work", 1, id, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .toggle_reaction("demo", 2, id, "👍".into())
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .toggle_reaction("demo", 1, id, "not-an-offered-reaction".into())
+                .await
+                .is_err()
+        );
+        let session = service.authorized("demo").await.unwrap();
+        let Backend::Demo(demo) = &session.backend else {
+            panic!()
+        };
+        {
+            let mut demo = demo.lock().await;
+            let message = demo.history.get_mut(&1).unwrap().get_mut(&id).unwrap();
+            message.reactions.push(model::Reaction {
+                emoji: "🙂".into(),
+                count: 2,
+                chosen: false,
+            });
+        }
+        let api::Response::Reactions { reactions, .. } = service
+            .toggle_reaction("demo", 1, id, "🙂".into())
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            reactions[1],
+            api::Reaction {
+                emoji: "🙂".into(),
+                count: 3,
+                chosen: true
+            }
+        );
+        for ephemeral in [true, false] {
+            {
+                let mut demo = demo.lock().await;
+                let message = demo.history.get_mut(&1).unwrap().get_mut(&id).unwrap();
+                message.ephemeral = ephemeral;
+                message.can_reply = ephemeral;
+            }
+            assert!(
+                service
+                    .set_message_pinned("demo", 1, id, false)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                service
+                    .toggle_reaction("demo", 1, id, "👍".into())
+                    .await
+                    .is_err()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn formatted_edits_preserve_unicode_spoilers_and_retry_state() {
