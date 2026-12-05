@@ -54,6 +54,14 @@ async function nativePicker(title, paths, saveMode = false) {
   }
   run('key', '--clearmodifiers', saveMode ? 'alt+s' : 'alt+o');
 }
+async function settledHistory() {
+  // Focus and virtualized row measurement can still scroll the viewport. Its
+  // intended scroll handler closes menus, so open only after layout settles.
+  const settled = await command('POST', `/session/${session}/execute/async`, {
+    script: 'const done=arguments[arguments.length-1],v=document.querySelector(".history");let previous="",stable=0,frames=0;function sample(){const next=[v.scrollTop,v.scrollHeight,v.clientHeight,...[...v.querySelectorAll(".message-row")].map(n=>n.getBoundingClientRect().height)].join(",");stable=next===previous?stable+1:0;previous=next;if(stable>=4)done(true);else if(++frames>120)done(false);else requestAnimationFrame(sample);}requestAnimationFrame(sample);', args: [],
+  });
+  assert.equal(settled, true, 'Virtual history did not settle before keyboard navigation');
+}
 async function recoverDemo() {
   const previous = await script('return document.querySelector(".sidebar-footer").dataset.connection;');
   const draft = await script('return document.querySelector("#message").value;');
@@ -86,6 +94,7 @@ try {
   assert.equal(await script('return window.__unsafe_message === true || document.querySelector(".message-text img") !== null;'), false);
   // Real message menus, keyboard focus, reply drafts and confirmed deletion.
   const sourceId = await script('const source=[...document.querySelectorAll(".message")].find(n=>n.textContent.includes("Synthetic Tauri smoke message"));source.querySelector("summary").focus();return source.dataset.messageId;');
+  await settledHistory();
   await keys('\uE007');
   await until(() => script('return !!document.querySelector(".message-menu[open] > div:popover-open");'), 'Enter did not open the message menu above the virtual history');
   assert.equal(await script('const r=document.querySelector(".message-menu[open] > div:popover-open").getBoundingClientRect();return r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight;'), true, 'Message menu escaped the viewport');
