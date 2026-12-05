@@ -29,7 +29,7 @@ The shared Rust sources in `src/lib.rs` expose the existing grammers/Tokio imple
 | Accounts/profile/photo/privacy/devices/blocklist, SOCKS5 | Yes | Pending | Stored SOCKS5 honored by shared connection core |
 | Group/channel creation/admin/members/invites/join requests/recent actions | Yes | Pending | Server rights, confirmations and conflict checks |
 | Private chat HTML/JSON export, cancellation/media SHA-256 | Yes | Pending | No overwrite; timers and unavailable content omitted |
-| Flatpak, desktop launcher, native updater and CI | Yes | Separate desktop ID, native install flag, offline SDK manifest and CI job | 20 metadata/bundle tests, desktop/AppStream and workflow lint pass; full Preview SDK bundle validation pending |
+| Flatpak, desktop launcher, native updater and CI | Yes | Separate desktop ID, native install flag, offline SDK manifest and CI job | 20 metadata/bundle tests, desktop/AppStream and workflow lint pass; full Preview SDK build, bundle verification and isolated installed Wayland launch pass; full in-sandbox IPC still needs checks |
 | Keyboard, narrow windows, system theme, GNOME/Wayland | Yes | Responsive semantic controls, focus and system color scheme | Actual X11 and Mutter/Wayland demo inspected at 1120/390 px; Wayland surface commits verified. OS dark-theme propagation and remaining keyboard scenarios need checks |
 
 ## Данные / Data compatibility
@@ -60,6 +60,8 @@ Build a Preview Flatpak from committed HEAD (not the mutable checkout):
 ```sh
 ./scripts/build-tauri-flatpak.sh ./tgrust-preview.flatpak
 python3 scripts/verify-flatpak-bundle.py --preview ./tgrust-preview.flatpak
+./scripts/test-flatpak.sh --preview ~/.cache/tgrust-tauri-flatpak/build REVISION
+./scripts/test-installed-flatpak.sh --preview ./tgrust-preview.flatpak REVISION
 # Optional explicit installation; does not replace the working GTK Flatpak:
 flatpak install --user ./tgrust-preview.flatpak
 flatpak run io.github.skae798.tgrust.preview --demo
@@ -81,4 +83,12 @@ All checks use fictional data. No live Telegram session, keys, phone number or c
 - Legacy `scripts/test-ui.sh --demo` still launches the default GTK executable through `cargo run --locked -- --demo` on the private display.
 - 20 SDK-free Flatpak tests cover metadata preflight before npm/Cargo/SDK work, actual exported stable/Preview bundle identity/runtime/icons/command/checksum validation and release publication guards. Desktop/AppStream validation, shell syntax and Actionlint also pass.
 
-Live Telegram sign-in/2FA, real authorized-session restoration, update reconnection, send confirmation after network loss, server media restrictions/reference renewal and downloads are not verified by these offline checks. The existing grammers implementation is reused, but that alone does not prove those end-to-end scenarios. Full Preview Flatpak SDK build/install/runtime, Wayland file portal, codecs/audio/seek, dark-theme propagation and the matrix's remaining features are still pending. This first slice is not migration completion.
+Live Telegram sign-in/2FA, real authorized-session restoration, update reconnection, send confirmation after network loss, server media restrictions/reference renewal and downloads are not verified by these offline checks. The existing grammers implementation is reused, but that alone does not prove those end-to-end scenarios. Full in-sandbox Preview IPC, Wayland file portal, codecs/audio/seek, dark-theme propagation and the matrix's remaining features are still pending. This first slice is not migration completion.
+
+### Packaging follow-up for the first slice
+
+The GNOME 51 SDK built commit `65724a3b922f` successfully. Its Preview bundle passed the real verifier with SHA-256 `52c24aff6ea98d154d4f6591e84bec180f07682f6cb22c5c3290a7b432f2278b`. It was installed into a new temporary profile, its exported metadata/launcher and CLI source revision were checked, and the installed app committed a Wayland surface with X11 available. The owner's installed clients and runtime installation were left untouched.
+
+A finished-directory-only run exposed GNOME 51's GTK3/Glycin SVG decoder invoking the Flatpak portal without an installed app ref. A minimal `GdkPixbuf` system-SVG decode failed in that mode; changing only the runtime lookup to a private installation containing the same app ref made it pass. Therefore `test-flatpak.sh --preview` exports the finished tree to a temporary bundle and delegates to the protected temporary-install test. The decoder's sandbox stays enabled; no broad host-spawn permission is added. Direct `flatpak build --runtime` is not used as proof of Preview runtime compatibility.
+
+The initial GitHub Tauri job built the client successfully but its graphical phase failed before app startup: Ubuntu 24.04 denied Bubblewrap's UID map. The job now temporarily enables user namespaces on that disposable hosted runner, validates Bubblewrap, and restores the original policy in an `always()` step. The physical GPU guard and WebKit sandbox remain enabled. This changes no settings on the owner's host. See [Ubuntu's documented namespace policy](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions).

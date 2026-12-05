@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='Usage: scripts/test-installed-flatpak.sh PACKAGE.flatpak [EXPECTED_REVISION]'
+usage='Usage: scripts/test-installed-flatpak.sh [--preview] PACKAGE.flatpak [EXPECTED_REVISION]'
+preview=0
+if [[ ${1:-} == --preview ]]; then preview=1; shift; fi
+export TGRUST_FLATPAK_TEST_APP_ID=io.github.skae798.tgrust
+export TGRUST_FLATPAK_TEST_BINARY=tgrust
+if (( preview )); then TGRUST_FLATPAK_TEST_APP_ID+=.preview; TGRUST_FLATPAK_TEST_BINARY=tgrust-tauri; fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     printf '%s\n' "$usage"
     exit 0
@@ -15,7 +20,7 @@ if [[ -n $TGRUST_FLATPAK_EXPECT_REVISION && ! $TGRUST_FLATPAK_EXPECT_REVISION =~
     printf '%s\n' 'Expected a 12–40 character lowercase source revision.' >&2
     exit 2
 fi
-for tool in bwrap flatpak python3 realpath desktop-file-validate; do
+for tool in bwrap flatpak python3 realpath desktop-file-validate dbus-run-session; do
     command -v "$tool" >/dev/null || { printf 'Required: %s\n' "$tool" >&2; exit 1; }
 done
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -52,14 +57,25 @@ ulimit -c 0
 root=$1
 bundle=$2
 profile=$3
-python3 "$root/scripts/verify-flatpak-bundle.py" "$bundle" > "$profile/bundle.json"
+verify_options=()
+if [[ $TGRUST_FLATPAK_TEST_BINARY == tgrust-tauri ]]; then verify_options+=(--preview); fi
+python3 "$root/scripts/verify-flatpak-bundle.py" "${verify_options[@]}" "$bundle" > "$profile/bundle.json"
 flatpak --user install --bundle --noninteractive --no-deps --no-related "$bundle" \
     > "$profile/install.log" 2>&1
-app_id=io.github.skae798.tgrust
+app_id=$TGRUST_FLATPAK_TEST_APP_ID
 flatpak --user info --show-ref --show-runtime "$app_id" > "$profile/installed.txt"
 desktop="$FLATPAK_USER_DIR/exports/share/applications/$app_id.desktop"
 desktop-file-validate "$desktop"
 test -s "$FLATPAK_USER_DIR/exports/share/metainfo/$app_id.metainfo.xml"
+if [[ $TGRUST_FLATPAK_TEST_BINARY == tgrust-tauri ]]; then
+    # GTK3/Glycin must decode system SVGs through the nested Flatpak portal.
+    # Running this in the registered temporary ref catches the packaging seam.
+    dbus-run-session -- flatpak --user run --command=python3 --die-with-parent \
+        --unshare=network --nodevice=all --nofilesystem=host --nofilesystem=home \
+        --socket=session-bus --nosocket=pulseaudio --no-a11y-bus "$app_id" \
+        -c 'import gi; gi.require_version("GdkPixbuf", "2.0"); from gi.repository import GdkPixbuf; image = GdkPixbuf.Pixbuf.new_from_file("/usr/share/icons/Adwaita/scalable/status/image-missing.svg"); assert image.get_width() > 0 and image.get_height() > 0; print("Sandboxed runtime SVG decoded")' \
+        >"$profile/svg-loader.log" 2>&1 || { cat "$profile/svg-loader.log" >&2; exit 1; }
+fi
 cat > "$profile/demo" <<'DEMO'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -75,12 +91,14 @@ launch=(env HOME="$test_home" flatpak --user run --die-with-parent --unshare=net
     --env=XDG_CACHE_HOME="$XDG_CACHE_HOME" --env=XDG_STATE_HOME="$XDG_STATE_HOME" \
     --env=GSK_RENDERER=cairo --env=LIBGL_ALWAYS_SOFTWARE=1 --env=GTK_A11Y=none \
     --env=GIO_USE_VFS=local --env=GSETTINGS_BACKEND=memory --env=WAYLAND_DEBUG=client \
-    io.github.skae798.tgrust )
+    "$TGRUST_FLATPAK_TEST_APP_ID" )
 if [[ -n ${TGRUST_FLATPAK_EXPECT_REVISION:-} ]]; then
     version=$("${launch[@]}" --version)
     printf '%s\n' "$version"
     short=${TGRUST_FLATPAK_EXPECT_REVISION:0:12}
-    if [[ ! $version =~ ^tgrust[[:space:]][^[:space:]]+[[:space:]]\($short\)$ ]]; then
+    expected="^tgrust[[:space:]][^[:space:]]+[[:space:]]\\($short\\)$"
+    if [[ $TGRUST_FLATPAK_TEST_BINARY == tgrust-tauri ]]; then expected="^tgrust-tauri[[:space:]][^[:space:]]+[[:space:]]preview[[:space:]]\\($short\\)$"; fi
+    if [[ ! $version =~ $expected ]]; then
         printf '%s\n' 'Flatpak CLI version does not match the expected source revision.' >&2
         exit 1
     fi

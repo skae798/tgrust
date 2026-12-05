@@ -107,11 +107,25 @@ jobs:
           appstreamcli validate --no-net data/io.github.skae798.tgrust.preview.metainfo.xml
       - name: Install WebDriver bridge
         run: cargo install tauri-driver --version 2.2.0 --locked
+      # Ubuntu 24.04's default userns mediation prevents Bubblewrap's UID map.
+      # This disposable runner must support both the GPU guard and WebKit's sandbox.
+      # https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions
+      - name: Enable nested test namespaces on the disposable runner
+        run: |
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            policy=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)
+            printf 'TGRUST_CI_USERNS_POLICY=%s\n' "$policy" >> "$GITHUB_ENV"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-ipc -- /usr/bin/true
       - name: Check synthetic Tauri scenarios on X11
         run: ./scripts/test-tauri.sh
       - name: Check synthetic Tauri scenarios on Wayland
         if: ${{ !cancelled() }}
         run: ./scripts/test-tauri.sh --wayland
+      - name: Restore runner namespace policy
+        if: ${{ always() && env.TGRUST_CI_USERNS_POLICY != '' }}
+        run: sudo sysctl -w "kernel.apparmor_restrict_unprivileged_userns=$TGRUST_CI_USERNS_POLICY"
       - name: Upload Preview binary and synthetic screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
