@@ -153,6 +153,23 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
                 Ok(Response::Saved { saved: false })
             }
         }
+        Request::ForwardMessage {
+            account,
+            source,
+            message,
+            destination,
+            nonce,
+        } => {
+            state
+                .forward_message(
+                    &account,
+                    chat_id(&source)?,
+                    message,
+                    chat_id(&destination)?,
+                    nonce,
+                )
+                .await
+        }
         Request::SetMessagePinned {
             account,
             chat,

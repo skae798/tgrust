@@ -7,7 +7,7 @@ import type { PreparedUpload } from './generated/PreparedUpload';
 import type { Message } from './generated/Message';
 
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history' }> => ({ kind: 'history', account: 'demo', chat, messages: ids.map((id) => message(id)), has_older: older, revision: '0' });
 class ManualScheduler implements Scheduler {
   next = 0;
@@ -386,9 +386,9 @@ describe('independent pin/reaction acknowledgements', () => {
     pending[0].result.resolve(page('1', [10])); await loading;
     expect(history.messages.get(10)).toMatchObject({ text: 'edited', pinned: true, reactions: [{ emoji: '👍', chosen: true }] });
     client.setDraft('uncertain submission'); const sending = client.send();
-    const fresh = client.load('demo', '1'); pending[5].result.resolve({ ...page('1', []), messages: [{ ...message(10, 'server newer'), pinned: false, reactions: [{ emoji: '❤️', count: 2, chosen: false }] }] }); await fresh;
+    const fresh = client.load('demo', '1'); pending[5].result.resolve({ ...page('1', []), messages: [{ ...message(10, 'server newer'), pinned: false, forwarded: false, reactions: [{ emoji: '❤️', count: 2, chosen: false }] }] }); await fresh;
     pending[4].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(10, 'stale send')] }); await sending;
-    expect(history.messages.get(10)).toMatchObject({ text: 'server newer', pinned: false, reactions: [{ emoji: '❤️', count: 2 }] });
+    expect(history.messages.get(10)).toMatchObject({ text: 'server newer', pinned: false, forwarded: false, reactions: [{ emoji: '❤️', count: 2 }] });
   });
   it('merges only acknowledged fields into the original chat and prevents duplicate toggles or automatic retries', async () => {
     const { client, pending, clock } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10));
@@ -406,5 +406,59 @@ describe('independent pin/reaction acknowledgements', () => {
     pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: '1', message: 10 }); await deleting;
     pending[0].result.resolve(pinned(true)); await pin; expect(history.messages.has(10)).toBe(false); expect(history.changes.has(10)).toBe(false);
     const wrong = client.markMessage('demo', '1', 11, { pinned: true }); pending[2].result.resolve(pinned(true)); expect(await wrong).toBe(false); expect(history.changes.has(11)).toBe(false);
+  });
+});
+
+
+async function forwardSetup() {
+  const env = setup(); const opening = env.client.connect('demo'); env.pending[0].result.resolve(connection('1')); await Promise.resolve();
+  const base = chatsResponse.kind === 'chats' ? chatsResponse.chats[0] : (() => { throw new Error(); })();
+  env.pending[1].result.resolve({ kind: 'chats', account: 'demo', chats: [base, { ...base, id: '2' }, { ...base, id: '3' }, { ...base, id: '4', can_write: false }, { ...base, id: '5', forum: true }] }); await opening;
+  env.pending.length = 0; env.client.value.chat = '1'; env.client.history('demo', '1').messages.set(10, message(10, 'source'));
+  const choose = (destination = '2') => { env.client.beginForward(message(10, 'source')); env.client.value.forward!.destination = destination; };
+  return { ...env, choose };
+}
+const forwarded = (request: Request, id = 100): Response => {
+  if (request.kind !== 'forward_message') throw new Error('Unexpected forwarding request');
+  return { kind: 'forwarded', account: request.account, source: request.source, original: request.message, destination: request.destination, nonce: request.nonce, message: { ...message(id, 'source'), forwarded: true } };
+};
+describe('scoped forwarding and uncertain retries', () => {
+  it('routes a late acknowledgement to its captured destination without changing drafts or an older history result', async () => {
+    const { client, pending, choose } = await forwardSetup(); const target = client.history('demo', '2');
+    target.draft = 'destination draft'; target.styles = [{ start: 0, end: 3, style: 'bold' }]; target.reply = message(20); target.uploads = [upload('keep')];
+    const loading = client.load('demo', '2'); choose(); const delivery = client.forwardTo();
+    client.closeForward(); client.value.account = 'demo-work'; client.value.chat = '9';
+    pending[1].result.resolve(forwarded(pending[1].request)); expect(await delivery).toBe(true);
+    pending[0].result.resolve(page('2', [])); await loading;
+    expect([...target.messages.keys()]).toEqual([100]); expect(target.messages.get(100)?.forwarded).toBe(true);
+    expect(target.draft).toBe('destination draft'); expect(target.styles[0].style).toBe('bold'); expect(target.reply?.id).toBe(20); expect(target.uploads[0].token).toBe('keep');
+    expect(client.history('demo', '1').messages.size).toBe(1); expect(client.history('demo-work', '9').messages.size).toBe(0); expect(client.value.account).toBe('demo-work'); expect(target.sending).toBe(false);
+  });
+  it('retains retry IDs across dialog/account changes and destination changes, and never retries automatically', async () => {
+    const { client, pending, clock, choose } = await forwardSetup(); choose(); const first = client.forwardTo();
+    expect(await client.forwardTo()).toBe(false); expect(pending).toHaveLength(1); pending[0].result.reject(new Error('uncertain')); await first;
+    client.closeForward(); client.value.account = 'demo-work'; client.value.chat = '9'; client.value.account = 'demo'; client.value.chat = '1'; choose();
+    const retry = client.forwardTo(); expect(pending[1].request).toEqual(pending[0].request); pending[1].result.reject(new Error('uncertain')); await retry;
+    choose('3'); const other = client.forwardTo(); const a = pending[0].request; const b = pending[2].request;
+    if (a.kind !== 'forward_message' || b.kind !== 'forward_message') throw new Error(); expect(b.nonce).not.toBe(a.nonce);
+    pending[2].result.resolve(forwarded(b)); await other;
+    choose(); const back = client.forwardTo(); expect(pending[3].request).toEqual(a); pending[3].result.resolve(forwarded(a)); await back;
+    expect(clock.jobs.size).toBe(0); expect(client.value.forward).toBeNull();
+    choose(); const intentional = client.forwardTo(); expect(pending[4].request).not.toEqual(a); pending[4].result.resolve(forwarded(pending[4].request, 101)); await intentional;
+  });
+  it('does not resurrect a destination deletion or accept a mismatched receipt and blocks unavailable destinations', async () => {
+    const { client, pending, choose } = await forwardSetup();
+    for (const id of ['4', '5', 'missing']) { choose(id); expect(await client.forwardTo()).toBe(false); } expect(pending).toHaveLength(0);
+    choose(); const bad = client.forwardTo(); const response = forwarded(pending[0].request); if (response.kind !== 'forwarded') throw new Error();
+    pending[0].result.resolve({ ...response, destination: '3' }); expect(await bad).toBe(false); expect(client.history('demo', '2').messages.size).toBe(0);
+    choose(); const retry = client.forwardTo(); client.history('demo', '2').deleted.add(100); pending[1].result.resolve(forwarded(pending[1].request)); await retry;
+    expect(client.history('demo', '2').messages.has(100)).toBe(false);
+    client.beginForward({ ...message(10), ephemeral: true }); expect(client.value.forward).toBeNull();
+  });
+  it('discards late receipts after authorization expiry and clears the prior retry identity', async () => {
+    const { client, pending, choose } = await forwardSetup(); choose(); const delivery = client.forwardTo();
+    const expiry = client.reconnect(); pending[1].result.resolve(connection('2', 'phone')); await expiry;
+    expect(client.value.forward).toBeNull(); expect(client.value.histories.size).toBe(0);
+    pending[0].result.resolve(forwarded(pending[0].request)); expect(await delivery).toBe(false); expect(client.value.histories.size).toBe(0);
   });
 });

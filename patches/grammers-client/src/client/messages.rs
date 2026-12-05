@@ -21,6 +21,55 @@ use crate::media::{InputMedia, Media};
 use crate::message::{InputMessage, InputReactions, Message};
 use crate::utils::{generate_random_id, generate_random_ids};
 
+// Shared request construction keeps explicit retry IDs in the actual MTProto
+// request while retaining the established topic/forwarding policy.
+fn forward_request(
+    peer: PeerRef,
+    topic: Option<i32>,
+    message_ids: &[i32],
+    source: PeerRef,
+    random_ids: &[i64],
+) -> Result<tl::functions::messages::ForwardMessages, InvocationError> {
+    if random_ids.len() != message_ids.len()
+        || random_ids.contains(&0)
+        || random_ids
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != random_ids.len()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "forward IDs must match messages, be nonzero and unique",
+        )
+        .into());
+    }
+    Ok(tl::functions::messages::ForwardMessages {
+        silent: false,
+        background: false,
+        with_my_score: false,
+        drop_author: false,
+        drop_media_captions: false,
+        from_peer: source.into(),
+        id: message_ids.to_vec(),
+        random_id: random_ids.to_vec(),
+        to_peer: peer.into(),
+        top_msg_id: topic.filter(|&topic| topic > 1),
+        reply_to: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        noforwards: false,
+        quick_reply_shortcut: None,
+        allow_paid_floodskip: false,
+        effect: None,
+        video_timestamp: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+        from_ephemeral: false,
+    })
+}
+
 async fn map_random_ids_to_messages(
     client: &Client,
     fetched_in: PeerRef,
@@ -1007,32 +1056,28 @@ impl Client {
         message_ids: &[i32],
         source: S,
     ) -> Result<Vec<Option<Message>>, InvocationError> {
-        // TODO let user customize more options
+        self.forward_messages_to_topic_with_ids(
+            destination,
+            topic,
+            message_ids,
+            source,
+            &generate_random_ids(message_ids.len()),
+        )
+        .await
+    }
+
+    /// Forward using caller-owned retry IDs. Reuse the same IDs only for the
+    /// same source messages and destination; no automatic retry is added here.
+    pub async fn forward_messages_to_topic_with_ids<C: Into<PeerRef>, S: Into<PeerRef>>(
+        &self,
+        destination: C,
+        topic: Option<i32>,
+        message_ids: &[i32],
+        source: S,
+        random_ids: &[i64],
+    ) -> Result<Vec<Option<Message>>, InvocationError> {
         let peer = destination.into();
-        let request = tl::functions::messages::ForwardMessages {
-            silent: false,
-            background: false,
-            with_my_score: false,
-            drop_author: false,
-            drop_media_captions: false,
-            from_peer: source.into().into(),
-            id: message_ids.to_vec(),
-            random_id: generate_random_ids(message_ids.len()),
-            to_peer: peer.into(),
-            top_msg_id: topic.filter(|&topic| topic > 1),
-            reply_to: None,
-            schedule_date: None,
-            schedule_repeat_period: None,
-            send_as: None,
-            noforwards: false,
-            quick_reply_shortcut: None,
-            allow_paid_floodskip: false,
-            effect: None,
-            video_timestamp: None,
-            allow_paid_stars: None,
-            suggested_post: None,
-            from_ephemeral: false,
-        };
+        let request = forward_request(peer, topic, message_ids, source.into(), random_ids)?;
         let result = self.invoke(&request).await?;
         Ok(map_random_ids_to_messages(self, peer, &request.random_id, result).await?)
     }
@@ -1467,6 +1512,44 @@ impl Client {
 #[cfg(test)]
 mod pagination_tests {
     use super::*;
+
+    #[test]
+    fn forwarding_request_retains_retry_ids_topic_and_source_without_bypassing_restrictions() {
+        let source = PeerRef {
+            id: PeerId::chat(12).unwrap(),
+            auth: PeerAuth::default(),
+        };
+        let destination = PeerRef {
+            id: PeerId::chat(13).unwrap(),
+            auth: PeerAuth::default(),
+        };
+        for _ in 0..2 {
+            let request =
+                forward_request(destination, Some(42), &[7, 8], source, &[i64::MIN, 921]).unwrap();
+            assert_eq!(request.random_id, [i64::MIN, 921]);
+            assert_eq!(request.id, [7, 8]);
+            assert_eq!(request.from_peer, source.into());
+            assert_eq!(request.to_peer, destination.into());
+            assert_eq!(request.top_msg_id, Some(42));
+            assert!(
+                !request.from_ephemeral
+                    && !request.drop_author
+                    && !request.drop_media_captions
+                    && !request.allow_paid_floodskip
+            );
+            assert!(request.allow_paid_stars.is_none());
+        }
+        assert!(
+            forward_request(destination, Some(1), &[7], source, &[3])
+                .unwrap()
+                .top_msg_id
+                .is_none()
+        );
+        assert!(forward_request(destination, None, &[7, 8], source, &[3, 3]).is_err());
+        for ids in [vec![], vec![0], vec![3, 3]] {
+            assert!(forward_request(destination, None, &[7], source, &ids).is_err());
+        }
+    }
 
     #[test]
     fn album_retry_ids_follow_their_items_after_filtering() {

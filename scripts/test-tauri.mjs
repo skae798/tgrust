@@ -216,6 +216,23 @@ try {
   await input('#edit-message', 'Cancelled edit must not persist');
   await script('[...document.querySelectorAll("dialog button")].find(n=>n.textContent==="Отмена").click();');
   assert.equal(await script('return document.querySelector(arguments[0]).textContent.includes("Cancelled edit");', [formattedSelector]), false, 'Cancelled edit changed the message');
+  const openForward = () => script('const source=document.querySelector(arguments[0]);source.querySelector("summary").click();[...source.querySelectorAll(".message-menu button")].find(n=>n.textContent.includes("Переслать")).click();', [formattedSelector]);
+  await openForward(); await until(() => script('return !!document.querySelector("#forward-title");'), 'Forward dialog did not open');
+  assert.equal(await script('const r=document.querySelector(".forward-modal").getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && document.documentElement.scrollWidth<=innerWidth;'), true, 'Forward dialog overflows a narrow window');
+  assert.equal(await script('return /SECRET|hidden[.]invalid/.test(document.querySelector(".forward-summary").textContent);'), false, 'Forward summary disclosed a spoiler');
+  await screenshot('tauri-forward-narrow.png');
+  await script('[...document.querySelectorAll(".forward-modal button")].find(n=>n.textContent==="Отмена").click();');
+  assert.equal(await script('return document.querySelector("#message").value;'), 'Draft preserved through edit', 'Cancelled forwarding changed the composer');
+  await openForward(); await until(() => script('return !!document.querySelector("#forward-destination");'), 'Forward destination did not reopen');
+  await script('const select=document.querySelector("#forward-destination");select.value="2";select.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector(".forward-modal form").requestSubmit();');
+  await until(() => script('return !document.querySelector("#forward-title");'), 'Forwarding did not complete through IPC');
+  await script('document.querySelectorAll(".chat-button")[1].click();');
+  await until(() => script('return [...document.querySelectorAll(".message")].some(n=>n.querySelector(".forwarded-hint") && n.textContent.includes("Styled") && n.textContent.includes("amended"));'), 'Forwarded message did not reach its destination');
+  assert.equal(await script('return document.querySelector("#message").value;'), 'Second chat draft', 'Forwarding changed the destination draft');
+  assert.equal(await script('const rows=[...document.querySelectorAll(".message")].filter(n=>n.querySelector(".forwarded-hint") && n.textContent.includes("Styled") && n.textContent.includes("amended"));return rows.length===1 && rows[0].querySelector(".text-bold")?.textContent==="Styled" && rows[0].querySelector(".text-underline")?.textContent==="amended" && !/SECRET|hidden[.]invalid/.test(rows[0].querySelector(".message-text").innerHTML);'), true, 'Forwarding duplicated or lost formatting/spoiler concealment');
+  await screenshot('tauri-forwarded.png');
+  await script('document.querySelectorAll(".chat-button")[0].click();');
+  await until(() => script('return document.querySelector("#message")?.value === "Draft preserved through edit";'), 'Forwarding changed the source draft');
   await command('POST', `/session/${session}/window/rect`, { width: 1120, height: 780 });
   await until(() => script('return window.innerWidth >= 680;'), 'Window did not restore after editing');
   await recoverDemo();
@@ -293,7 +310,7 @@ try {
     await input('#login-value', value); await script('document.querySelector(".login-form").requestSubmit();');
   }
   await until(() => script('return !document.querySelector("#login-value") && document.querySelector(".sidebar-footer").textContent.includes("Подключено") && document.querySelectorAll(".chat-button").length>0;'), 'Explicit demo login did not restore chats');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

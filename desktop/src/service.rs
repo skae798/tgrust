@@ -41,9 +41,39 @@ struct Demo {
     auth: LoginStep,
     history: HashMap<i64, BTreeMap<i32, model::Message>>,
     sent: HashMap<(i64, i64), model::Message>,
+    forwarded: HashMap<(i64, i64), (i64, i32)>,
     next: i32,
     attachments: BTreeMap<i32, (i64, model::Upload)>,
     deleted: HashSet<(i64, i32)>,
+}
+
+impl Demo {
+    fn trim_attachments(&mut self) {
+        // Synthetic server files have a separate bound from composer snapshots.
+        while self.attachments.len() > 32
+            || self
+                .attachments
+                .values()
+                .map(|(_, file)| file.size() as u64)
+                .sum::<u64>()
+                > 4 * 1024_u64.pow(3)
+        {
+            if let Some((id, (chat, _))) = self.attachments.pop_first() {
+                if let Some(message) = self
+                    .history
+                    .get_mut(&chat)
+                    .and_then(|messages| messages.get_mut(&id))
+                {
+                    message.attachment = None;
+                    message.photo_preview = false;
+                }
+                for message in self.sent.values_mut().filter(|m| m.id == id) {
+                    message.attachment = None;
+                    message.photo_preview = false;
+                }
+            }
+        }
+    }
 }
 
 pub struct Session {
@@ -239,6 +269,7 @@ impl Service {
                             auth: LoginStep::Authorized,
                             history,
                             sent: HashMap::new(),
+                            forwarded: HashMap::new(),
                             next: 10_000,
                             attachments: BTreeMap::new(),
                             deleted: HashSet::new(),
@@ -509,25 +540,7 @@ impl Service {
                     };
                     messages.push(message);
                 }
-                // A demo simulates server files with local snapshots, bounded separately from drafts.
-                while demo.attachments.len() > 32
-                    || demo
-                        .attachments
-                        .values()
-                        .map(|(_, file)| file.size() as u64)
-                        .sum::<u64>()
-                        > 4 * 1024_u64.pow(3)
-                {
-                    if let Some((id, (chat, _))) = demo.attachments.pop_first()
-                        && let Some(message) = demo
-                            .history
-                            .get_mut(&chat)
-                            .and_then(|messages| messages.get_mut(&id))
-                    {
-                        message.attachment = None;
-                        message.photo_preview = false;
-                    }
-                }
+                demo.trim_attachments();
                 messages
             }
         };

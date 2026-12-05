@@ -87,6 +87,7 @@ pub struct Message {
     pub reply_to: Option<i32>,
     pub edited: bool,
     pub pinned: bool,
+    pub forwarded: bool,
     pub reactions: Vec<Reaction>,
     pub can_edit: bool,
     pub can_delete: bool,
@@ -117,6 +118,7 @@ impl From<tgrust::model::Message> for Message {
             reply_to: message.reply_to,
             edited: message.edited,
             pinned: message.pinned,
+            forwarded: message.forwarded,
             reactions: message.reactions.into_iter().map(Into::into).collect(),
             can_edit: message.can_edit,
             can_delete: message.can_delete,
@@ -232,6 +234,13 @@ pub enum Request {
         chat: String,
         tokens: Vec<String>,
     },
+    ForwardMessage {
+        account: String,
+        source: String,
+        message: i32,
+        destination: String,
+        nonce: String,
+    },
     SetMessagePinned {
         account: String,
         chat: String,
@@ -292,6 +301,7 @@ impl Request {
             | Self::History { account, .. }
             | Self::Send { account, .. }
             | Self::ChooseUploads { account, .. }
+            | Self::ForwardMessage { account, .. }
             | Self::SetMessagePinned { account, .. }
             | Self::ToggleReaction { account, .. }
             | Self::DeleteMessage { account, .. }
@@ -339,6 +349,14 @@ pub enum Response {
         chat: String,
         files: Vec<PreparedUpload>,
         cancelled: bool,
+    },
+    Forwarded {
+        account: String,
+        source: String,
+        original: i32,
+        destination: String,
+        nonce: String,
+        message: Message,
     },
     MessagePinned {
         account: String,

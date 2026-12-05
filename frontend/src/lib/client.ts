@@ -53,6 +53,7 @@ interface AccountState { chats: Chat[]; step: LoginStep | null; reconnecting: bo
 export interface Scheduler { set(work: () => Promise<void>, delay: number): unknown; clear(handle: unknown): void }
 const timers: Scheduler = { set: (work, delay) => setTimeout(() => { void work(); }, delay), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
 function sequence(value: string): bigint | undefined { if (!/^(0|[1-9][0-9]{0,19})$/.test(value)) return; const result = BigInt(value); return result <= 18446744073709551615n ? result : undefined; }
+export interface ForwardDraft { account: string; source: string; message: Message; destination: string; busy: boolean; error: string }
 export interface View {
   demo: boolean;
   accounts: Account[];
@@ -68,10 +69,11 @@ export interface View {
   commonReactions: string[];
   photo: { token: string; name: string } | null;
   photoLoading: boolean;
+  forward: ForwardDraft | null;
 }
 
 export class Client {
-  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false };
+  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
   readonly store = writable(this.value);
   private selection = 0;
   private previewGeneration = 0;
@@ -83,6 +85,7 @@ export class Client {
   private cleanupHandle: unknown;
   private cleanup: Promise<void> | undefined;
   private releases = new Map<string, { account: string; chat: string; tokens: Set<string> }>();
+  private forwardAttempts = new Map<string, { account: string; nonce: string; busy: boolean }>();
   private resyncing = false;
   private resyncAgain = false;
   constructor(readonly transport: Transport, readonly nonce = () => {
@@ -125,6 +128,8 @@ export class Client {
     if (next !== current) { state.connection = response.connection; state.failed = false; state.reconnecting = false; this.invalidateConnection(response.account); }
     if (state.step === 'authorized' && response.step !== 'authorized') {
       state.realm++; state.chats = [];
+      if (this.value.forward?.account === response.account) this.closeForward();
+      for (const [key, entry] of this.forwardAttempts) if (entry.account === response.account) this.forwardAttempts.delete(key);
       for (const [key, entry] of this.releases) if (entry.account === response.account) this.releases.delete(key);
       for (const key of this.value.histories.keys()) if (JSON.parse(key)[0] === response.account) this.value.histories.delete(key);
       if (this.value.account === response.account) this.value.chat = '';
@@ -144,7 +149,7 @@ export class Client {
       if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
     }, delay);
   }
-  dispose() { this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); }
+  dispose() { this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
   async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {
@@ -163,7 +168,7 @@ export class Client {
     this.cancelRetry(); if (!automatic) this.retryAttempt = 0;
     const chat = keepChat && this.value.account === account ? this.value.chat : '';
     const selected = ++this.selection;
-    this.closePhoto(); this.account(account);
+    this.closePhoto(); if (this.value.account !== account) this.closeForward(); this.account(account);
     this.value.account = account; this.value.chat = chat; this.value.connecting = true; this.value.error = ''; this.notify();
     try {
       const response = await this.call({ kind: 'connect', account });
@@ -279,6 +284,43 @@ export class Client {
     const history = this.history(this.value.account, this.value.chat);
     if (message && (!message.can_reply || history.deleted.has(message.id))) return;
     history.reply = message; history.replyVersion++; this.notify();
+  }
+  beginForward(message: Message) {
+    if (this.disposed || !message.can_forward || message.ephemeral || !this.value.account || !this.value.chat) return;
+    this.value.forward = { account: this.value.account, source: this.value.chat, message, destination: '', busy: false, error: '' }; this.notify();
+  }
+  closeForward() { this.value.forward = null; this.notify(); }
+  async forwardTo() {
+    const draft = this.value.forward; if (this.disposed || !draft || draft.busy) return false;
+    const { account, source, message, destination } = draft;
+    if (!this.value.accountStates.get(account)?.chats.some((chat) => chat.id === destination && chat.can_write && !chat.forum)) { draft.error = 'Выберите доступный чат без тем'; this.notify(); return false; }
+    const original = this.history(account, source); const target = this.history(account, destination);
+    if (target.sending) { draft.error = 'Дождитесь текущей отправки в этот чат'; this.notify(); return false; }
+    const identity = JSON.stringify([account, source, message.id, destination]);
+    let attempt = this.forwardAttempts.get(identity);
+    if (attempt?.busy) { draft.error = 'Дождитесь текущей пересылки'; this.notify(); return false; }
+    if (!attempt) {
+      if (this.forwardAttempts.size >= 80) { draft.error = 'Достигнут лимит неподтверждённых пересылок'; this.notify(); return false; }
+      attempt = { account, nonce: this.nonce(), busy: false }; this.forwardAttempts.set(identity, attempt);
+    }
+    const nonce = attempt.nonce; attempt.busy = true;
+    draft.busy = true; draft.error = ''; target.sending = true; this.notify();
+    try {
+      const response = await this.call({ kind: 'forward_message', account, source, message: message.id, destination, nonce });
+      if (!this.owns(account, source, original) || !this.owns(account, destination, target)) return false;
+      if (response.kind !== 'forwarded' || response.account !== account || response.source !== source || response.original !== message.id || response.destination !== destination || response.nonce !== nonce) throw new Error('Некорректный ответ пересылки');
+      if (!target.deleted.has(response.message.id)) target.messages.set(response.message.id, overlay(response.message, target.changes.get(response.message.id)));
+      target.sendVersion++; target.error = '';
+      if (this.forwardAttempts.get(identity) === attempt) this.forwardAttempts.delete(identity);
+      if (this.value.forward === draft) this.closeForward();
+      return true;
+    } catch (error) {
+      if (this.owns(account, source, original) && this.owns(account, destination, target)) {
+        draft.error = `Пересылка не подтверждена. Проверьте чат перед повтором. ${String(error)}`;
+        target.error = draft.error;
+      }
+      return false;
+    } finally { attempt.busy = false; draft.busy = false; target.sending = false; this.notify(); }
   }
   async editMessage(account: string, chat: string, id: number, body: FormattedText) {
     const history = this.history(account, chat);

@@ -48,6 +48,7 @@
     toast = text; if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toast = '', 5000);
   }
+  function forward(message: Message) { client.beginForward(message); }
   function pin(message: Message) { void client.markMessage($view.account, $view.chat, message.id, { pinned: !message.pinned }); }
   function react(message: Message, emoji: string) { void client.markMessage($view.account, $view.chat, message.id, { emoji }); }
   async function chooseChat(id: string) { await client.selectChat(id); await tick(); composer?.focus(); }
@@ -112,7 +113,8 @@
   }
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      if (editTarget) editTarget = null;
+      if ($view.forward) client.closeForward();
+      else if (editTarget) editTarget = null;
       else if (deleteTarget) deleteTarget = null;
       else if (photo || $view.photoLoading) client.closePhoto();
       else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); }
@@ -188,7 +190,7 @@
       {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
       {#if history.loading}<div class="progress-line" role="status">Загрузка истории…</div>{/if}
       {#key scope($view.account, $view.chat)}
-        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} {edit} {pin} {react} {openLink} marking={history.marking} commonReactions={$view.commonReactions} canAct={!accountState?.failed && step === 'authorized'} canReply={canWrite} />
+        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} {edit} {pin} {react} {forward} {openLink} marking={history.marking} commonReactions={$view.commonReactions} canAct={!accountState?.failed && step === 'authorized'} canReply={canWrite} />
       {/key}
       {#if history.reply}<div class="reply-draft"><span><strong>Ответ · {history.reply.sender}</strong><small>{history.reply.summary || history.reply.attachment || 'Сообщение'}</small></span><button on:click={() => client.replyTo(null)} aria-label="Отменить ответ">×</button></div>{/if}
       <div class="upload-draft" aria-label="Вложения черновика">
@@ -226,4 +228,8 @@
 
 {#if editTarget}
   <dialog use:dialog class="modal edit-modal" aria-labelledby="edit-title" on:cancel={() => editTarget = null}><h2 id="edit-title">Изменить сообщение</h2><form on:submit|preventDefault={confirmEdit}><label for="edit-message">Текст сообщения</label><TextEditor id="edit-message" bind:element={editEditor} value={editTarget.body} change={(body) => { if (editTarget) editTarget = { ...editTarget, body }; }} />{#if editHistory?.error}<p role="alert">{editHistory.error}</p>{/if}<div class="dialog-actions"><button type="button" on:click={() => editTarget = null}>Отмена</button><button class="primary" disabled={editHistory?.editing.has(editTarget.message.id) || !editTarget.body.text.trim()}>Сохранить изменения</button></div></form></dialog>
+{/if}
+
+{#if $view.forward}
+  <dialog use:dialog class="modal forward-modal" aria-labelledby="forward-title" on:cancel={() => client.closeForward()}><h2 id="forward-title">Переслать сообщение</h2><p class="forward-summary">{$view.forward.message.sender}: {$view.forward.message.summary}</p><form on:submit|preventDefault={() => client.forwardTo()}><label for="forward-destination">Получатель</label><select id="forward-destination" bind:value={$view.forward.destination} disabled={$view.forward.busy} required><option value="" disabled>Выберите чат</option>{#each ($view.accountStates.get($view.forward.account)?.chats ?? []).filter((chat) => chat.can_write && !chat.forum) as destination}<option value={destination.id}>{destination.title}{destination.archived ? ' · Архив' : ''}</option>{/each}</select><p class="muted">Для чатов с темами пересылка пока недоступна.</p>{#if $view.forward.error}<p role="alert">{$view.forward.error}</p>{/if}<div class="dialog-actions"><button type="button" on:click={() => client.closeForward()}>{$view.forward.busy ? 'Закрыть' : 'Отмена'}</button><button type="submit" class="primary" disabled={$view.forward.busy || !$view.forward.destination || $view.connecting || !!accountState?.failed}>{$view.forward.busy ? 'Пересылка…' : 'Переслать'}</button></div></form></dialog>
 {/if}
