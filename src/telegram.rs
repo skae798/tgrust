@@ -3371,6 +3371,20 @@ impl Telegram {
         id: i32,
         destination: crate::model::Conversation,
     ) -> Result<Message> {
+        self.forward_message_with_random_id(source, id, destination, None)
+            .await
+    }
+
+    /// An explicit ID lets the Preview retry one forwarding intent. `None`
+    /// retains the legacy caller's freshly generated IDs.
+    pub async fn forward_message_with_random_id(
+        &self,
+        source: i64,
+        id: i32,
+        destination: crate::model::Conversation,
+        random_id: Option<i64>,
+    ) -> Result<Message> {
+        ensure!(random_id != Some(0), "Некорректный идентификатор пересылки");
         let self_id = self.self_id().await?;
         let profile = self.profile().await;
         let profile = profile.as_deref();
@@ -3381,10 +3395,25 @@ impl Telegram {
             .await?
             .context("Сообщение больше недоступно")?;
         ensure!(can_forward(&original), "Это сообщение нельзя переслать");
-        let message = self
-            .client
-            .forward_messages_to_topic(destination_peer, destination.topic, &[id], source)
-            .await?
+        let forwarded = match random_id {
+            Some(random_id) => {
+                self.client
+                    .forward_messages_to_topic_with_ids(
+                        destination_peer,
+                        destination.topic,
+                        &[id],
+                        source,
+                        &[random_id],
+                    )
+                    .await?
+            }
+            None => {
+                self.client
+                    .forward_messages_to_topic(destination_peer, destination.topic, &[id], source)
+                    .await?
+            }
+        };
+        let message = forwarded
             .into_iter()
             .next()
             .flatten()

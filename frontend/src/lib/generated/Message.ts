@@ -3,4 +3,4 @@ import type { Reaction } from "./Reaction";
 import type { TextLink } from "./TextLink";
 import type { TextSpan } from "./TextSpan";
 
-export type Message = { id: number, sender: string, text: string, summary: string, spans: Array<TextSpan>, links: Array<TextLink>, timestamp: number, outgoing: boolean, attachment: string | null, photo: boolean, spoiler: boolean, ephemeral: boolean, reply_to: number | null, edited: boolean, pinned: boolean, reactions: Array<Reaction>, can_edit: boolean, can_delete: boolean, can_reply: boolean, can_forward: boolean, topic: number | null, album: string | null, };
+export type Message = { id: number, sender: string, text: string, summary: string, spans: Array<TextSpan>, links: Array<TextLink>, timestamp: number, outgoing: boolean, attachment: string | null, photo: boolean, spoiler: boolean, ephemeral: boolean, reply_to: number | null, edited: boolean, pinned: boolean, forwarded: boolean, reactions: Array<Reaction>, can_edit: boolean, can_delete: boolean, can_reply: boolean, can_forward: boolean, topic: number | null, album: string | null, };

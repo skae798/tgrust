@@ -1,6 +1,126 @@
 use super::*;
 
 impl Service {
+    pub async fn forward_message(
+        &self,
+        key: &str,
+        source: i64,
+        id: i32,
+        destination: i64,
+        nonce: String,
+    ) -> Result<api::Response> {
+        ensure!(id > 0, "Некорректное сообщение");
+        let random_id: i64 = nonce
+            .parse()
+            .ok()
+            .filter(|id: &i64| *id != 0 && id.to_string() == nonce)
+            .context("Некорректный идентификатор пересылки")?;
+        let session = self.authorized(key).await?;
+        let _sending = session.send.lock().await;
+        let original = self.message(key, source, id).await?;
+        ensure!(
+            original.can_forward && !original.ephemeral,
+            "Это сообщение нельзя переслать"
+        );
+        let message = match &session.backend {
+            Backend::Telegram(client) => {
+                ensure!(
+                    client
+                        .chats()
+                        .await?
+                        .iter()
+                        .any(|chat| chat.id == destination && chat.can_write && !chat.forum),
+                    "Выберите доступный чат без тем"
+                );
+                client
+                    .forward_message_with_random_id(
+                        source,
+                        id,
+                        model::Conversation {
+                            chat: destination,
+                            topic: None,
+                        },
+                        Some(random_id),
+                    )
+                    .await?
+            }
+            Backend::Demo(demo) => {
+                ensure!(
+                    demo::chats()
+                        .iter()
+                        .any(|chat| chat.id == destination && chat.can_write && !chat.forum),
+                    "Выберите доступный чат без тем"
+                );
+                let mut demo = demo.lock().await;
+                let original = demo
+                    .history
+                    .get(&source)
+                    .and_then(|h| h.get(&id))
+                    .context("Сообщение больше недоступно")?;
+                ensure!(
+                    original.can_forward && !original.ephemeral,
+                    "Это сообщение нельзя переслать"
+                );
+                let identity = (destination, random_id);
+                if let Some(sent) = demo.sent.get(&identity) {
+                    ensure!(
+                        demo.forwarded.get(&identity) == Some(&(source, id)),
+                        "Идентификатор отправки уже использован"
+                    );
+                    sent.clone()
+                } else {
+                    ensure!(demo.forwarded.len() < 128, "Достигнут лимит демопересылок");
+                    let mut message = original.clone();
+                    demo.next += 1;
+                    message.id = demo.next;
+                    message.timestamp = demo::now();
+                    message.topic = None;
+                    message.sender = demo::OWN_NAME.into();
+                    message.sender_peer = None;
+                    message.self_authored = true;
+                    message.outgoing = true;
+                    message.reply_to = None;
+                    message.reply_preview = None;
+                    message.forwarded = true;
+                    message.pinned = false;
+                    message.reactions.clear();
+                    message.edited = false;
+                    message.album = None;
+                    message.can_edit = false;
+                    message.can_delete = true;
+                    message.can_reply = true;
+                    message.can_moderate_sender = false;
+                    message.can_close_poll = false;
+                    message.bot_markup = None;
+                    if let Some((_, upload)) = demo
+                        .attachments
+                        .get(&id)
+                        .filter(|(owner, _)| *owner == source)
+                        .cloned()
+                    {
+                        demo.attachments.insert(message.id, (destination, upload));
+                    }
+                    demo.history
+                        .entry(destination)
+                        .or_default()
+                        .insert(message.id, message.clone());
+                    demo.sent.insert(identity, message.clone());
+                    demo.forwarded.insert(identity, (source, id));
+                    demo.trim_attachments();
+                    message
+                }
+            }
+        };
+        Ok(api::Response::Forwarded {
+            account: key.into(),
+            source: source.to_string(),
+            original: id,
+            destination: destination.to_string(),
+            nonce,
+            message: message.into(),
+        })
+    }
+
     pub async fn set_message_pinned(
         &self,
         key: &str,
@@ -187,6 +307,142 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn forwarding_rechecks_source_and_destination_and_keeps_ids_bytes_and_account_scope() {
+        let service = Service::new(true);
+        service.connect("demo").await.unwrap();
+        service.connect("demo-work").await.unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"Synthetic immutable forwarding bytes").unwrap();
+        let owner = service.upload_owner("demo", 1).await.unwrap();
+        let upload = service
+            .uploads
+            .begin(owner, "source".into())
+            .unwrap()
+            .load(vec![file.path().to_owned()], api::UploadKind::File)
+            .await
+            .unwrap();
+        let body = api::Submission {
+            text: "Synthetic original".into(),
+            spans: vec![],
+            nonces: vec!["650".into()],
+            uploads: vec![upload[0].token.clone()],
+            reply_to: None,
+        };
+        let api::Response::Sent { messages, .. } = service.send("demo", 1, body).await.unwrap()
+        else {
+            panic!()
+        };
+        let id = messages[0].id;
+        let api::Response::Forwarded {
+            message: first,
+            source,
+            destination,
+            nonce,
+            ..
+        } = service
+            .forward_message("demo", 1, id, 2, "651".into())
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(first.forwarded && !first.can_edit);
+        assert_eq!(
+            (source.as_str(), destination.as_str(), nonce.as_str()),
+            ("1", "2", "651")
+        );
+        assert_eq!(first.text, messages[0].text);
+        assert!(first.attachment.is_some());
+        service.demo_disconnect("demo").await.unwrap();
+        service.connect("demo").await.unwrap();
+        let api::Response::Forwarded { message: retry, .. } = service
+            .forward_message("demo", 1, id, 2, "651".into())
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(first.id, retry.id);
+        assert!(
+            service
+                .forward_message("demo-work", 1, id, 2, "651".into())
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .forward_message("demo", 2, id, 1, "652".into())
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .forward_message("demo", 2, first.id, 2, "651".into())
+                .await
+                .is_err()
+        ); // nonce cannot be rebound
+        for nonce in ["0", "01", "9223372036854775808"] {
+            assert!(
+                service
+                    .forward_message("demo", 1, id, 2, nonce.into())
+                    .await
+                    .is_err()
+            );
+        }
+        for chat in demo::chats()
+            .into_iter()
+            .filter(|c| !c.can_write || c.forum)
+        {
+            assert!(
+                service
+                    .forward_message("demo", 1, id, chat.id, "652".into())
+                    .await
+                    .is_err()
+            );
+        }
+        let saved = file.path().with_extension("forwarded");
+        service
+            .save("demo", 2, first.id, saved.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&saved).unwrap(),
+            b"Synthetic immutable forwarding bytes"
+        );
+        std::fs::remove_file(saved).unwrap();
+        for nonce in 700..734 {
+            service
+                .forward_message("demo", 1, id, 2, nonce.to_string())
+                .await
+                .unwrap();
+        }
+        let session = service.authorized("demo").await.unwrap();
+        let Backend::Demo(demo) = &session.backend else {
+            panic!()
+        };
+        {
+            let demo = demo.lock().await;
+            assert!(demo.attachments.len() <= 32);
+            assert!(demo.history[&1][&id].attachment.is_none());
+            assert!(demo.sent[&(1, 650)].attachment.is_none());
+        }
+        for ephemeral in [true, false] {
+            {
+                let mut demo = demo.lock().await;
+                let message = demo.history.get_mut(&1).unwrap().get_mut(&id).unwrap();
+                message.ephemeral = ephemeral;
+                message.can_forward = ephemeral;
+            }
+            assert!(
+                service
+                    .forward_message("demo", 1, id, 2, "651".into())
+                    .await
+                    .is_err()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn pin_and_emoji_reactions_are_scoped_serialized_and_preserve_retry_metadata() {
