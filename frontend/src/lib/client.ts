@@ -18,6 +18,10 @@ export interface History {
   sendVersion: number;
   draft: string;
   draftVersion: number;
+  reply: Message | null;
+  replyVersion: number;
+  deleted: Set<number>;
+  deleting: Set<number>;
   sending: boolean;
   uploads: PreparedUpload[];
   uploadVersion: number;
@@ -39,12 +43,15 @@ export interface View {
   initialized: boolean;
   error: string;
   hasCredentials: boolean;
+  photo: { token: string; name: string } | null;
+  photoLoading: boolean;
 }
 
 export class Client {
-  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, initialized: false, error: '', hasCredentials: false };
+  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, initialized: false, error: '', hasCredentials: false, photo: null, photoLoading: false };
   readonly store = writable(this.value);
   private selection = 0;
+  private previewGeneration = 0;
   private refreshing = new Set<string>();
   private dirty = new Set<string>();
   constructor(readonly transport: Transport, readonly nonce = () => {
@@ -56,7 +63,7 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, draft: '', draftVersion: 0, sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
+      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, draft: '', draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
@@ -73,6 +80,7 @@ export class Client {
     } catch (error) { this.value.initialized = true; this.value.error = String(error); this.notify(); }
   }
   async connect(account: string) {
+    this.closePhoto();
     const selected = ++this.selection;
     this.value.account = account; this.value.chat = ''; this.value.connecting = true; this.value.error = ''; this.notify();
     try {
@@ -105,6 +113,7 @@ export class Client {
     }
   }
   async selectChat(chat: string) {
+    this.closePhoto();
     this.value.chat = chat; this.notify();
     await this.load(this.value.account, chat);
   }
@@ -122,7 +131,7 @@ export class Client {
       const response = await this.transport.call({ kind: 'history', account, chat, before });
       if (response.kind !== 'history' || response.account !== account || response.chat !== chat || generation !== history.refresh) return;
       if (older) {
-        for (const message of response.messages) if (!history.messages.has(message.id)) history.messages.set(message.id, message);
+        for (const message of response.messages) if (!history.deleted.has(message.id) && !history.messages.has(message.id)) history.messages.set(message.id, message);
       } else {
         const oldest = response.messages[0]?.id;
         const newest = response.messages.at(-1)?.id;
@@ -130,7 +139,7 @@ export class Client {
         const retained = new Map([...history.messages].filter(([id]) =>
           (keepOlder && oldest !== undefined && id < oldest) ||
           (history.sendVersion !== sendVersion && (through === null || id > through) && (newest === undefined || id > newest))));
-        for (const message of response.messages) retained.set(message.id, message);
+        for (const message of response.messages) if (!history.deleted.has(message.id)) retained.set(message.id, message);
         history.messages = retained;
       }
       history.hasOlder = response.has_older;
@@ -140,6 +149,41 @@ export class Client {
   setDraft(text: string) {
     const history = this.history(this.value.account, this.value.chat);
     history.draft = text; history.draftVersion++; this.notify();
+  }
+  closePhoto() {
+    this.previewGeneration++; this.value.photo = null; this.value.photoLoading = false; this.notify();
+  }
+  async preview(message: Message) {
+    const { account, chat } = this.value;
+    const generation = ++this.previewGeneration;
+    this.value.photoLoading = true; this.notify();
+    try {
+      const response = await this.transport.call({ kind: 'preview', account, chat, message: message.id });
+      if (response.kind !== 'preview') throw new Error('Некорректный ответ предпросмотра');
+      if (generation === this.previewGeneration && this.value.account === account && this.value.chat === chat) {
+        this.value.photo = { token: response.token, name: message.attachment ?? 'Фото' };
+      }
+    } catch (error) {
+      if (generation === this.previewGeneration && this.value.account === account && this.value.chat === chat) this.history(account, chat).error = String(error);
+    } finally { if (generation === this.previewGeneration) this.value.photoLoading = false; this.notify(); }
+  }
+  replyTo(message: Message | null) {
+    const history = this.history(this.value.account, this.value.chat);
+    if (message && (!message.can_reply || history.deleted.has(message.id))) return;
+    history.reply = message; history.replyVersion++; this.notify();
+  }
+  async deleteMessage(account: string, chat: string, id: number) {
+    const history = this.history(account, chat);
+    if (history.deleting.has(id)) return false;
+    history.deleting.add(id); history.error = ''; this.notify();
+    try {
+      const response = await this.transport.call({ kind: 'delete_message', account, chat, message: id });
+      if (response.kind !== 'deleted' || response.account !== account || response.chat !== chat || response.message !== id) throw new Error('Некорректный ответ удаления');
+      history.deleted.add(id); history.messages.delete(id);
+      if (history.reply?.id === id) { history.reply = null; history.replyVersion++; }
+      return true;
+    } catch (error) { history.error = String(error); return false; }
+    finally { history.deleting.delete(id); this.notify(); }
   }
   private async releaseUploads(account: string, chat: string, tokens: string[]) {
     if (!tokens.length) return;
@@ -194,9 +238,10 @@ export class Client {
     if (history.sending || history.preparing || (!history.draft.trim() && !history.uploads.length)) return;
     const text = history.draft;
     const draftVersion = history.draftVersion;
+    const reply = history.reply; const replyVersion = history.replyVersion;
     const uploadVersion = history.uploadVersion;
     const files = [...history.uploads];
-    const identity = JSON.stringify([text, files.map((file) => file.identity), null]);
+    const identity = JSON.stringify([text, files.map((file) => file.identity), reply?.id ?? null]);
     let attempt = history.attempt?.identity === identity ? history.attempt : undefined;
     if (!attempt) {
       const nonces: string[] = [];
@@ -206,12 +251,13 @@ export class Client {
     }
     history.attempt = attempt; history.sending = true; history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'send', account, chat, submission: { text, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: null } });
+      const response = await this.transport.call({ kind: 'send', account, chat, submission: { text, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
       if (response.kind !== 'sent' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ отправки');
-      for (const message of response.messages) history.messages.set(message.id, message);
+      for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, message);
       history.sendVersion++;
       if (history.draftVersion === draftVersion) { history.draft = ''; history.draftVersion++; }
       if (history.uploadVersion === uploadVersion) { history.uploads = []; history.uploadVersion++; }
+      if (history.replyVersion === replyVersion) { history.reply = null; history.replyVersion++; }
       history.attempt = undefined;
       await this.releaseUploads(account, chat, files.filter((file) => !history.uploads.some((current) => current.token === file.token)).map((file) => file.token));
     } catch (error) { history.error = String(error); }

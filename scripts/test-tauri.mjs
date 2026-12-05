@@ -35,6 +35,7 @@ const script = (source, args = []) => command('POST', `/session/${session}/execu
 const click = (selector) => script('const node=document.querySelector(arguments[0]); if(!node) return false; node.click(); return true;', [selector]);
 const input = (selector, text) => script('const node=document.querySelector(arguments[0]); if(!node) return false; node.value=arguments[1]; node.dispatchEvent(new Event("input",{bubbles:true})); return true;', [selector, text]);
 const text = () => script('return document.body.innerText;');
+const keys = (...values) => command('POST', `/session/${session}/actions`, { actions: [{ type: 'key', id: 'keyboard', actions: values.flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] });
 async function nativePicker(title, paths, saveMode = false) {
   const dialog = await until(() => {
     const found = spawnSync('xdotool', ['search', '--onlyvisible', '--name', title], { encoding: 'utf8' });
@@ -74,6 +75,33 @@ try {
   await script('document.querySelector(".composer").requestSubmit();');
   await until(async () => (await text()).includes('<img src=x'), 'Literal message text did not render');
   assert.equal(await script('return window.__unsafe_message === true || document.querySelector(".message-text img") !== null;'), false);
+  // Real message menus, keyboard focus, reply drafts and confirmed deletion.
+  const sourceId = await script('const source=[...document.querySelectorAll(".message")].find(n=>n.textContent.includes("Synthetic Tauri smoke message"));source.querySelector("summary").focus();return source.dataset.messageId;');
+  await keys('\uE007');
+  await until(() => script('return !!document.querySelector(".message-menu[open]");'), 'Enter did not open the message menu');
+  await keys('\uE00C');
+  assert.equal(await script('return !document.querySelector(".message-menu[open]") && document.activeElement.matches(".message-menu summary") && !!document.querySelector(".chat-button.selected");'), true, 'Escape did not close the menu and retain its focus/chat');
+  await script('const source=document.querySelector(`[data-message-id="${arguments[0]}"]`);source.querySelector("summary").click();[...source.querySelectorAll(".message-menu button")].find(n=>n.textContent==="Ответить").click();', [sourceId]);
+  await until(() => script('return document.querySelector(".reply-draft")?.textContent.includes("Synthetic Tauri smoke message");'), 'Reply draft did not appear');
+  await script('document.querySelectorAll(".chat-button")[1].click();');
+  await until(() => script('return !document.querySelector(".reply-draft");'), 'Other chat inherited a reply');
+  await script('document.querySelectorAll(".chat-button")[0].click();');
+  await until(() => script('return document.querySelector(".reply-draft")?.textContent.includes("Synthetic Tauri smoke message");'), 'Reply draft was lost after switching chats');
+  await input('#message', 'Synthetic reply smoke'); await script('document.querySelector(".composer").requestSubmit();');
+  const replyId = await until(() => script('const message=[...document.querySelectorAll(".message")].find(n=>n.querySelector(".message-text")?.textContent === "Synthetic reply smoke");return message?.querySelector(".reply-hint")?.textContent.includes(arguments[0]) && message.dataset.messageId;', [sourceId]), 'Reply did not send through IPC');
+  await until(() => script('return !document.querySelector(".reply-draft");'), 'Acknowledged reply did not clear its own draft');
+  const openDelete = () => script('const source=document.querySelector(`[data-message-id="${arguments[0]}"]`);source.querySelector("summary").click();[...source.querySelectorAll(".message-menu button")].find(n=>n.textContent.includes("Удалить")).click();', [replyId]);
+  await input('#message', 'Draft survives deletion'); await openDelete();
+  await until(() => script('return !!document.querySelector("#delete-title");'), 'Delete confirmation did not open');
+  await screenshot('tauri-delete-confirmation.png');
+  await script('[...document.querySelectorAll("dialog button")].find(n=>n.textContent === "Отмена").click();');
+  assert.equal(await script('return !!document.querySelector(`[data-message-id="${arguments[0]}"]`);', [replyId]), true, 'Cancel deleted a message');
+  await openDelete(); await script('[...document.querySelectorAll("dialog button")].find(n=>n.textContent === "Удалить для всех").click();');
+  await until(() => script('return !document.querySelector("#delete-title") && !document.querySelector(`[data-message-id="${arguments[0]}"]`);', [replyId]), 'Confirmed deletion did not finish');
+  await click('.refresh');
+  await until(() => script('return !document.querySelector(".refresh").disabled;'), 'History refresh after deletion did not finish');
+  assert.equal(await script('return !!document.querySelector(`[data-message-id="${arguments[0]}"]`);', [replyId]), false, 'Refresh resurrected a deleted message');
+  assert.equal(await script('return document.querySelector("#message").value;'), 'Draft survives deletion');
   // Drafts survive chat and account switching.
   await input('#message', 'Draft retained in first chat');
   const firstId = await script('return document.querySelector(".chat-button.selected").getAttribute("aria-current");');
@@ -162,7 +190,7 @@ try {
   await click('.chat-button');
   await until(() => script('return document.querySelector("#message")?.value === "";'), 'Other account inherited a draft');
   assert(!(await text()).includes('Synthetic Tauri smoke message'), 'Other account inherited sent messages');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'reply draft/send', 'cancel/confirm deletion', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

@@ -140,3 +140,90 @@ describe('immutable attachment drafts and retries', () => {
     expect(client.history('demo', '1').uploads.map((file) => file.token)).toEqual(['new']);
   });
 });
+
+
+describe('reply drafts and confirmed deletion', () => {
+  it('preserves a newer reply and routes a late acknowledgement to its original chat', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    client.replyTo(message(10)); client.setDraft('reply body');
+    const sending = client.send();
+    const request = pending[0].request; if (request.kind !== 'send') throw new Error('Unexpected request');
+    expect(request.submission.reply_to).toBe(10);
+    client.replyTo(message(11)); client.setDraft('new reply body');
+    client.value.chat = '2'; client.replyTo(message(20));
+    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [{ ...message(100), reply_to: 10 }] }); await sending;
+    expect(client.history('demo', '1').reply?.id).toBe(11);
+    expect(client.history('demo', '1').draft).toBe('new reply body');
+    expect(client.history('demo', '2').reply?.id).toBe(20);
+    expect(client.history('demo', '2').messages.size).toBe(0);
+  });
+  it('retains IDs on a reply retry and changes them when its source changes', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; client.replyTo(message(10)); client.setDraft('reply');
+    const first = client.send(); pending[0].result.reject(new Error('uncertain')); await first;
+    const retry = client.send(); expect(pending[1].request).toEqual(pending[0].request);
+    pending[1].result.reject(new Error('uncertain')); await retry;
+    client.replyTo(message(11)); const changed = client.send();
+    const a = pending[1].request; const b = pending[2].request;
+    if (a.kind !== 'send' || b.kind !== 'send') throw new Error('Unexpected request');
+    expect(b.submission.nonces).not.toEqual(a.submission.nonces);
+    expect(b.submission.reply_to).toBe(11);
+    pending[2].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await changed;
+    expect(client.history('demo', '1').reply).toBeNull();
+  });
+  it('does not resurrect a confirmed deletion through late history, pagination or send responses', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1');
+    history.messages = new Map([10, 11].map((id) => [id, message(id)])); history.hasOlder = true;
+    client.replyTo(message(10)); client.setDraft('still here');
+    const loading = client.load('demo', '1');
+    const removing = client.deleteMessage('demo', '1', 10);
+    client.value.account = 'demo-work'; client.value.chat = '2';
+    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: '1', message: 10 }); expect(await removing).toBe(true);
+    pending[0].result.resolve(page('1', [10, 11], true)); await loading;
+    expect(history.messages.has(10)).toBe(false); expect(history.reply).toBeNull(); expect(history.draft).toBe('still here');
+    const older = client.load('demo', '1', true); pending[2].result.resolve(page('1', [9, 10], false)); await older;
+    expect([...history.messages.keys()].sort((a, b) => a - b)).toEqual([9, 11]);
+    expect(client.history('demo-work', '2').deleted.size).toBe(0);
+    client.value.account = 'demo'; client.value.chat = '1';
+    const sending = client.send(); pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(10)] }); await sending;
+    expect(history.messages.has(10)).toBe(false);
+  });
+  it('rejects mismatched deletion acknowledgements and prevents duplicate requests', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10));
+    client.replyTo(message(10)); client.setDraft('kept');
+    const removing = client.deleteMessage('demo', '1', 10);
+    expect(await client.deleteMessage('demo', '1', 10)).toBe(false); expect(pending).toHaveLength(1);
+    pending[0].result.resolve({ kind: 'deleted', account: 'other', chat: '1', message: 10 }); expect(await removing).toBe(false);
+    expect(history.messages.has(10)).toBe(true); expect(history.reply?.id).toBe(10); expect(history.draft).toBe('kept'); expect(history.deleted.size).toBe(0);
+    const failed = client.deleteMessage('demo', '1', 10); pending[1].result.reject(new Error('permission changed')); expect(await failed).toBe(false);
+    expect(history.deleting.size).toBe(0); expect(history.messages.has(10)).toBe(true);
+  });
+});
+
+
+describe('scoped photo previews', () => {
+  it('does not open a late photo after changing chats and returning', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    const preview = client.preview(message(10));
+    const other = client.selectChat('2'); pending[1].result.resolve(page('2', [20])); await other;
+    const back = client.selectChat('1'); pending[2].result.resolve(page('1', [10])); await back;
+    pending[0].result.resolve({ kind: 'preview', token: 'obsolete' }); await preview;
+    expect(client.value.photo).toBeNull(); expect(client.value.photoLoading).toBe(false);
+  });
+  it('keeps the newest preview and ignores a late failure from the previous request', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    const first = client.preview(message(10)); const second = client.preview(message(11));
+    pending[1].result.resolve({ kind: 'preview', token: 'current' }); await second;
+    pending[0].result.reject(new Error('obsolete failure')); await first;
+    expect(client.value.photo?.token).toBe('current'); expect(client.history('demo', '1').error).toBe('');
+  });
+  it('lets Escape or account switching invalidate an outstanding preview', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    const preview = client.preview(message(10)); client.closePhoto();
+    pending[0].result.resolve({ kind: 'preview', token: 'cancelled' }); await preview;
+    expect(client.value.photo).toBeNull();
+    const next = client.preview(message(10)); const connecting = client.connect('demo-work');
+    pending[2].result.resolve({ kind: 'connection', account: 'demo-work', step: 'phone' }); await connecting;
+    pending[1].result.resolve({ kind: 'preview', token: 'other-account' }); await next;
+    expect(client.value.photo).toBeNull(); expect(client.value.photoLoading).toBe(false);
+  });
+});

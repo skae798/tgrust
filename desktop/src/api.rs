@@ -192,6 +192,11 @@ pub enum Request {
         chat: String,
         tokens: Vec<String>,
     },
+    DeleteMessage {
+        account: String,
+        chat: String,
+        message: i32,
+    },
     Save {
         account: String,
         chat: String,
@@ -239,6 +244,11 @@ pub enum Response {
         chat: String,
         files: Vec<PreparedUpload>,
         cancelled: bool,
+    },
+    Deleted {
+        account: String,
+        chat: String,
+        message: i32,
     },
     Saved {
         saved: bool,
