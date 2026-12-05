@@ -1,6 +1,7 @@
 mod api;
 mod media;
 mod service;
+mod uploads;
 
 use std::sync::Arc;
 
@@ -52,13 +53,70 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
         Request::Send {
             account,
             chat,
-            text,
-            nonce,
-            reply_to,
+            submission,
+        } => state.send(&account, chat_id(&chat)?, submission).await,
+        Request::ChooseUploads {
+            account,
+            chat,
+            request,
+            upload_kind,
         } => {
-            state
-                .send(&account, chat_id(&chat)?, text, &nonce, reply_to)
-                .await
+            let owner = state.upload_owner(&account, chat_id(&chat)?).await?;
+            let preparation = state.uploads.begin(owner, request)?;
+            let mut dialog = app.dialog().file().set_title(match upload_kind {
+                api::UploadKind::File => "Выберите файлы",
+                api::UploadKind::Photo => "Выберите фотографии",
+            });
+            if upload_kind == api::UploadKind::Photo {
+                dialog = dialog.add_filter(
+                    "Изображения",
+                    &[
+                        "jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "heif", "bmp", "tif",
+                        "tiff",
+                    ],
+                );
+            }
+            let (sender, selected) = tokio::sync::oneshot::channel();
+            dialog.pick_files(move |files| {
+                let _ = sender.send(files);
+            });
+            let selected = selected.await.context("Диалог выбора закрыт")?;
+            let (files, cancelled) = if let Some(files) = selected {
+                let paths = files
+                    .into_iter()
+                    .map(|file| {
+                        file.into_path()
+                            .map_err(|_| anyhow::anyhow!("Выберите локальные файлы"))
+                    })
+                    .collect::<Result<_>>()?;
+                (preparation.load(paths, upload_kind).await?, false)
+            } else {
+                (Vec::new(), true)
+            };
+            Ok(Response::Prepared {
+                account,
+                chat,
+                files,
+                cancelled,
+            })
+        }
+        Request::CancelUploadPreparation {
+            account,
+            chat,
+            request,
+        } => {
+            let owner = state.upload_owner(&account, chat_id(&chat)?).await?;
+            state.uploads.cancel(&owner, &request);
+            Ok(Response::Done)
+        }
+        Request::ReleaseUploads {
+            account,
+            chat,
+            tokens,
+        } => {
+            let owner = state.upload_owner(&account, chat_id(&chat)?).await?;
+            state.uploads.release(&owner, &tokens)?;
+            Ok(Response::Done)
         }
         Request::Save {
             account,
@@ -68,13 +126,16 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             let chat = chat_id(&chat)?;
             let name = state.attachment_name(&account, chat, message).await?;
             // This dialog is invoked only by a user gesture. The network name is a suggestion.
-            let selected = app
-                .dialog()
+            let (sender, selected) = tokio::sync::oneshot::channel();
+            app.dialog()
                 .file()
                 .set_title("Сохранить вложение")
                 .set_file_name(tgrust::storage::attachment_name(&name, "Вложение"))
-                .blocking_save_file();
-            if let Some(selected) = selected {
+                .save_file(move |file| {
+                    let _ = sender.send(file);
+                });
+            if let Some(selected) = selected.await.context("Диалог сохранения закрыт")?
+            {
                 let path = selected
                     .into_path()
                     .map_err(|_| anyhow::anyhow!("Выберите локальный файл"))?;

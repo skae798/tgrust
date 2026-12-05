@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { Client, scope } from './lib/client';
   import { native, subscribe, imageUrl } from './lib/transport';
+  import type { UploadKind } from './lib/generated/UploadKind';
   import type { Message } from './lib/generated/Message';
   import History from './History.svelte';
 
@@ -53,6 +54,16 @@
     } catch (error) { notice(String(error)); }
     finally { working = false; }
   }
+  function chooseUploads(kind: UploadKind, event: MouseEvent) {
+    const menu = (event.currentTarget as HTMLElement).closest('details');
+    if (menu) menu.open = false;
+    void client.chooseUploads(kind);
+  }
+  function fileSize(size: number) {
+    const units = ['Б', 'КиБ', 'МиБ', 'ГиБ']; let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+    return `${new Intl.NumberFormat('ru', { maximumFractionDigits: unit ? 1 : 0 }).format(size)} ${units[unit]}`;
+  }
   async function login() { const value = loginValue; loginValue = ''; await client.login(value); }
   async function saveCredentials() {
     working = true;
@@ -76,6 +87,7 @@
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
       if (photo) photo = null;
+      else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); }
       else if (credentialsOpen) { credentialsOpen = false; apiHash = ''; }
       else if ($view.chat) { $view.chat = ''; client.notify(); void tick().then(() => sidebar?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus()); }
     }
@@ -136,10 +148,17 @@
       {#key scope($view.account, $view.chat)}
         <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} />
       {/key}
+      <div class="upload-draft" aria-label="Вложения черновика">
+        {#if history.preparing}<div class="upload-preparing" role="status">Подготовка файлов… <button on:click={() => client.cancelPreparation()}>Отменить</button></div>{/if}
+        {#each history.uploads as file, index (file.token)}
+          <div class="upload-chip"><span aria-hidden="true">{file.upload_kind === 'photo' ? '▧' : '↧'}</span><span class="upload-name">{file.name}<small>{file.upload_kind === 'photo' ? 'Фотография' : 'Исходный файл'} · {fileSize(file.size)}</small></span><button type="button" aria-label={`Переместить ${file.name} раньше`} disabled={index === 0} on:click={() => client.moveUpload(index, -1)}>‹</button><button type="button" aria-label={`Переместить ${file.name} позже`} disabled={index === history.uploads.length - 1} on:click={() => client.moveUpload(index, 1)}>›</button><button type="button" aria-label={`Удалить вложение ${file.name}`} on:click={() => client.removeUpload(index)}>×</button></div>
+        {/each}
+      </div>
       <form class="composer" on:submit|preventDefault={() => client.send()}>
+        <details class="attach-menu"><summary aria-label="Прикрепить вложения" title="Прикрепить вложения">＋</summary><div><button type="button" disabled={!canWrite || history.preparing} on:click={(event) => chooseUploads('file', event)}>Файлы…</button><button type="button" disabled={!canWrite || history.preparing} on:click={(event) => chooseUploads('photo', event)}>Фотографии…</button><small>Выберите до 10 файлов. Новый выбор заменит прежние вложения.</small></div></details>
         <label class="sr-only" for="message">Сообщение</label>
         <textarea id="message" bind:this={composer} value={history.draft} on:input={(event) => client.setDraft(event.currentTarget.value)} placeholder={canWrite ? 'Написать сообщение…' : chat.forum ? 'Темы форума пока доступны в GTK-клиенте' : 'В этом чате нельзя отправлять сообщения'} disabled={!canWrite} rows="2" on:keydown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void client.send(); } }}></textarea>
-        <button class="primary send" type="submit" disabled={!canWrite || history.sending || !history.draft.trim()} aria-label="Отправить сообщение">{history.sending ? '…' : '↑'}</button>
+        <button class="primary send" type="submit" disabled={!canWrite || history.sending || history.preparing || (!history.draft.trim() && !history.uploads.length)} aria-label="Отправить сообщение">{history.sending ? '…' : '↑'}</button>
         <small>{history.attempt && !history.sending ? 'При повторной отправке сохраняется идентификатор сообщения.' : 'Enter — отправить · Shift+Enter — новая строка'}</small>
       </form>
     {:else if step && step !== 'authorized'}

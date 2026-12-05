@@ -25,7 +25,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY -u GDK_BACKEND
     -u DBUS_SESSION_BUS_ADDRESS -u AT_SPI_BUS_ADDRESS -u TGRUST_API_ID -u TGRUST_API_HASH \
     HOME="$run/home" XDG_RUNTIME_DIR="$run" XDG_DATA_HOME="$run/data" \
     XDG_CONFIG_HOME="$run/config" XDG_CACHE_HOME="$run/cache" XDG_STATE_HOME="$run/state" \
-    GTK_A11Y=none GSETTINGS_BACKEND=memory GIO_USE_VFS=local LIBGL_ALWAYS_SOFTWARE=1 \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 GTK_A11Y=none GSETTINGS_BACKEND=memory GIO_USE_VFS=local LIBGL_ALWAYS_SOFTWARE=1 \
     GALLIUM_DRIVER=llvmpipe __GLX_VENDOR_LIBRARY_NAME=mesa \
     __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
     dbus-run-session -- bash -s -- "$root" "$binary" "$run" "$backend" <<'SESSION'

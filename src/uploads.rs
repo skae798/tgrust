@@ -29,6 +29,25 @@ pub struct Identity {
     digest: [u8; 32],
 }
 
+// Stable opaque retry identity for an immutable upload, independent of its IPC capability.
+impl std::fmt::Display for Identity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut digest = Sha256::new();
+        digest.update([match self.kind {
+            UploadKind::File => 0,
+            UploadKind::Photo => 1,
+        }]);
+        digest.update((self.name.len() as u64).to_le_bytes());
+        digest.update(self.name.as_bytes());
+        digest.update((self.size as u64).to_le_bytes());
+        digest.update(self.digest);
+        for byte in digest.finalize() {
+            write!(formatter, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
 impl PartialEq for Upload {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name

@@ -3,15 +3,16 @@ import { Client } from './client';
 import type { Transport } from './transport';
 import type { Request } from './generated/Request';
 import type { Response } from './generated/Response';
+import type { PreparedUpload } from './generated/PreparedUpload';
 import type { Message } from './generated/Message';
 
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Response => ({ kind: 'history', account: 'demo', chat, messages: ids.map((id) => message(id)), has_older: older, revision: '0' });
 function setup() {
   const pending: { request: Request; result: ReturnType<typeof deferred<Response>> }[] = [];
-  const transport: Transport = { call(request) { const result = deferred<Response>(); pending.push({ request, result }); return result.promise; } };
-  const client = new Client(transport, () => '42'); client.value.account = 'demo';
+  const transport: Transport = { call(request) { const result = deferred<Response>(); pending.push({ request, result }); if (request.kind === 'release_uploads' || request.kind === 'cancel_upload_preparation') result.resolve({ kind: 'done' }); return result.promise; } };
+  let nonce = 41n; const client = new Client(transport, () => `${++nonce}`); client.value.account = 'demo';
   return { client, pending };
 }
 
@@ -74,5 +75,68 @@ describe('account and conversation ownership', () => {
     expect([...history.messages.keys()]).toEqual([40]);
     const next = client.load('demo', '1'); pending[1].result.resolve(page('1', [90, 91], true)); await next;
     expect([...history.messages.keys()]).toEqual([90, 91]);
+  });
+});
+
+const upload = (token: string, identity = token): PreparedUpload => ({ token, identity, name: `${identity}.txt`, size: 16, upload_kind: 'file' });
+const prepared = (files: PreparedUpload[], cancelled = false): Response => ({ kind: 'prepared', account: 'demo', chat: '1', files, cancelled });
+
+describe('immutable attachment drafts and retries', () => {
+  it('routes late picker results to the original account/chat', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    const choosing = client.chooseUploads('file');
+    client.value.account = 'demo-work'; client.value.chat = '2';
+    pending[0].result.resolve(prepared([upload('a')])); await choosing;
+    expect(client.history('demo', '1').uploads.map((file) => file.token)).toEqual(['a']);
+    expect(client.history('demo-work', '2').uploads).toEqual([]);
+  });
+  it('keeps the existing attachment draft when the native picker is cancelled', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; client.history('demo', '1').uploads = [upload('old')];
+    const choosing = client.chooseUploads('photo'); pending[0].result.resolve(prepared([], true)); await choosing;
+    expect(client.history('demo', '1').uploads.map((file) => file.token)).toEqual(['old']);
+  });
+  it('releases cancelled preparation results without replacing a newer preparation', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    const old = client.chooseUploads('file'); client.cancelPreparation();
+    const current = client.chooseUploads('file');
+    pending[0].result.resolve(prepared([upload('obsolete')])); await old;
+    expect(client.history('demo', '1').preparing).toBe(true);
+    expect(pending.some((item) => item.request.kind === 'release_uploads' && item.request.tokens.includes('obsolete'))).toBe(true);
+    pending[2].result.resolve(prepared([upload('new')])); await current;
+    expect(client.history('demo', '1').uploads.map((file) => file.token)).toEqual(['new']);
+  });
+  it('retains album IDs for identical bytes reselected through new IPC tokens', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; client.setDraft('caption');
+    client.history('demo', '1').uploads = [upload('old-a', 'bytes-a'), upload('old-b', 'bytes-b')];
+    const first = client.send(); pending[0].result.reject(new Error('uncertain delivery')); await first;
+    const choosing = client.chooseUploads('file'); pending[1].result.resolve(prepared([upload('new-a', 'bytes-a'), upload('new-b', 'bytes-b')])); await choosing;
+    const second = client.send();
+    const firstRequest = pending[0].request; const secondRequest = pending[3].request;
+    expect(firstRequest.kind).toBe('send'); expect(secondRequest.kind).toBe('send');
+    if (firstRequest.kind !== 'send' || secondRequest.kind !== 'send') throw new Error('Unexpected request');
+    expect(secondRequest.submission.nonces).toEqual(firstRequest.submission.nonces);
+    expect(secondRequest.submission.uploads).toEqual(['new-a', 'new-b']);
+    expect(new Set(secondRequest.submission.nonces).size).toBe(2);
+    pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100), message(101)] }); await second;
+    expect(client.history('demo', '1').uploads).toEqual([]);
+  });
+  it('changes IDs when attachment order changes after uncertain delivery', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    client.history('demo', '1').uploads = [upload('a'), upload('b')];
+    const first = client.send(); pending[0].result.reject(new Error('uncertain')); await first;
+    client.moveUpload(0, 1); const second = client.send();
+    const firstRequest = pending[0].request; const secondRequest = pending[1].request;
+    if (firstRequest.kind !== 'send' || secondRequest.kind !== 'send') throw new Error('Unexpected request');
+    expect(secondRequest.submission.nonces).not.toEqual(firstRequest.submission.nonces);
+    expect(secondRequest.submission.uploads).toEqual(['b', 'a']);
+    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(102), message(103)] }); await second;
+  });
+  it('keeps a newer caption and attachment selection after an old send completes', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; client.setDraft('old caption'); client.history('demo', '1').uploads = [upload('old')];
+    const send = client.send(); client.setDraft('new caption'); const choosing = client.chooseUploads('file');
+    pending[1].result.resolve(prepared([upload('new')])); await choosing;
+    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await send;
+    expect(client.history('demo', '1').draft).toBe('new caption');
+    expect(client.history('demo', '1').uploads.map((file) => file.token)).toEqual(['new']);
   });
 });

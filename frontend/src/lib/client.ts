@@ -3,6 +3,8 @@ import type { Account } from './generated/Account';
 import type { Chat } from './generated/Chat';
 import type { Message } from './generated/Message';
 import type { LoginStep } from './generated/LoginStep';
+import type { PreparedUpload } from './generated/PreparedUpload';
+import type { UploadKind } from './generated/UploadKind';
 import type { CoreEvent } from './generated/CoreEvent';
 import type { Transport } from './transport';
 
@@ -17,7 +19,12 @@ export interface History {
   draft: string;
   draftVersion: number;
   sending: boolean;
-  attempt?: { nonce: string; text: string };
+  uploads: PreparedUpload[];
+  uploadVersion: number;
+  uploadGeneration: number;
+  preparing: boolean;
+  preparation?: string;
+  attempt?: { identity: string; nonces: string[] };
   error: string;
 }
 interface AccountState { chats: Chat[]; step: LoginStep; reconnecting: boolean }
@@ -49,7 +56,7 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, draft: '', draftVersion: 0, sending: false, error: '' };
+      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, draft: '', draftVersion: 0, sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
@@ -134,21 +141,79 @@ export class Client {
     const history = this.history(this.value.account, this.value.chat);
     history.draft = text; history.draftVersion++; this.notify();
   }
+  private async releaseUploads(account: string, chat: string, tokens: string[]) {
+    if (!tokens.length) return;
+    try { await this.transport.call({ kind: 'release_uploads', account, chat, tokens }); }
+    catch { this.history(account, chat).error = 'Не удалось освободить локальные вложения. Повторите выбор позже.'; this.notify(); }
+  }
+  async chooseUploads(uploadKind: UploadKind) {
+    const { account, chat } = this.value;
+    const history = this.history(account, chat);
+    if (history.preparing || !account || !chat) return;
+    const generation = ++history.uploadGeneration;
+    const request = `${this.nonce()}:${generation}`;
+    history.preparing = true; history.preparation = request; history.error = ''; this.notify();
+    try {
+      const response = await this.transport.call({ kind: 'choose_uploads', account, chat, request, upload_kind: uploadKind });
+      if (response.kind !== 'prepared' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ выбора вложений');
+      if (generation !== history.uploadGeneration) { await this.releaseUploads(account, chat, response.files.map((file) => file.token)); return; }
+      if (!response.cancelled) {
+        const previous = history.uploads;
+        history.uploads = response.files; history.uploadVersion++;
+        this.notify();
+        await this.releaseUploads(account, chat, previous.filter((file) => !response.files.some((current) => current.token === file.token)).map((file) => file.token));
+      }
+    } catch (error) { if (generation === history.uploadGeneration) history.error = String(error); }
+    finally { if (generation === history.uploadGeneration) { history.preparing = false; history.preparation = undefined; } this.notify(); }
+  }
+  cancelPreparation() {
+    const { account, chat } = this.value;
+    const history = this.history(account, chat);
+    const request = history.preparation;
+    history.uploadGeneration++; history.preparing = false; history.preparation = undefined;
+    if (request) void this.transport.call({ kind: 'cancel_upload_preparation', account, chat, request }).catch(() => {});
+    this.notify();
+  }
+  removeUpload(index: number) {
+    const { account, chat } = this.value;
+    const history = this.history(account, chat);
+    const file = history.uploads[index]; if (!file) return;
+    history.uploads = history.uploads.filter((_, current) => current !== index);
+    history.uploadVersion++; this.notify(); void this.releaseUploads(account, chat, [file.token]);
+  }
+  moveUpload(index: number, direction: number) {
+    const history = this.history(this.value.account, this.value.chat);
+    const target = index + direction;
+    if (target < 0 || target >= history.uploads.length) return;
+    const files = [...history.uploads]; [files[index], files[target]] = [files[target], files[index]];
+    history.uploads = files; history.uploadVersion++; this.notify();
+  }
   async send() {
     const { account, chat } = this.value;
     const history = this.history(account, chat);
-    if (history.sending || !history.draft.trim()) return;
+    if (history.sending || history.preparing || (!history.draft.trim() && !history.uploads.length)) return;
     const text = history.draft;
     const draftVersion = history.draftVersion;
-    const attempt = history.attempt?.text === text ? history.attempt : { text, nonce: this.nonce() };
+    const uploadVersion = history.uploadVersion;
+    const files = [...history.uploads];
+    const identity = JSON.stringify([text, files.map((file) => file.identity), null]);
+    let attempt = history.attempt?.identity === identity ? history.attempt : undefined;
+    if (!attempt) {
+      const nonces: string[] = [];
+      for (let tries = 0; nonces.length < Math.max(1, files.length) && tries < 128; tries++) { const nonce = this.nonce(); if (!nonces.includes(nonce)) nonces.push(nonce); }
+      if (nonces.length !== Math.max(1, files.length)) { history.error = 'Не удалось создать идентификаторы отправки'; this.notify(); return; }
+      attempt = { identity, nonces };
+    }
     history.attempt = attempt; history.sending = true; history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'send', account, chat, text, nonce: attempt.nonce, reply_to: null });
+      const response = await this.transport.call({ kind: 'send', account, chat, submission: { text, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: null } });
       if (response.kind !== 'sent' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ отправки');
       for (const message of response.messages) history.messages.set(message.id, message);
       history.sendVersion++;
       if (history.draftVersion === draftVersion) { history.draft = ''; history.draftVersion++; }
+      if (history.uploadVersion === uploadVersion) { history.uploads = []; history.uploadVersion++; }
       history.attempt = undefined;
+      await this.releaseUploads(account, chat, files.filter((file) => !history.uploads.some((current) => current.token === file.token)).map((file) => file.token));
     } catch (error) { history.error = String(error); }
     finally { history.sending = false; this.notify(); }
   }
