@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -14,6 +14,8 @@ use tokio::task::JoinHandle;
 use crate::api::{self, CoreEvent};
 use crate::media::MediaStore;
 
+mod actions;
+
 type Slot = Arc<OnceCell<Arc<Session>>>;
 
 pub struct Service {
@@ -28,7 +30,7 @@ pub struct Service {
 
 enum Backend {
     Telegram(Arc<Telegram>),
-    Demo(Mutex<Demo>),
+    Demo(Box<Mutex<Demo>>),
 }
 
 struct Demo {
@@ -36,6 +38,7 @@ struct Demo {
     sent: HashMap<(i64, i64), model::Message>,
     next: i32,
     attachments: BTreeMap<i32, (i64, model::Upload)>,
+    deleted: HashSet<(i64, i32)>,
 }
 
 pub struct Session {
@@ -166,12 +169,13 @@ impl Service {
                             )
                         })
                         .collect();
-                    Backend::Demo(Mutex::new(Demo {
+                    Backend::Demo(Box::new(Mutex::new(Demo {
                         history,
                         sent: HashMap::new(),
                         next: 10_000,
                         attachments: BTreeMap::new(),
-                    }))
+                        deleted: HashSet::new(),
+                    })))
                 } else {
                     let profile =
                         model::AccountProfile::parse(key).context("Некорректный аккаунт")?;
@@ -364,6 +368,9 @@ impl Service {
             "Повтор идентификатора в альбоме"
         );
         let _sending = session.send.lock().await;
+        if let Some(id) = reply_to {
+            ensure!(id > 0, "Некорректный источник ответа");
+        }
         let messages = match &session.backend {
             Backend::Telegram(client) => {
                 client
@@ -381,6 +388,19 @@ impl Service {
             }
             Backend::Demo(demo) => {
                 let mut demo = demo.lock().await;
+                if let Some(id) = reply_to
+                    && random_ids
+                        .iter()
+                        .any(|nonce| !demo.sent.contains_key(&(chat, *nonce)))
+                {
+                    ensure!(
+                        demo.history
+                            .get(&chat)
+                            .and_then(|history| history.get(&id))
+                            .is_some_and(|message| message.can_reply),
+                        "На это сообщение нельзя ответить"
+                    );
+                }
                 let album = (uploads.len() > 1).then_some(i64::from(demo.next + 1));
                 let mut messages = Vec::with_capacity(random_ids.len());
                 for (index, random_id) in random_ids.into_iter().enumerate() {

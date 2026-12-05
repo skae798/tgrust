@@ -6,9 +6,12 @@
   export let messages: Message[] = [];
   export let hasOlder = false;
   export let paging = false;
+  export let canReply = true;
   export let loadOlder: () => Promise<void>;
   export let save: (message: Message) => void;
   export let preview: (message: Message) => void;
+  export let reply: (message: Message) => void;
+  export let remove: (message: Message) => void;
   let viewport: HTMLDivElement;
   let atBottom = true;
   let previousFirst: number | undefined;
@@ -62,8 +65,8 @@
       {@const message = messages[item.index]}
       {#if message}
         <div class="message-row" data-index={item.index} use:measure style:transform={`translateY(${item.start}px)`}>
-          <article class:outgoing={message.outgoing} class="message" aria-label={`${message.sender}, ${time(message.timestamp)}`}>
-            <div class="message-meta"><strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}</div>
+          <article class:outgoing={message.outgoing} class="message" data-message-id={message.id} aria-label={`${message.sender}, ${time(message.timestamp)}`}>
+            <div class="message-meta"><strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}{#if (canReply && message.can_reply) || message.can_delete}<details class="message-menu"><summary aria-label={`Действия с сообщением ${message.id}`}>⋯</summary><div>{#if canReply && message.can_reply}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; reply(message); }}>Ответить</button>{/if}{#if message.can_delete}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; remove(message); }}>Удалить…</button>{/if}</div></details>{/if}</div>
             {#if message.reply_to}<div class="reply-hint">Ответ на сообщение #{message.reply_to}</div>{/if}
             <p class="message-text" dir="auto">{message.text}</p>
             {#if message.attachment}

@@ -145,6 +145,15 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
                 Ok(Response::Saved { saved: false })
             }
         }
+        Request::DeleteMessage {
+            account,
+            chat,
+            message,
+        } => {
+            state
+                .delete_message(&account, chat_id(&chat)?, message)
+                .await
+        }
         Request::Preview {
             account,
             chat,

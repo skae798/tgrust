@@ -17,8 +17,9 @@
   let working = false;
   let toast = '';
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
-  let photo: string | null = null;
-  let photoName = '';
+  $: photo = $view.photo ? imageUrl($view.photo.token) : null;
+  $: photoName = $view.photo?.name ?? '';
+  let deleteTarget: { account: string; chat: string; message: Message } | null = null;
   let composer: HTMLTextAreaElement;
   let search: HTMLInputElement;
   let sidebar: HTMLElement;
@@ -28,6 +29,7 @@
   $: chat = accountState?.chats.find((chat) => chat.id === $view.chat);
   $: history = $view.chat ? client.history($view.account, $view.chat) : undefined;
   $: messages = history ? [...history.messages.values()].sort((a, b) => a.id - b.id) : [];
+  $: deleteHistory = deleteTarget ? $view.histories.get(scope(deleteTarget.account, deleteTarget.chat)) : undefined;
   $: step = accountState?.step;
   $: canWrite = !!chat?.can_write && !chat?.forum;
 
@@ -45,14 +47,13 @@
     } catch (error) { notice(String(error)); }
     finally { working = false; }
   }
-  async function preview(message: Message) {
-    const account = $view.account; const chat = $view.chat;
-    working = true;
-    try {
-      const response = await native.call({ kind: 'preview', account, chat, message: message.id });
-      if (response.kind === 'preview') { photo = imageUrl(response.token); photoName = message.attachment ?? 'Фото'; }
-    } catch (error) { notice(String(error)); }
-    finally { working = false; }
+  async function preview(message: Message) { await client.preview(message); }
+  function reply(message: Message) { if (!canWrite) return; client.replyTo(message); composer?.focus(); }
+  function remove(message: Message) { deleteTarget = { account: $view.account, chat: $view.chat, message }; }
+  async function confirmDelete() {
+    const target = deleteTarget; if (!target) return;
+    const removed = await client.deleteMessage(target.account, target.chat, target.message.id);
+    if (removed && deleteTarget === target) deleteTarget = null;
   }
   function chooseUploads(kind: UploadKind, event: MouseEvent) {
     const menu = (event.currentTarget as HTMLElement).closest('details');
@@ -86,8 +87,9 @@
   }
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      if (photo) photo = null;
-      else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); }
+      if (deleteTarget) deleteTarget = null;
+      else if (photo || $view.photoLoading) client.closePhoto();
+      else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); }
       else if (credentialsOpen) { credentialsOpen = false; apiHash = ''; }
       else if ($view.chat) { $view.chat = ''; client.notify(); void tick().then(() => sidebar?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus()); }
     }
@@ -103,7 +105,7 @@
   function dialog(node: HTMLDialogElement) {
     const previous = document.activeElement as HTMLElement | null;
     node.showModal();
-    return { destroy() { node.close(); previous?.focus(); } };
+    return { destroy() { node.close(); if (previous?.isConnected) previous.focus(); else composer?.focus(); } };
   }
   onMount(() => {
     let disposed = false; let unlisten: (() => void) | undefined;
@@ -146,8 +148,9 @@
       {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
       {#if history.loading}<div class="progress-line" role="status">Загрузка истории…</div>{/if}
       {#key scope($view.account, $view.chat)}
-        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} />
+        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} canReply={canWrite} />
       {/key}
+      {#if history.reply}<div class="reply-draft"><span><strong>Ответ · {history.reply.sender}</strong><small>{history.reply.text || history.reply.attachment || 'Сообщение'}</small></span><button on:click={() => client.replyTo(null)} aria-label="Отменить ответ">×</button></div>{/if}
       <div class="upload-draft" aria-label="Вложения черновика">
         {#if history.preparing}<div class="upload-preparing" role="status">Подготовка файлов… <button on:click={() => client.cancelPreparation()}>Отменить</button></div>{/if}
         {#each history.uploads as file, index (file.token)}
@@ -169,10 +172,14 @@
   </main>
 </div>
 {#if toast}<div role="status" class="toast">{toast}</div>{/if}
-{#if working}<div class="activity" role="status">Обработка…</div>{/if}
+{#if working || $view.photoLoading}<div class="activity" role="status">Обработка…</div>{/if}
 {#if credentialsOpen}
   <dialog use:dialog class="modal" aria-labelledby="credentials-title" on:cancel={() => { credentialsOpen = false; apiHash = ''; }}><h2 id="credentials-title">Ключи приложения Telegram</h2><p>Используйте собственную пару с my.telegram.org. Она хранится локально с правами 0600.</p><form on:submit|preventDefault={saveCredentials}><label for="api-id">API ID</label><input id="api-id" bind:value={apiId} inputmode="numeric" pattern="[0-9]+" required /><label for="api-hash">API hash</label><input id="api-hash" type="password" bind:value={apiHash} autocomplete="off" required minlength="32" maxlength="32" /><div class="dialog-actions"><button type="button" on:click={() => { credentialsOpen = false; apiHash = ''; }}>Отмена</button><button class="primary" disabled={working}>Сохранить</button></div></form></dialog>
 {/if}
 {#if photo}
-  <dialog use:dialog class="modal photo-modal" aria-label={photoName} on:cancel={() => photo = null}><header><strong>{photoName}</strong><button on:click={() => photo = null} aria-label="Закрыть фото">×</button></header><img src={photo} alt={photoName} on:error={() => notice('Предпросмотр устарел. Откройте фото заново.')} /></dialog>
+  <dialog use:dialog class="modal photo-modal" aria-label={photoName} on:cancel={() => client.closePhoto()}><header><strong>{photoName}</strong><button on:click={() => client.closePhoto()} aria-label="Закрыть фото">×</button></header><img src={photo} alt={photoName} on:error={() => notice('Предпросмотр устарел. Откройте фото заново.')} /></dialog>
+{/if}
+
+{#if deleteTarget}
+  <dialog use:dialog class="modal" aria-labelledby="delete-title" on:cancel={() => deleteTarget = null}><h2 id="delete-title">Удалить сообщение для всех?</h2><p>Сообщение будет удалено из исходного чата. Это действие нельзя отменить.</p><blockquote>{deleteTarget.message.text || deleteTarget.message.attachment || 'Сообщение'}</blockquote>{#if deleteHistory?.error}<p role="alert">{deleteHistory?.error}</p>{/if}<div class="dialog-actions"><button on:click={() => deleteTarget = null}>Отмена</button><button class="danger" disabled={deleteHistory?.deleting.has(deleteTarget.message.id)} on:click={confirmDelete}>Удалить для всех</button></div></dialog>
 {/if}
