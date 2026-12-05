@@ -44,11 +44,11 @@ async function nativePicker(title, paths, saveMode = false) {
   run('windowfocus', '--sync', dialog); run('key', '--clearmodifiers', 'ctrl+l'); run('key', '--clearmodifiers', 'ctrl+a');
   const location = paths.length === 1 ? paths[0] : `${dirname(paths[0])}/.`;
   run('type', '--clearmodifiers', '--delay', '1', location); await new Promise((yes) => setTimeout(yes, 300)); run('key', 'Return');
-  await new Promise((yes) => setTimeout(yes, 300));
+  await new Promise((yes) => setTimeout(yes, paths.length > 1 ? 1000 : 300));
   if (paths.length > 1) {
     // GTK selects the directory in its parent first; activate it before selecting its files.
-    run('key', 'Return'); await new Promise((yes) => setTimeout(yes, 300));
-    run('key', '--clearmodifiers', 'ctrl+a'); run('key', 'Return');
+    run('key', '--clearmodifiers', 'alt+o'); await new Promise((yes) => setTimeout(yes, 1000));
+    run('key', '--clearmodifiers', 'ctrl+a');
   }
   run('key', '--clearmodifiers', saveMode ? 'alt+s' : 'alt+o');
 }
@@ -140,6 +140,13 @@ try {
     await click('.attach-menu summary'); await script('document.querySelector(".attach-menu button").click();');
     await nativePicker('Выберите файлы', files);
     await until(() => script('return document.querySelectorAll(".upload-chip").length === 2;'), 'Album selection did not prepare two files');
+    await script('document.querySelectorAll(".upload-chip button")[1].click();');
+    assert.equal(await script('return document.querySelector(".upload-name").textContent.includes("synthetic-b.txt");'), true, 'Album reorder failed');
+    await command('POST', `/session/${session}/window/rect`, { width: 390, height: 760 });
+    await until(() => script('return window.innerWidth < 680;'), 'Attachment draft did not resize');
+    assert.equal(await script('return document.documentElement.scrollWidth > window.innerWidth;'), false, 'Attachment draft overflows a narrow window');
+    await screenshot('tauri-attachment-draft.png');
+    await command('POST', `/session/${session}/window/rect`, { width: 1120, height: 780 });
     await input('#message', 'Synthetic album caption'); await script('document.querySelector(".composer").requestSubmit();');
     await until(() => script('return document.querySelectorAll(".upload-chip").length === 0 && document.body.innerText.includes("synthetic-a.txt") && document.body.innerText.includes("synthetic-b.txt");'), 'Album did not send both files');
     await screenshot('tauri-uploads.png');
@@ -155,7 +162,7 @@ try {
   await click('.chat-button');
   await until(() => script('return document.querySelector("#message")?.value === "";'), 'Other account inherited a draft');
   assert(!(await text()).includes('Synthetic Tauri smoke message'), 'Other account inherited sent messages');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album'] : []), 'narrow layout'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {
