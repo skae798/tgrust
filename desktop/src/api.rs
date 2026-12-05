@@ -52,6 +52,23 @@ pub struct PreparedUpload {
     pub upload_kind: UploadKind,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: i32,
+    pub chosen: bool,
+}
+impl From<tgrust::model::Reaction> for Reaction {
+    fn from(value: tgrust::model::Reaction) -> Self {
+        Self {
+            emoji: value.emoji,
+            count: value.count,
+            chosen: value.chosen,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Message {
@@ -70,6 +87,7 @@ pub struct Message {
     pub reply_to: Option<i32>,
     pub edited: bool,
     pub pinned: bool,
+    pub reactions: Vec<Reaction>,
     pub can_edit: bool,
     pub can_delete: bool,
     pub can_reply: bool,
@@ -99,6 +117,7 @@ impl From<tgrust::model::Message> for Message {
             reply_to: message.reply_to,
             edited: message.edited,
             pinned: message.pinned,
+            reactions: message.reactions.into_iter().map(Into::into).collect(),
             can_edit: message.can_edit,
             can_delete: message.can_delete,
             can_reply: message.can_reply,
@@ -213,6 +232,18 @@ pub enum Request {
         chat: String,
         tokens: Vec<String>,
     },
+    SetMessagePinned {
+        account: String,
+        chat: String,
+        message: i32,
+        pinned: bool,
+    },
+    ToggleReaction {
+        account: String,
+        chat: String,
+        message: i32,
+        emoji: String,
+    },
     DeleteMessage {
         account: String,
         chat: String,
@@ -261,6 +292,8 @@ impl Request {
             | Self::History { account, .. }
             | Self::Send { account, .. }
             | Self::ChooseUploads { account, .. }
+            | Self::SetMessagePinned { account, .. }
+            | Self::ToggleReaction { account, .. }
             | Self::DeleteMessage { account, .. }
             | Self::EditMessage { account, .. }
             | Self::Save { account, .. }
@@ -278,6 +311,7 @@ pub enum Response {
         accounts: Vec<Account>,
         auto_connect: Option<String>,
         has_credentials: bool,
+        common_reactions: Vec<String>,
     },
     Connection {
         account: String,
@@ -305,6 +339,18 @@ pub enum Response {
         chat: String,
         files: Vec<PreparedUpload>,
         cancelled: bool,
+    },
+    MessagePinned {
+        account: String,
+        chat: String,
+        message: i32,
+        pinned: bool,
+    },
+    Reactions {
+        account: String,
+        chat: String,
+        message: i32,
+        reactions: Vec<Reaction>,
     },
     Deleted {
         account: String,

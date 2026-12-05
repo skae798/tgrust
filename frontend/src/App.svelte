@@ -48,6 +48,8 @@
     toast = text; if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toast = '', 5000);
   }
+  function pin(message: Message) { void client.markMessage($view.account, $view.chat, message.id, { pinned: !message.pinned }); }
+  function react(message: Message, emoji: string) { void client.markMessage($view.account, $view.chat, message.id, { emoji }); }
   async function chooseChat(id: string) { await client.selectChat(id); await tick(); composer?.focus(); }
   async function save(message: Message) {
     const account = $view.account; const chat = $view.chat;
@@ -186,7 +188,7 @@
       {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
       {#if history.loading}<div class="progress-line" role="status">Загрузка истории…</div>{/if}
       {#key scope($view.account, $view.chat)}
-        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} {edit} {openLink} canReply={canWrite} />
+        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} {edit} {pin} {react} {openLink} marking={history.marking} commonReactions={$view.commonReactions} canAct={!accountState?.failed && step === 'authorized'} canReply={canWrite} />
       {/key}
       {#if history.reply}<div class="reply-draft"><span><strong>Ответ · {history.reply.sender}</strong><small>{history.reply.summary || history.reply.attachment || 'Сообщение'}</small></span><button on:click={() => client.replyTo(null)} aria-label="Отменить ответ">×</button></div>{/if}
       <div class="upload-draft" aria-label="Вложения черновика">

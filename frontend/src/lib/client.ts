@@ -14,6 +14,14 @@ import type { Response } from './generated/Response';
 import type { Transport } from './transport';
 
 export const scope = (account: string, chat: string) => JSON.stringify([account, chat]);
+type ChangeField = 'text' | 'pin' | 'reactions';
+type Changes = Partial<Record<ChangeField, { version: number; value: Partial<Message> }>>;
+const textFields = (message: Message): Partial<Message> => ({ text: message.text, summary: message.summary, spans: message.spans, links: message.links, edited: message.edited });
+function overlay(message: Message, changes?: Changes, since = -1): Message {
+  let result = message;
+  for (const patch of Object.values(changes ?? {})) if (patch.version > since) result = { ...result, ...patch.value };
+  return result;
+}
 export interface History {
   messages: Map<number, Message>;
   hasOlder: boolean;
@@ -22,7 +30,8 @@ export interface History {
   refresh: number;
   sendVersion: number;
   actionVersion: number;
-  changes: Map<number, { version: number; message: Message }>;
+  changes: Map<number, Changes>;
+  marking: Set<number>;
   editing: Set<number>;
   draft: string;
   styles: TextSpan[];
@@ -56,12 +65,13 @@ export interface View {
   initialized: boolean;
   error: string;
   hasCredentials: boolean;
+  commonReactions: string[];
   photo: { token: string; name: string } | null;
   photoLoading: boolean;
 }
 
 export class Client {
-  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, photo: null, photoLoading: false };
+  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false };
   readonly store = writable(this.value);
   private selection = 0;
   private previewGeneration = 0;
@@ -84,7 +94,7 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
+      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
@@ -143,6 +153,7 @@ export class Client {
       this.value.demo = response.demo;
       this.value.accounts = response.accounts;
       this.value.hasCredentials = response.has_credentials;
+      this.value.commonReactions = response.common_reactions;
       this.value.initialized = true; this.value.error = ''; this.notify();
       if (response.auto_connect) await this.connect(response.auto_connect);
     } catch (error) { this.value.initialized = true; this.value.error = String(error); this.notify(); }
@@ -223,13 +234,17 @@ export class Client {
         for (const message of response.messages) if (!history.deleted.has(message.id)) retained.set(message.id, message);
         history.messages = retained;
       }
-      for (const [id, change] of history.changes) {
-        if (change.version > actionVersion) {
-          if (!history.deleted.has(id) && history.messages.has(id)) history.messages.set(id, change.message);
-        } else if (!older) {
-          if (history.sending) { const current = history.messages.get(id); if (current) change.message = current; }
-          else history.changes.delete(id);
+      for (const [id, changes] of history.changes) {
+        const current = history.messages.get(id);
+        if (current && !history.deleted.has(id)) history.messages.set(id, overlay(current, changes, actionVersion));
+        if (!older) for (const field of Object.keys(changes) as ChangeField[]) {
+          const patch = changes[field]!;
+          if (patch.version <= actionVersion) {
+            if (history.sending && current) patch.value = Object.fromEntries(Object.keys(patch.value).map((key) => [key, current[key as keyof Message]]));
+            else delete changes[field];
+          }
         }
+        if (!Object.keys(changes).length) history.changes.delete(id);
       }
       history.hasOlder = response.has_older;
     } catch (error) { if (this.owns(account, chat, history) && generation === history.refresh) history.error = String(error); }
@@ -274,12 +289,35 @@ export class Client {
       if (!this.owns(account, chat, history)) return false;
       if (response.kind !== 'edited' || response.account !== account || response.chat !== chat || response.message.id !== id) throw new Error('Некорректный ответ редактирования');
       if (!history.deleted.has(id)) {
-        history.messages.set(id, response.message);
-        history.changes.set(id, { version: ++history.actionVersion, message: response.message });
+        const current = history.messages.get(id) ?? overlay(response.message, history.changes.get(id));
+        history.messages.set(id, { ...current, ...textFields(response.message) });
+        this.change(history, id, 'text', textFields(response.message));
       }
       return true;
     } catch (error) { if (this.owns(account, chat, history)) history.error = String(error); return false; }
     finally { history.editing.delete(id); this.notify(); }
+  }
+  private change(history: History, id: number, field: ChangeField, value: Partial<Message>) {
+    const changes = history.changes.get(id) ?? {};
+    changes[field] = { version: ++history.actionVersion, value }; history.changes.set(id, changes);
+    const current = history.messages.get(id); if (current) history.messages.set(id, { ...current, ...value });
+  }
+  async markMessage(account: string, chat: string, id: number, action: { pinned: boolean } | { emoji: string }) {
+    const history = this.history(account, chat);
+    if (history.marking.has(id) || history.deleted.has(id)) return false;
+    history.marking.add(id); history.error = ''; this.notify();
+    try {
+      const response = await this.call('pinned' in action ? { kind: 'set_message_pinned', account, chat, message: id, pinned: action.pinned } : { kind: 'toggle_reaction', account, chat, message: id, emoji: action.emoji });
+      if (!this.owns(account, chat, history)) return false;
+      const expected = 'pinned' in action ? 'message_pinned' : 'reactions';
+      if ((response.kind !== 'message_pinned' && response.kind !== 'reactions') || response.kind !== expected || response.account !== account || response.chat !== chat || response.message !== id) throw new Error('Некорректный ответ действия');
+      if (!history.deleted.has(id)) {
+        if (response.kind === 'message_pinned') this.change(history, id, 'pin', { pinned: response.pinned });
+        else this.change(history, id, 'reactions', { reactions: response.reactions });
+      }
+      return true;
+    } catch (error) { if (this.owns(account, chat, history)) history.error = String(error); return false; }
+    finally { history.marking.delete(id); this.notify(); }
   }
   async deleteMessage(account: string, chat: string, id: number) {
     const history = this.history(account, chat);
@@ -396,7 +434,7 @@ export class Client {
       const response = await this.call({ kind: 'send', account, chat, submission: { text, spans, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
       if (!this.owns(account, chat, history)) return;
       if (response.kind !== 'sent' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ отправки');
-      for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, history.changes.get(message.id)?.message ?? message);
+      for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, overlay(message, history.changes.get(message.id)));
       history.sendVersion++;
       if (history.draftVersion === draftVersion) { history.draft = ''; history.styles = []; history.draftVersion++; }
       if (history.uploadVersion === uploadVersion) { history.uploads = []; history.uploadVersion++; }

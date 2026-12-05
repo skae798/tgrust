@@ -8,6 +8,11 @@
   export let hasOlder = false;
   export let paging = false;
   export let canReply = true;
+  export let canAct = true;
+  export let commonReactions: string[] = [];
+  export let marking = new Set<number>();
+  export let pin: (message: Message) => void;
+  export let react: (message: Message, emoji: string) => void;
   export let openLink: (uri: string) => void;
   export let loadOlder: () => Promise<void>;
   export let save: (message: Message) => void;
@@ -85,7 +90,7 @@
       {#if message}
         <div class="message-row" data-index={item.index} use:measure style:transform={`translateY(${item.start}px)`}>
           <article class:outgoing={message.outgoing} class="message" data-message-id={message.id} aria-label={`${message.sender}, ${time(message.timestamp)}`}>
-            <div class="message-meta"><strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}{#if (canReply && message.can_reply) || message.can_delete || message.can_edit}<details class="message-menu" use:messageMenu><summary aria-label={`Действия с сообщением ${message.id}`}>⋯</summary><div popover="manual">{#if canReply && message.can_reply}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; reply(message); }}>Ответить</button>{/if}{#if message.can_edit}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; edit(message); }}>Изменить…</button>{/if}{#if message.can_delete}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; remove(message); }}>Удалить…</button>{/if}</div></details>{/if}</div>
+            <div class="message-meta"><strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}{#if (canReply && message.can_reply) || message.can_delete || message.can_edit || (canAct && message.can_reply && !message.ephemeral)}<details class="message-menu" use:messageMenu><summary aria-label={`Действия с сообщением ${message.id}`}>⋯</summary><div popover="manual">{#if canReply && message.can_reply}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; reply(message); }}>Ответить</button>{/if}{#if canAct && message.can_reply && !message.ephemeral}<button disabled={marking.has(message.id)} on:click={(event) => { event.currentTarget.closest('details')!.open = false; pin(message); }}>{message.pinned ? 'Открепить' : 'Закрепить'}</button><div class="reaction-picker" role="group" aria-label="Выбрать реакцию">{#each [...new Set([...commonReactions, ...message.reactions.map((r) => r.emoji)])] as emoji}<button disabled={marking.has(message.id)} aria-label={`${message.reactions.some((r) => r.emoji === emoji && r.chosen) ? 'Убрать' : 'Поставить'} реакцию ${emoji}`} aria-pressed={message.reactions.some((r) => r.emoji === emoji && r.chosen)} on:click={(event) => { event.currentTarget.closest('details')!.open = false; react(message, emoji); }}>{emoji}</button>{/each}</div>{/if}{#if message.can_edit}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; edit(message); }}>Изменить…</button>{/if}{#if message.can_delete}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; remove(message); }}>Удалить…</button>{/if}</div></details>{/if}</div>
             {#if message.reply_to}<div class="reply-hint">Ответ на сообщение #{message.reply_to}</div>{/if}
             <p class="message-text" dir="auto"><MessageText text={message.text} spans={message.spans} links={message.links} identity={message.id} {openLink} /></p>
             {#if message.attachment}
@@ -95,6 +100,7 @@
                 <button on:click={() => save(message)} aria-label={`Сохранить ${message.attachment}`}>Сохранить…</button>
               </div>
             {/if}
+            {#if message.reactions.length}<div class="message-reactions" role="group" aria-label="Реакции">{#each message.reactions.filter((r) => r.count > 0) as reaction}<button aria-pressed={reaction.chosen} aria-label={`${reaction.chosen ? 'Убрать' : 'Поставить'} реакцию ${reaction.emoji}, ${reaction.count}`} disabled={!canAct || !message.can_reply || message.ephemeral || marking.has(message.id)} on:click={() => react(message, reaction.emoji)}><span>{reaction.emoji}</span> {reaction.count}</button>{/each}</div>{/if}
             <footer>{#if message.edited}изменено · {/if}<time datetime={new Date(message.timestamp * 1000).toISOString()}>{time(message.timestamp)}</time>{#if message.outgoing}<span aria-label="Отправлено"> ✓</span>{/if}</footer>
           </article>
         </div>

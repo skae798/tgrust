@@ -7,7 +7,7 @@ import type { PreparedUpload } from './generated/PreparedUpload';
 import type { Message } from './generated/Message';
 
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history' }> => ({ kind: 'history', account: 'demo', chat, messages: ids.map((id) => message(id)), has_older: older, revision: '0' });
 class ManualScheduler implements Scheduler {
   next = 0;
@@ -370,5 +370,41 @@ describe('local attachment cleanup during connection failure', () => {
     }
     expect(clock.jobs.size).toBe(1); client.dispose(); expect(clock.jobs.size).toBe(0);
     const count = pending.length; client.removeUpload(0); expect(pending).toHaveLength(count);
+  });
+});
+
+
+describe('independent pin/reaction acknowledgements', () => {
+  const pinned = (value: boolean): Response => ({ kind: 'message_pinned', account: 'demo', chat: '1', message: 10, pinned: value });
+  const reacted = (): Response => ({ kind: 'reactions', account: 'demo', chat: '1', message: 10, reactions: [{ emoji: '👍', count: 1, chosen: true }] });
+  it('keeps pin/reactions through a late edit and old history without losing newer text', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10, 'old'));
+    const loading = client.load('demo', '1'); const editing = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] });
+    const pin = client.markMessage('demo', '1', 10, { pinned: true }); pending[2].result.resolve(pinned(true)); await pin;
+    const reaction = client.markMessage('demo', '1', 10, { emoji: '👍' }); pending[3].result.resolve(reacted()); await reaction;
+    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: { ...message(10, 'edited'), edited: true } }); await editing;
+    pending[0].result.resolve(page('1', [10])); await loading;
+    expect(history.messages.get(10)).toMatchObject({ text: 'edited', pinned: true, reactions: [{ emoji: '👍', chosen: true }] });
+    client.setDraft('uncertain submission'); const sending = client.send();
+    const fresh = client.load('demo', '1'); pending[5].result.resolve({ ...page('1', []), messages: [{ ...message(10, 'server newer'), pinned: false, reactions: [{ emoji: '❤️', count: 2, chosen: false }] }] }); await fresh;
+    pending[4].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(10, 'stale send')] }); await sending;
+    expect(history.messages.get(10)).toMatchObject({ text: 'server newer', pinned: false, reactions: [{ emoji: '❤️', count: 2 }] });
+  });
+  it('merges only acknowledged fields into the original chat and prevents duplicate toggles or automatic retries', async () => {
+    const { client, pending, clock } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10));
+    const reaction = client.markMessage('demo', '1', 10, { emoji: '👍' });
+    expect(await client.markMessage('demo', '1', 10, { emoji: '👍' })).toBe(false); expect(pending).toHaveLength(1);
+    const editing = client.editMessage('demo', '1', 10, { text: 'new text', spans: [] }); pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'new text') }); await editing;
+    client.value.account = 'demo-work'; client.value.chat = '2'; pending[0].result.resolve(reacted()); await reaction;
+    expect(history.messages.get(10)?.text).toBe('new text'); expect(history.messages.get(10)?.reactions[0].chosen).toBe(true); expect(client.history('demo-work', '2').messages.size).toBe(0);
+    const uncertain = client.markMessage('demo', '1', 10, { emoji: '👍' }); pending[2].result.reject(new Error('uncertain delivery')); expect(await uncertain).toBe(false);
+    expect(clock.jobs.size).toBe(0); expect(history.marking.size).toBe(0); expect(history.messages.get(10)?.reactions[0].chosen).toBe(true);
+  });
+  it('does not resurrect deletion or accept unrelated action responses', async () => {
+    const { client, pending } = setup(); const history = client.history('demo', '1'); history.messages.set(10, message(10));
+    const pin = client.markMessage('demo', '1', 10, { pinned: true }); const deleting = client.deleteMessage('demo', '1', 10);
+    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: '1', message: 10 }); await deleting;
+    pending[0].result.resolve(pinned(true)); await pin; expect(history.messages.has(10)).toBe(false); expect(history.changes.has(10)).toBe(false);
+    const wrong = client.markMessage('demo', '1', 11, { pinned: true }); pending[2].result.resolve(pinned(true)); expect(await wrong).toBe(false); expect(history.changes.has(11)).toBe(false);
   });
 });
