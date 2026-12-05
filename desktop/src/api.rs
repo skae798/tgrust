@@ -163,6 +163,12 @@ pub enum Request {
     OpenLink {
         uri: String,
     },
+    DemoDisconnect {
+        account: String,
+    },
+    DemoExpire {
+        account: String,
+    },
     Connect {
         account: String,
     },
@@ -230,6 +236,39 @@ pub enum Request {
     },
 }
 
+impl Request {
+    pub fn local_cleanup(&self) -> bool {
+        matches!(
+            self,
+            Self::CancelUploadPreparation { .. } | Self::ReleaseUploads { .. }
+        )
+    }
+
+    pub fn connection_account(&self) -> Option<&str> {
+        match self {
+            Self::Startup
+            | Self::Connect { .. }
+            | Self::DemoDisconnect { .. }
+            | Self::DemoExpire { .. }
+            | Self::OpenLink { .. }
+            | Self::AddAccount
+            | Self::SaveCredentials { .. }
+            | Self::CancelUploadPreparation { .. }
+            | Self::ReleaseUploads { .. } => None,
+            Self::Login { account, .. }
+            | Self::RestartLogin { account }
+            | Self::Chats { account }
+            | Self::History { account, .. }
+            | Self::Send { account, .. }
+            | Self::ChooseUploads { account, .. }
+            | Self::DeleteMessage { account, .. }
+            | Self::EditMessage { account, .. }
+            | Self::Save { account, .. }
+            | Self::Preview { account, .. } => Some(account),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -242,6 +281,7 @@ pub enum Response {
     },
     Connection {
         account: String,
+        connection: String,
         step: LoginStep,
     },
     Chats {
@@ -293,6 +333,8 @@ pub enum Response {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct CoreEvent {
     pub account: String,
+    pub connection: Option<String>,
+    pub failed: bool,
     pub revision: String,
     pub reconnecting: bool,
     pub error: Option<String>,

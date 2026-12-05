@@ -54,6 +54,14 @@ async function nativePicker(title, paths, saveMode = false) {
   }
   run('key', '--clearmodifiers', saveMode ? 'alt+s' : 'alt+o');
 }
+async function recoverDemo() {
+  const previous = await script('return document.querySelector(".sidebar-footer").dataset.connection;');
+  const draft = await script('return document.querySelector("#message").value;');
+  await script('window.__recoveryDone=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_disconnect",account:"demo"},connection:null}).then(()=>window.__recoveryDone=true);');
+  await until(() => script('return window.__recoveryDone && document.querySelector(".sidebar-footer").dataset.connection !== arguments[0] && document.querySelector(".sidebar-footer").textContent.includes("Подключено") && !document.querySelector(".progress-line");', [previous]), 'Automatic connection recovery did not complete');
+  assert.equal(await script('return document.querySelector("#message")?.value;'), draft, 'Reconnect lost the selected chat or its draft');
+  assert.equal(await script('return !!document.querySelector("#login-value");'), false, 'A retained demo session unexpectedly required login');
+}
 async function screenshot(name) { const png = await command('GET', `/session/${session}/screenshot`); await writeFile(resolve(output, name), Buffer.from(png, 'base64')); }
 try {
   await until(async () => { const response = await fetch(base + '/status'); return response.ok; }, 'WebDriver did not start');
@@ -187,6 +195,8 @@ try {
   assert.equal(await script('return document.querySelector(arguments[0]).textContent.includes("Cancelled edit");', [formattedSelector]), false, 'Cancelled edit changed the message');
   await command('POST', `/session/${session}/window/rect`, { width: 1120, height: 780 });
   await until(() => script('return window.innerWidth >= 680;'), 'Window did not restore after editing');
+  await recoverDemo();
+  await screenshot('tauri-reconnected.png');
   if (process.env.GDK_BACKEND === 'x11') {
     const original = resolve(output, 'synthetic-upload.txt');
     const contents = 'Immutable synthetic upload bytes\n';
@@ -199,6 +209,8 @@ try {
     await until(() => script('return document.querySelectorAll(".upload-chip").length === 0;'), 'Other chat inherited an attachment draft');
     await script('document.querySelectorAll(".chat-button")[0].click();');
     await until(() => script('return document.querySelector(".upload-chip")?.textContent.includes("synthetic-upload.txt") && document.querySelector("#message")?.value === "Synthetic attachment caption";'), 'File/caption draft was lost');
+    await recoverDemo();
+    assert.equal(await script('return document.querySelector(".upload-chip")?.textContent.includes("synthetic-upload.txt");'), true, 'Reconnect lost an immutable attachment capability');
     await writeFile(original, 'Changed after selection');
     await script('document.querySelector(".composer").requestSubmit();');
     await until(() => script('return document.querySelectorAll(".upload-chip").length === 0 && [...document.querySelectorAll(".message")].some(n=>n.textContent.includes("Synthetic attachment caption") && n.textContent.includes("synthetic-upload.txt"));'), 'Attachment send failed');
@@ -243,7 +255,22 @@ try {
   await click('.chat-button');
   await until(() => script('return document.querySelector("#message")?.value === "";'), 'Other account inherited a draft');
   assert(!(await text()).includes('Synthetic Tauri smoke message'), 'Other account inherited sent messages');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
+  // Terminal authorization expiry is distinct from transport recovery: clear
+  // the previous realm and require explicit fictional credentials at each step.
+  await script('window.__expiryDone=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_expire",account:"demo-work"},connection:null}).then(()=>window.__expiryDone=true);');
+  await until(() => script('return window.__expiryDone && !!document.querySelector("#login-value") && !document.querySelector(".progress-line");'), 'Expired authorization did not show an explicit login');
+  assert.equal(await script('const input=document.querySelector("#login-value");const r=input.getBoundingClientRect();return input.value==="" && r.width>0 && r.left>=0 && r.right<=innerWidth && document.documentElement.scrollWidth<=innerWidth;'), true, 'Narrow login is hidden, filled or overflows');
+  await screenshot('tauri-login-narrow.png');
+  await click('.auth-back');
+  assert.equal(await script('return getComputedStyle(document.querySelector(".sidebar")).display!=="none";'), true, 'Cannot return from login to accounts');
+  await click('.resume-login');
+  for (const [label, value] of [['Номер телефона', '+00000000000'], ['Код входа', '00000'], ['Облачный пароль', 'synthetic-password']]) {
+    await until(() => script('return document.querySelector("label[for=login-value]")?.textContent===arguments[0] && !document.querySelector(".progress-line");', [label]), `Missing explicit demo step: ${label}`);
+    assert.equal(await script('return document.querySelector("#login-value").value;'), '', 'A credential was reused automatically');
+    await input('#login-value', value); await script('document.querySelector(".login-form").requestSubmit();');
+  }
+  await until(() => script('return !document.querySelector("#login-value") && document.querySelector(".sidebar-footer").textContent.includes("Подключено") && document.querySelectorAll(".chat-button").length>0;'), 'Explicit demo login did not restore chats');
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

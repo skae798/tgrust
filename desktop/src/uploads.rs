@@ -114,6 +114,20 @@ impl Uploads {
             pending.cancel.store(true, Ordering::Relaxed);
         }
     }
+    pub fn clear_account(&self, account: &str) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .entries
+            .retain(|_, entry| entry.owner.account != account);
+        state.pending.retain(|owner, pending| {
+            if owner.account == account {
+                pending.cancel.store(true, Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
+        });
+    }
     pub fn release(&self, owner: &Owner, tokens: &[String]) -> Result<()> {
         ensure!(tokens.len() <= MAX_ITEMS, "Слишком много вложений");
         let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());

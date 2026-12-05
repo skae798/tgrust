@@ -9,6 +9,8 @@ import type { TextSpan } from './generated/TextSpan';
 import type { FormattedText } from './generated/FormattedText';
 import { adjustSpans, normalizeSpans } from './text';
 import type { CoreEvent } from './generated/CoreEvent';
+import type { Request } from './generated/Request';
+import type { Response } from './generated/Response';
 import type { Transport } from './transport';
 
 export const scope = (account: string, chat: string) => JSON.stringify([account, chat]);
@@ -38,7 +40,10 @@ export interface History {
   attempt?: { identity: string; nonces: string[] };
   error: string;
 }
-interface AccountState { chats: Chat[]; step: LoginStep; reconnecting: boolean }
+interface AccountState { chats: Chat[]; step: LoginStep | null; reconnecting: boolean; failed: boolean; connection: string; realm: number }
+export interface Scheduler { set(work: () => Promise<void>, delay: number): unknown; clear(handle: unknown): void }
+const timers: Scheduler = { set: (work, delay) => setTimeout(() => { void work(); }, delay), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
+function sequence(value: string): bigint | undefined { if (!/^(0|[1-9][0-9]{0,19})$/.test(value)) return; const result = BigInt(value); return result <= 18446744073709551615n ? result : undefined; }
 export interface View {
   demo: boolean;
   accounts: Account[];
@@ -47,6 +52,7 @@ export interface View {
   accountStates: Map<string, AccountState>;
   histories: Map<string, History>;
   connecting: boolean;
+  retrying: boolean;
   initialized: boolean;
   error: string;
   hasCredentials: boolean;
@@ -55,16 +61,24 @@ export interface View {
 }
 
 export class Client {
-  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, initialized: false, error: '', hasCredentials: false, photo: null, photoLoading: false };
+  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, photo: null, photoLoading: false };
   readonly store = writable(this.value);
   private selection = 0;
   private previewGeneration = 0;
   private refreshing = new Set<string>();
   private dirty = new Set<string>();
+  private retryHandle: unknown;
+  private retryAttempt = 0;
+  private disposed = false;
+  private cleanupHandle: unknown;
+  private cleanup: Promise<void> | undefined;
+  private releases = new Map<string, { account: string; chat: string; tokens: Set<string> }>();
+  private resyncing = false;
+  private resyncAgain = false;
   constructor(readonly transport: Transport, readonly nonce = () => {
     const array = crypto.getRandomValues(new BigInt64Array(1));
     return (array[0] || 1n).toString();
-  }) {}
+  }, readonly scheduler: Scheduler = timers) {}
   notify() { this.store.set(this.value); }
   history(account: string, chat: string): History {
     const key = scope(account, chat);
@@ -75,9 +89,56 @@ export class Client {
     }
     return history;
   }
+  call(request: Request): Promise<Response> {
+    if (this.disposed) return Promise.reject(new Error('Окно закрыто'));
+    const connection = 'account' in request && !['connect', 'release_uploads', 'cancel_upload_preparation'].includes(request.kind) ? this.value.accountStates.get(request.account)?.connection : undefined;
+    return this.transport.call(request, connection);
+  }
+  private account(account: string): AccountState {
+    let state = this.value.accountStates.get(account);
+    if (!state) { state = { chats: [], step: null, reconnecting: false, failed: false, connection: '0', realm: 0 }; this.value.accountStates.set(account, state); }
+    return state;
+  }
+  private owns(account: string, chat: string, history: History) { return !this.disposed && this.value.histories.get(scope(account, chat)) === history; }
+  private invalidateConnection(account: string) {
+    if (this.value.account === account) this.closePhoto();
+    for (const [key, history] of this.value.histories) if (JSON.parse(key)[0] === account) {
+      history.refresh++; history.loading = false; history.paging = false;
+      history.uploadGeneration++; history.preparing = false; history.preparation = undefined;
+    }
+  }
+  private applyConnection(response: Extract<Response, { kind: 'connection' }>): AccountState | undefined {
+    const next = sequence(response.connection); if (next === undefined || next === 0n) throw new Error('Некорректное соединение');
+    const state = this.account(response.account); const current = sequence(state.connection) ?? 0n;
+    if (next < current) return;
+    if (next === current && state.failed) throw new Error('Соединение аккаунта завершено');
+    if (next !== current) { state.connection = response.connection; state.failed = false; state.reconnecting = false; this.invalidateConnection(response.account); }
+    if (state.step === 'authorized' && response.step !== 'authorized') {
+      state.realm++; state.chats = [];
+      for (const [key, entry] of this.releases) if (entry.account === response.account) this.releases.delete(key);
+      for (const key of this.value.histories.keys()) if (JSON.parse(key)[0] === response.account) this.value.histories.delete(key);
+      if (this.value.account === response.account) this.value.chat = '';
+    }
+    state.step = response.step; this.notify(); return state;
+  }
+  private cancelRetry() {
+    if (this.retryHandle !== undefined) this.scheduler.clear(this.retryHandle);
+    this.retryHandle = undefined; this.value.retrying = false;
+  }
+  private scheduleRetry(account: string, selected: number) {
+    if (this.disposed || account !== this.value.account || selected !== this.selection || this.retryHandle !== undefined) return;
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(this.retryAttempt++, 5));
+    this.value.retrying = true;
+    this.retryHandle = this.scheduler.set(async () => {
+      this.retryHandle = undefined; this.value.retrying = false;
+      if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
+    }, delay);
+  }
+  dispose() { this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); }
+  async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {
-      const response = await this.transport.call({ kind: 'startup' });
+      const response = await this.call({ kind: 'startup' });
       if (response.kind !== 'startup') throw new Error('Некорректный ответ запуска');
       this.value.demo = response.demo;
       this.value.accounts = response.accounts;
@@ -86,36 +147,47 @@ export class Client {
       if (response.auto_connect) await this.connect(response.auto_connect);
     } catch (error) { this.value.initialized = true; this.value.error = String(error); this.notify(); }
   }
-  async connect(account: string) {
-    this.closePhoto();
+  async connect(account: string, keepChat = false, automatic = false) {
+    if (this.disposed) return;
+    this.cancelRetry(); if (!automatic) this.retryAttempt = 0;
+    const chat = keepChat && this.value.account === account ? this.value.chat : '';
     const selected = ++this.selection;
-    this.value.account = account; this.value.chat = ''; this.value.connecting = true; this.value.error = ''; this.notify();
+    this.closePhoto(); this.account(account);
+    this.value.account = account; this.value.chat = chat; this.value.connecting = true; this.value.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'connect', account });
+      const response = await this.call({ kind: 'connect', account });
+      if (this.disposed) return;
       if (response.kind !== 'connection' || response.account !== account) throw new Error('Некорректный аккаунт');
-      this.value.accountStates.set(account, { chats: [], step: response.step, reconnecting: false });
-      if (response.step === 'authorized') await this.refreshChats(account);
-    } catch (error) { if (selected === this.selection) this.value.error = String(error); }
+      const state = this.applyConnection(response); if (!state) return;
+      if (response.step === 'authorized') {
+        if (this.releases.size) await this.flushReleases();
+        await this.refreshChats(account);
+        if (selected === this.selection && this.value.account === account && this.value.chat && state.chats.some((item) => item.id === this.value.chat)) await this.load(account, this.value.chat);
+      }
+      if (state.failed) throw new Error('Соединение аккаунта завершено');
+      if (selected === this.selection) { this.retryAttempt = 0; this.cancelRetry(); }
+    } catch (error) { if (!this.disposed && selected === this.selection) { this.value.error = String(error); this.scheduleRetry(account, selected); } }
     finally { if (selected === this.selection) this.value.connecting = false; this.notify(); }
   }
   async login(value: string, restart = false) {
-    const account = this.value.account;
+    const account = this.value.account; const selected = this.selection;
     this.value.connecting = true; this.value.error = ''; this.notify();
     try {
-      const response = await this.transport.call(restart ? { kind: 'restart_login', account } : { kind: 'login', account, value });
-      if (response.kind === 'connection' && response.account === account) {
-        const state = this.value.accountStates.get(account);
-        if (state) state.step = response.step;
-        if (response.step === 'authorized') await this.refreshChats(account);
-      }
-    } catch (error) { if (this.value.account === account) this.value.error = String(error); }
-    finally { this.value.connecting = false; this.notify(); }
+      const response = await this.call(restart ? { kind: 'restart_login', account } : { kind: 'login', account, value });
+      if (this.disposed) return;
+      if (response.kind !== 'connection' || response.account !== account) throw new Error('Некорректный ответ входа');
+      const state = this.applyConnection(response);
+      if (state?.step === 'authorized') await this.refreshChats(account);
+    } catch (error) { if (!this.disposed && selected === this.selection && this.value.account === account) this.value.error = String(error); }
+    finally { if (selected === this.selection) this.value.connecting = false; this.notify(); }
   }
   async refreshChats(account: string) {
-    const response = await this.transport.call({ kind: 'chats', account });
+    const connection = this.value.accountStates.get(account)?.connection;
+    const response = await this.call({ kind: 'chats', account });
+    if (this.disposed) return;
     if (response.kind === 'chats' && response.account === account) {
       const state = this.value.accountStates.get(account);
-      if (state) state.chats = response.chats;
+      if (state && state.connection === connection && !state.failed) state.chats = response.chats;
       this.notify();
     }
   }
@@ -133,10 +205,11 @@ export class Client {
     const sendVersion = history.sendVersion;
     const actionVersion = history.actionVersion;
     const through = history.messages.size ? Math.max(...history.messages.keys()) : null;
-    if (older) history.paging = true; else history.loading = true;
+    if (older) history.paging = true; else { history.loading = true; history.paging = false; }
     history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'history', account, chat, before });
+      const response = await this.call({ kind: 'history', account, chat, before });
+      if (!this.owns(account, chat, history)) return;
       if (response.kind !== 'history' || response.account !== account || response.chat !== chat || generation !== history.refresh) return;
       if (older) {
         for (const message of response.messages) if (!history.deleted.has(message.id) && !history.messages.has(message.id)) history.messages.set(message.id, message);
@@ -159,8 +232,8 @@ export class Client {
         }
       }
       history.hasOlder = response.has_older;
-    } catch (error) { if (generation === history.refresh) history.error = String(error); }
-    finally { if (older) history.paging = false; else if (generation === history.refresh) history.loading = false; this.notify(); }
+    } catch (error) { if (this.owns(account, chat, history) && generation === history.refresh) history.error = String(error); }
+    finally { if (older && generation === history.refresh) history.paging = false; else if (!older && generation === history.refresh) history.loading = false; this.notify(); }
   }
   setDraft(text: string) {
     const history = this.history(this.value.account, this.value.chat);
@@ -178,7 +251,7 @@ export class Client {
     const generation = ++this.previewGeneration;
     this.value.photoLoading = true; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'preview', account, chat, message: message.id });
+      const response = await this.call({ kind: 'preview', account, chat, message: message.id });
       if (response.kind !== 'preview') throw new Error('Некорректный ответ предпросмотра');
       if (generation === this.previewGeneration && this.value.account === account && this.value.chat === chat) {
         this.value.photo = { token: response.token, name: message.attachment ?? 'Фото' };
@@ -197,14 +270,15 @@ export class Client {
     if (history.editing.has(id) || history.deleted.has(id)) return false;
     history.editing.add(id); history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'edit_message', account, chat, message: id, body: { text: body.text, spans: normalizeSpans(body.text, body.spans) } });
+      const response = await this.call({ kind: 'edit_message', account, chat, message: id, body: { text: body.text, spans: normalizeSpans(body.text, body.spans) } });
+      if (!this.owns(account, chat, history)) return false;
       if (response.kind !== 'edited' || response.account !== account || response.chat !== chat || response.message.id !== id) throw new Error('Некорректный ответ редактирования');
       if (!history.deleted.has(id)) {
         history.messages.set(id, response.message);
         history.changes.set(id, { version: ++history.actionVersion, message: response.message });
       }
       return true;
-    } catch (error) { history.error = String(error); return false; }
+    } catch (error) { if (this.owns(account, chat, history)) history.error = String(error); return false; }
     finally { history.editing.delete(id); this.notify(); }
   }
   async deleteMessage(account: string, chat: string, id: number) {
@@ -212,18 +286,48 @@ export class Client {
     if (history.deleting.has(id)) return false;
     history.deleting.add(id); history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'delete_message', account, chat, message: id });
+      const response = await this.call({ kind: 'delete_message', account, chat, message: id });
+      if (!this.owns(account, chat, history)) return false;
       if (response.kind !== 'deleted' || response.account !== account || response.chat !== chat || response.message !== id) throw new Error('Некорректный ответ удаления');
       history.deleted.add(id); history.messages.delete(id); history.changes.delete(id);
       if (history.reply?.id === id) { history.reply = null; history.replyVersion++; }
       return true;
-    } catch (error) { history.error = String(error); return false; }
+    } catch (error) { if (this.owns(account, chat, history)) history.error = String(error); return false; }
     finally { history.deleting.delete(id); this.notify(); }
   }
+  private async flushReleases(): Promise<void> {
+    if (this.disposed) return;
+    if (this.cleanup) return this.cleanup;
+    if (this.cleanupHandle !== undefined) { this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; }
+    const work = async () => {
+      while (!this.disposed && this.releases.size) {
+        const [key, entry] = this.releases.entries().next().value!;
+        const tokens = [...entry.tokens];
+        try {
+          const response = await this.call({ kind: 'release_uploads', account: entry.account, chat: entry.chat, tokens });
+          if (response.kind !== 'done') throw new Error('Некорректный ответ очистки');
+          if (this.releases.get(key) === entry) { for (const token of tokens) entry.tokens.delete(token); if (!entry.tokens.size) this.releases.delete(key); }
+        } catch {
+          if (!this.disposed && this.cleanupHandle === undefined) this.cleanupHandle = this.scheduler.set(async () => { this.cleanupHandle = undefined; await this.flushReleases(); }, 1000);
+          break;
+        }
+      }
+    };
+    const pending = work(); this.cleanup = pending;
+    try { await pending; } finally {
+      if (this.cleanup === pending) this.cleanup = undefined;
+      // A release can arrive after the worker drained the map but before its
+      // settled promise is cleared. Keep that final enqueue from being stranded.
+      if (!this.disposed && this.releases.size && this.cleanupHandle === undefined) this.cleanupHandle = this.scheduler.set(async () => { this.cleanupHandle = undefined; await this.flushReleases(); }, 1000);
+    }
+  }
   private async releaseUploads(account: string, chat: string, tokens: string[]) {
-    if (!tokens.length) return;
-    try { await this.transport.call({ kind: 'release_uploads', account, chat, tokens }); }
-    catch { this.history(account, chat).error = 'Не удалось освободить локальные вложения. Повторите выбор позже.'; this.notify(); }
+    if (!tokens.length || this.disposed) return;
+    const key = scope(account, chat);
+    let entry = this.releases.get(key);
+    if (!entry) { entry = { account, chat, tokens: new Set() }; this.releases.set(key, entry); }
+    for (const token of tokens) entry.tokens.add(token);
+    await this.flushReleases();
   }
   async chooseUploads(uploadKind: UploadKind) {
     const { account, chat } = this.value;
@@ -233,16 +337,18 @@ export class Client {
     const request = `${this.nonce()}:${generation}`;
     history.preparing = true; history.preparation = request; history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'choose_uploads', account, chat, request, upload_kind: uploadKind });
+      if (this.releases.size) await this.flushReleases();
+      if (!this.owns(account, chat, history) || generation !== history.uploadGeneration) return;
+      const response = await this.call({ kind: 'choose_uploads', account, chat, request, upload_kind: uploadKind });
       if (response.kind !== 'prepared' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ выбора вложений');
-      if (generation !== history.uploadGeneration) { await this.releaseUploads(account, chat, response.files.map((file) => file.token)); return; }
+      if (!this.owns(account, chat, history) || generation !== history.uploadGeneration) { await this.releaseUploads(account, chat, response.files.map((file) => file.token)); return; }
       if (!response.cancelled) {
         const previous = history.uploads;
         history.uploads = response.files; history.uploadVersion++;
         this.notify();
         await this.releaseUploads(account, chat, previous.filter((file) => !response.files.some((current) => current.token === file.token)).map((file) => file.token));
       }
-    } catch (error) { if (generation === history.uploadGeneration) history.error = String(error); }
+    } catch (error) { if (this.owns(account, chat, history) && generation === history.uploadGeneration) history.error = String(error); }
     finally { if (generation === history.uploadGeneration) { history.preparing = false; history.preparation = undefined; } this.notify(); }
   }
   cancelPreparation() {
@@ -250,7 +356,7 @@ export class Client {
     const history = this.history(account, chat);
     const request = history.preparation;
     history.uploadGeneration++; history.preparing = false; history.preparation = undefined;
-    if (request) void this.transport.call({ kind: 'cancel_upload_preparation', account, chat, request }).catch(() => {});
+    if (request) void this.call({ kind: 'cancel_upload_preparation', account, chat, request }).catch(() => {});
     this.notify();
   }
   removeUpload(index: number) {
@@ -287,7 +393,8 @@ export class Client {
     }
     history.attempt = attempt; history.sending = true; history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'send', account, chat, submission: { text, spans, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
+      const response = await this.call({ kind: 'send', account, chat, submission: { text, spans, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
+      if (!this.owns(account, chat, history)) return;
       if (response.kind !== 'sent' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ отправки');
       for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, history.changes.get(message.id)?.message ?? message);
       history.sendVersion++;
@@ -296,27 +403,46 @@ export class Client {
       if (history.replyVersion === replyVersion) { history.reply = null; history.replyVersion++; }
       history.attempt = undefined;
       await this.releaseUploads(account, chat, files.filter((file) => !history.uploads.some((current) => current.token === file.token)).map((file) => file.token));
-    } catch (error) { history.error = String(error); }
+    } catch (error) { if (this.owns(account, chat, history)) history.error = String(error); }
     finally { history.sending = false; this.notify(); }
   }
   async update(event: CoreEvent) {
-    const account = this.value.account;
-    if (event.account !== '*' && event.account !== account) return;
-    const state = this.value.accountStates.get(account);
-    if (state) state.reconnecting = event.reconnecting;
-    if (event.error) this.value.error = event.error;
+    if (this.disposed) return;
+    if (event.account === '*') {
+      if (this.resyncing) { this.resyncAgain = true; return; }
+      this.resyncing = true;
+      try { do { this.resyncAgain = false; await this.reconnect(); } while (this.resyncAgain && !this.disposed); }
+      finally { this.resyncing = false; }
+      return;
+    }
+    const account = event.account;
+    const next = event.connection === null ? undefined : sequence(event.connection);
+    if (next === undefined || next === 0n) return;
+    const state = this.account(account); const current = sequence(state.connection) ?? 0n;
+    if (next < current) return;
+    if (next !== current) { state.connection = event.connection!; state.failed = false; state.reconnecting = false; this.invalidateConnection(account); }
+    if (state.failed && !event.failed) return;
+    if (event.failed) {
+      state.failed = true; state.reconnecting = false;
+      this.invalidateConnection(account);
+      if (account === this.value.account) { this.value.error = event.error ?? 'Соединение завершено'; this.scheduleRetry(account, this.selection); }
+      this.notify(); return;
+    }
+    state.reconnecting = event.reconnecting;
+    if (account === this.value.account && event.error) this.value.error = event.error;
     this.notify();
-    // Coalesce bursts, retaining one refresh when another update arrives in flight.
+    if (account !== this.value.account || state.step !== 'authorized') return;
     if (this.refreshing.has(account)) { this.dirty.add(account); return; }
     this.refreshing.add(account);
     try {
       do {
         this.dirty.delete(account);
+        if (state.failed) break;
         await this.refreshChats(account);
         const chat = this.value.account === account ? this.value.chat : '';
-        if (chat) await this.load(account, chat);
+        if (chat && !state.failed) await this.load(account, chat);
       } while (this.dirty.has(account));
-    } catch (error) { if (this.value.account === account) this.value.error = String(error); }
+    } catch (error) { if (!state.failed && this.value.account === account) this.value.error = String(error); }
     finally { this.refreshing.delete(account); this.notify(); }
   }
 }
