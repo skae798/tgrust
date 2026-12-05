@@ -2,16 +2,19 @@
   import { createVirtualizer } from '@tanstack/svelte-virtual';
   import { get } from 'svelte/store';
   import { tick, onDestroy } from 'svelte';
+  import MessageText from './MessageText.svelte';
   import type { Message } from './lib/generated/Message';
   export let messages: Message[] = [];
   export let hasOlder = false;
   export let paging = false;
   export let canReply = true;
+  export let openLink: (uri: string) => void;
   export let loadOlder: () => Promise<void>;
   export let save: (message: Message) => void;
   export let preview: (message: Message) => void;
   export let reply: (message: Message) => void;
   export let remove: (message: Message) => void;
+  export let edit: (message: Message) => void;
   let viewport: HTMLDivElement;
   let atBottom = true;
   let previousFirst: number | undefined;
@@ -40,11 +43,27 @@
     }
   }
   $: configure(messages, viewport);
+  function messageMenu(node: HTMLDetailsElement) {
+    const panel = node.querySelector<HTMLElement>(':scope > div')!;
+    const close = () => { node.open = false; };
+    const outside = (event: PointerEvent) => { if (!node.contains(event.target as Node)) close(); };
+    const toggle = () => {
+      if (node.open && node.isConnected) {
+        panel.showPopover();
+        const anchor = node.getBoundingClientRect();
+        panel.style.setProperty('--menu-left', `${Math.max(8, Math.min(anchor.right - panel.offsetWidth, window.innerWidth - panel.offsetWidth - 8))}px`);
+        panel.style.setProperty('--menu-top', `${Math.max(8, Math.min(anchor.bottom + 5, window.innerHeight - panel.offsetHeight - 8))}px`);
+      } else if (panel.matches(':popover-open')) panel.hidePopover();
+    };
+    node.addEventListener('toggle', toggle); window.addEventListener('pointerdown', outside); window.addEventListener('resize', close);
+    return { destroy() { node.removeEventListener('toggle', toggle); window.removeEventListener('pointerdown', outside); window.removeEventListener('resize', close); if (panel.matches(':popover-open')) panel.hidePopover(); } };
+  }
   function measure(node: HTMLDivElement) {
     get(virtualizer).measureElement(node);
     return { destroy() { get(virtualizer).measureElement(null); } };
   }
   function scroll() {
+    viewport.querySelectorAll<HTMLDetailsElement>('.message-menu[open]').forEach((menu) => menu.open = false);
     atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
     if (viewport.scrollTop < 180 && hasOlder && !paging) void loadOlder();
   }
@@ -66,9 +85,9 @@
       {#if message}
         <div class="message-row" data-index={item.index} use:measure style:transform={`translateY(${item.start}px)`}>
           <article class:outgoing={message.outgoing} class="message" data-message-id={message.id} aria-label={`${message.sender}, ${time(message.timestamp)}`}>
-            <div class="message-meta"><strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}{#if (canReply && message.can_reply) || message.can_delete}<details class="message-menu"><summary aria-label={`Действия с сообщением ${message.id}`}>⋯</summary><div>{#if canReply && message.can_reply}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; reply(message); }}>Ответить</button>{/if}{#if message.can_delete}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; remove(message); }}>Удалить…</button>{/if}</div></details>{/if}</div>
+            <div class="message-meta"><strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}{#if (canReply && message.can_reply) || message.can_delete || message.can_edit}<details class="message-menu" use:messageMenu><summary aria-label={`Действия с сообщением ${message.id}`}>⋯</summary><div popover="manual">{#if canReply && message.can_reply}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; reply(message); }}>Ответить</button>{/if}{#if message.can_edit}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; edit(message); }}>Изменить…</button>{/if}{#if message.can_delete}<button on:click={(event) => { event.currentTarget.closest('details')!.open = false; remove(message); }}>Удалить…</button>{/if}</div></details>{/if}</div>
             {#if message.reply_to}<div class="reply-hint">Ответ на сообщение #{message.reply_to}</div>{/if}
-            <p class="message-text" dir="auto">{message.text}</p>
+            <p class="message-text" dir="auto"><MessageText text={message.text} spans={message.spans} links={message.links} identity={message.id} {openLink} /></p>
             {#if message.attachment}
               <div class="attachment"><span aria-hidden="true">↧</span><span>{message.attachment}</span></div>
               <div class="message-actions">

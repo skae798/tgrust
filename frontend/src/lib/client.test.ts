@@ -7,8 +7,8 @@ import type { PreparedUpload } from './generated/PreparedUpload';
 import type { Message } from './generated/Message';
 
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
-const page = (chat: string, ids: number[], older = false): Response => ({ kind: 'history', account: 'demo', chat, messages: ids.map((id) => message(id)), has_older: older, revision: '0' });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
+const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history' }> => ({ kind: 'history', account: 'demo', chat, messages: ids.map((id) => message(id)), has_older: older, revision: '0' });
 function setup() {
   const pending: { request: Request; result: ReturnType<typeof deferred<Response>> }[] = [];
   const transport: Transport = { call(request) { const result = deferred<Response>(); pending.push({ request, result }); if (request.kind === 'release_uploads' || request.kind === 'cancel_upload_preparation') result.resolve({ kind: 'done' }); return result.promise; } };
@@ -225,5 +225,51 @@ describe('scoped photo previews', () => {
     pending[2].result.resolve({ kind: 'connection', account: 'demo-work', step: 'phone' }); await connecting;
     pending[1].result.resolve({ kind: 'preview', token: 'other-account' }); await next;
     expect(client.value.photo).toBeNull(); expect(client.value.photoLoading).toBe(false);
+  });
+});
+
+
+describe('formatted drafts and acknowledged edits', () => {
+  it('uses canonical formatting in retry IDs and preserves newer formatting after an acknowledgement', async () => {
+    const { client, pending } = setup(); client.value.chat = '1';
+    client.setFormattedDraft({ text: 'styled', spans: [{ start: 0, end: 6, style: 'bold' }] });
+    const first = client.send(); pending[0].result.reject(new Error('uncertain')); await first;
+    client.setFormattedDraft({ text: 'styled', spans: [{ start: 0, end: 3, style: 'bold' }, { start: 3, end: 6, style: 'bold' }] });
+    const same = client.send(); expect(pending[1].request).toEqual(pending[0].request); pending[1].result.reject(new Error('uncertain')); await same;
+    client.setFormattedDraft({ text: 'styled', spans: [{ start: 0, end: 6, style: 'italic' }] }); const changed = client.send();
+    const a = pending[0].request; const b = pending[2].request;
+    if (a.kind !== 'send' || b.kind !== 'send') throw new Error('Unexpected request');
+    expect(b.submission.nonces).not.toEqual(a.submission.nonces);
+    client.setFormattedDraft({ text: 'new draft', spans: [{ start: 0, end: 3, style: 'code' }] });
+    pending[2].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await changed;
+    expect(client.history('demo', '1').styles).toEqual([{ start: 0, end: 3, style: 'code' }]);
+  });
+  it('keeps an edit against older history but accepts a later fresh server update', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10, 'old'));
+    const old = client.load('demo', '1'); const edit = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] });
+    client.value.account = 'demo-work'; client.value.chat = '2';
+    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'edited') }); expect(await edit).toBe(true);
+    pending[0].result.resolve(page('1', [10])); await old;
+    expect(history.messages.get(10)?.text).toBe('edited'); expect(client.history('demo-work', '2').messages.size).toBe(0);
+    const fresh = client.load('demo', '1'); pending[2].result.resolve({ ...page('1', []), messages: [message(10, 'newer from server')] }); await fresh;
+    expect(history.messages.get(10)?.text).toBe('newer from server');
+  });
+  it('protects an edited message from a delayed duplicate-send response even across refresh', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; client.setDraft('uncertain old submission');
+    const sending = client.send(); const editing = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] });
+    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'edited') }); await editing;
+    const refresh = client.load('demo', '1'); pending[2].result.resolve({ ...page('1', []), messages: [message(10, 'latest server text')] }); await refresh;
+    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(10, 'old cached send')] }); await sending;
+    expect(client.history('demo', '1').messages.get(10)?.text).toBe('latest server text');
+  });
+  it('does not resurrect a deletion with a late edit and rejects an unrelated acknowledgement', async () => {
+    const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10));
+    const editing = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] }); const deleting = client.deleteMessage('demo', '1', 10);
+    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: '1', message: 10 }); await deleting;
+    pending[0].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'late') }); await editing;
+    expect(history.messages.has(10)).toBe(false); expect(history.changes.has(10)).toBe(false);
+    const wrong = client.editMessage('demo', '1', 11, { text: 'kept', spans: [] });
+    pending[2].result.resolve({ kind: 'edited', account: 'other', chat: '1', message: message(11, 'wrong') }); expect(await wrong).toBe(false);
+    expect(history.messages.has(11)).toBe(false); expect(history.editing.size).toBe(0);
   });
 });
