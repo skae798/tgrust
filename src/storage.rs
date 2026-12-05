@@ -213,7 +213,7 @@ fn check_session_directory(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
+fn read_private_settings(path: &Path) -> Result<Option<glib::KeyFile>> {
     let info = match fs::symlink_metadata(path) {
         Ok(info) => info,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -235,14 +235,14 @@ fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
         text.len() <= 4096 && !text.contains('\0'),
         "Некорректный файл настроек"
     );
-    let key_file = gtk::glib::KeyFile::new();
+    let key_file = glib::KeyFile::new();
     key_file
-        .load_from_data(&text, gtk::glib::KeyFileFlags::NONE)
+        .load_from_data(&text, glib::KeyFileFlags::NONE)
         .map_err(|_| anyhow::anyhow!("Некорректный файл настроек"))?;
     Ok(Some(key_file))
 }
 
-fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<()> {
+fn write_private_settings(path: &Path, key_file: &glib::KeyFile) -> Result<()> {
     let directory = path.parent().context("Нет каталога настроек")?;
     check_session_directory(directory)?;
     let data = key_file.to_data();
@@ -274,7 +274,7 @@ pub fn remember_account_identity(
     identity: &crate::model::AccountIdentity,
 ) -> Result<()> {
     let path = session_directory()?.join(format!("{}.session.identity", profile.key()));
-    let key_file = gtk::glib::KeyFile::new();
+    let key_file = glib::KeyFile::new();
     key_file.set_int64("Account", "UserId", identity.user_id);
     key_file.set_string("Account", "Name", &identity.name);
     key_file.set_string("Account", "Username", &identity.username);
@@ -282,7 +282,7 @@ pub fn remember_account_identity(
 }
 
 pub fn application_credentials() -> Result<Option<(i32, String)>> {
-    let directory = gtk::glib::user_config_dir().join("tgrust");
+    let directory = glib::user_config_dir().join("tgrust");
     match check_session_directory(&directory) {
         Ok(()) => {}
         Err(error)
@@ -307,12 +307,12 @@ pub fn application_credentials() -> Result<Option<(i32, String)>> {
 }
 
 pub fn save_application_credentials(id: i32, hash: &str) -> Result<()> {
-    let directory = gtk::glib::user_config_dir().join("tgrust");
+    let directory = glib::user_config_dir().join("tgrust");
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&directory)?;
-    let key_file = gtk::glib::KeyFile::new();
+    let key_file = glib::KeyFile::new();
     key_file.set_integer("Telegram", "ApiId", id);
     key_file.set_string("Telegram", "ApiHash", hash);
     write_private_settings(&directory.join("telegram-app.conf"), &key_file)
@@ -606,6 +606,43 @@ mod tests {
             }),
             10
         );
+        Ok(())
+    }
+
+    #[test]
+    fn discovered_legacy_sqlite_session_is_selected_and_reopened_without_credentials() -> Result<()>
+    {
+        use crate::{launch::automatic_account, model::AccountProfile};
+        use grammers_session::{Session, storages::SqliteSession, types::UpdateState};
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("tgrust");
+        let profile = AccountProfile::legacy(123);
+        let runtime = tokio::runtime::Runtime::new()?;
+        {
+            let (path, _legacy_lock) = open_profile_in(&directory, &profile, true)?;
+            runtime.block_on(async {
+                let session = SqliteSession::open(&path).await?;
+                session
+                    .set_update_state(UpdateState::Primary {
+                        pts: 42,
+                        date: 1,
+                        seq: 1,
+                    })
+                    .await?;
+                Ok::<_, anyhow::Error>(())
+            })?;
+            assert!(open_profile_in(&directory, &profile, false).is_err());
+        }
+        let profiles = find_saved_accounts(&directory)?;
+        let selected = automatic_account(&profiles).unwrap();
+        assert_eq!(selected, &profile);
+        let (path, _tauri_lock) = open_profile_in(&directory, selected, false)?;
+        assert_eq!(path.file_name().unwrap(), "123.session");
+        runtime.block_on(async {
+            let session = SqliteSession::open(path).await?;
+            assert_eq!(session.updates_state().await?.pts, 42);
+            Ok::<_, anyhow::Error>(())
+        })?;
         Ok(())
     }
 

@@ -68,12 +68,12 @@ pub fn configuration(settings: &ProxySettings) -> Result<ConnectionParams> {
 }
 
 pub fn load() -> Result<ProxySettings> {
-    load_in(&gtk::glib::user_config_dir().join("tgrust"))
+    load_in(&glib::user_config_dir().join("tgrust"))
         .context("Не удалось прочитать настройки прокси")
 }
 
 pub fn save(settings: &ProxySettings) -> Result<()> {
-    save_in(&gtk::glib::user_config_dir().join("tgrust"), settings)
+    save_in(&glib::user_config_dir().join("tgrust"), settings)
         .context("Не удалось сохранить настройки прокси")
 }
 
@@ -116,8 +116,8 @@ fn load_in(directory: &Path) -> Result<ProxySettings> {
         data.len() as u64 <= MAX_FILE_BYTES && !data.contains('\0'),
         "Некорректный файл настроек прокси"
     );
-    let key = gtk::glib::KeyFile::new();
-    key.load_from_data(&data, gtk::glib::KeyFileFlags::NONE)
+    let key = glib::KeyFile::new();
+    key.load_from_data(&data, glib::KeyFileFlags::NONE)
         .map_err(|_| anyhow::anyhow!("Некорректный файл настроек прокси"))?;
     let get = |name| {
         key.string(GROUP, name)
@@ -158,7 +158,7 @@ fn save_in(directory: &Path, settings: &ProxySettings) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.as_file()
         .set_permissions(Permissions::from_mode(0o600))?;
-    let key = gtk::glib::KeyFile::new();
+    let key = glib::KeyFile::new();
     key.set_boolean(GROUP, "Enabled", settings.enabled);
     for (name, value) in [
         ("Host", &settings.host),

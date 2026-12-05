@@ -1,4 +1,4 @@
-pub(crate) mod quicktime;
+pub mod quicktime;
 
 use std::fs::File;
 use std::io::Read;
@@ -160,8 +160,8 @@ fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Vid
     gst::init()?;
     let mut header = [0; 4096];
     let count = file.read(&mut header)?;
-    let (content_type, _) = gtk::gio::content_type_guess(Some(&upload.name), &header[..count]);
-    let mime = gtk::gio::content_type_get_mime_type(&content_type)
+    let (content_type, _) = gio::content_type_guess(Some(&upload.name), &header[..count]);
+    let mime = gio::content_type_get_mime_type(&content_type)
         .map(String::from)
         .unwrap_or_else(|| "application/octet-stream".into());
     // A local video container is the attachment, not a playlist whose entries
@@ -244,7 +244,7 @@ fn discover(uri: &str, cancelled: &AtomicBool) -> Result<pbutils::DiscovererInfo
     // The synchronous GIR binding discards the owned info when the C API returns
     // both info and GError. The signal borrows both; cloning explicitly keeps
     // ownership balanced on success and error, without application-side FFI.
-    let context = gtk::glib::MainContext::new();
+    let context = glib::MainContext::new();
     context.with_thread_default(|| {
         let discoverer = pbutils::Discoverer::new(gst::ClockTime::from_seconds(PROBE_SECONDS))?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);

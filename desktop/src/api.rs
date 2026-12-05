@@ -1,0 +1,219 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+// Identifiers that can exceed JavaScript's safe integer range cross IPC as strings.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Account {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub preview: String,
+    pub unread: i32,
+    pub archived: bool,
+    pub can_write: bool,
+    pub forum: bool,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Message {
+    pub id: i32,
+    pub sender: String,
+    pub text: String,
+    pub timestamp: f64,
+    pub outgoing: bool,
+    pub attachment: Option<String>,
+    pub photo: bool,
+    pub spoiler: bool,
+    pub ephemeral: bool,
+    pub reply_to: Option<i32>,
+    pub edited: bool,
+    pub pinned: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
+    pub can_reply: bool,
+    pub can_forward: bool,
+    pub topic: Option<i32>,
+}
+
+impl From<tgrust::model::Message> for Message {
+    fn from(message: tgrust::model::Message) -> Self {
+        let text = tgrust::model::redact_spoilers(&message.text, &message.styles).into_owned();
+        Self {
+            id: message.id,
+            sender: message.sender,
+            text,
+            timestamp: message.timestamp as f64,
+            outgoing: message.outgoing,
+            attachment: message.attachment,
+            photo: !message.ephemeral && message.photo_preview,
+            spoiler: message.media_spoiler.is_some(),
+            ephemeral: message.ephemeral,
+            reply_to: message.reply_to,
+            edited: message.edited,
+            pinned: message.pinned,
+            can_edit: message.can_edit,
+            can_delete: message.can_delete,
+            can_reply: message.can_reply,
+            can_forward: message.can_forward,
+            topic: message.topic,
+        }
+    }
+}
+
+impl From<tgrust::model::Chat> for Chat {
+    fn from(chat: tgrust::model::Chat) -> Self {
+        Self {
+            id: chat.id.to_string(),
+            title: chat.title,
+            preview: chat.preview,
+            unread: chat.unread,
+            archived: chat.archived,
+            can_write: chat.can_write,
+            forum: chat.forum,
+            pinned: chat.pinned,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+#[serde(rename_all = "snake_case")]
+pub enum LoginStep {
+    Phone,
+    Code,
+    Password,
+    Authorized,
+}
+
+impl From<tgrust::telegram::LoginStep> for LoginStep {
+    fn from(step: tgrust::telegram::LoginStep) -> Self {
+        match step {
+            tgrust::telegram::LoginStep::Phone => Self::Phone,
+            tgrust::telegram::LoginStep::Code => Self::Code,
+            tgrust::telegram::LoginStep::Password => Self::Password,
+            tgrust::telegram::LoginStep::Authorized => Self::Authorized,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Request {
+    Startup,
+    Connect {
+        account: String,
+    },
+    AddAccount,
+    SaveCredentials {
+        api_id: i32,
+        api_hash: String,
+    },
+    Login {
+        account: String,
+        value: String,
+    },
+    RestartLogin {
+        account: String,
+    },
+    Chats {
+        account: String,
+    },
+    History {
+        account: String,
+        chat: String,
+        before: Option<i32>,
+    },
+    Send {
+        account: String,
+        chat: String,
+        text: String,
+        nonce: String,
+        reply_to: Option<i32>,
+    },
+    Save {
+        account: String,
+        chat: String,
+        message: i32,
+    },
+    Preview {
+        account: String,
+        chat: String,
+        message: i32,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Response {
+    Startup {
+        demo: bool,
+        accounts: Vec<Account>,
+        auto_connect: Option<String>,
+        has_credentials: bool,
+    },
+    Connection {
+        account: String,
+        step: LoginStep,
+    },
+    Chats {
+        account: String,
+        chats: Vec<Chat>,
+    },
+    History {
+        account: String,
+        chat: String,
+        messages: Vec<Message>,
+        has_older: bool,
+        revision: String,
+    },
+    Sent {
+        account: String,
+        chat: String,
+        messages: Vec<Message>,
+    },
+    Saved {
+        saved: bool,
+    },
+    Preview {
+        token: String,
+    },
+    Done,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct CoreEvent {
+    pub account: String,
+    pub revision: String,
+    pub reconnecting: bool,
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn timed_manual_save_policy_comes_from_the_shared_core_model() {
+        let mut message = tgrust::demo::history(1).remove(0);
+        message.ephemeral = true;
+        message.attachment = Some("available-timed-file.jpg".into());
+        message.photo_preview = false;
+        let view: Message = message.clone().into();
+        assert_eq!(view.attachment.as_deref(), Some("available-timed-file.jpg"));
+        assert_eq!(view.text, message.text);
+        assert!(!view.photo);
+        message.attachment = None;
+        assert!(Message::from(message).attachment.is_none());
+    }
+}

@@ -13,6 +13,9 @@ APP_ID = "io.github.skae798.tgrust"
 
 
 class MetadataPreflight(unittest.TestCase):
+    script = "build-flatpak.sh"
+    app_id = APP_ID
+
     def setUp(self):
         parser = shutil.which("appstreamcli")
         self.assertIsNotNone(parser, "Install AppStream CLI for metadata checks")
@@ -47,6 +50,8 @@ class MetadataPreflight(unittest.TestCase):
             path.chmod(0o755)
 
         marker = "import os\nfrom pathlib import Path\np=Path(os.environ['TGRUST_METADATA_TEST_CASE'])\n"
+        tool("node", "raise SystemExit(0)\n")
+        tool("npm", marker + "(p/'npm-reached').touch()\n")
         tool("cargo", marker + "(p/'cargo-reached').touch()\nraise SystemExit(42)\n")
         for name in ("flatpak", "flatpak-builder"):
             tool(name, marker + "(p/'sdk-reached').touch()\nraise SystemExit(43)\n")
@@ -57,14 +62,14 @@ class MetadataPreflight(unittest.TestCase):
             "(p/'validator-reached').touch()\n"
             f"os.execv({parser!r}, [{parser!r}, *sys.argv[1:]])\n",
         )
-        self.write("scripts/build-flatpak.sh", (ROOT / "scripts/build-flatpak.sh").read_text())
+        self.write(f"scripts/{self.script}", (ROOT / "scripts" / self.script).read_text())
         self.write(
             "scripts/verify-flatpak-bundle.py",
             "import sys\nassert sys.argv[1:]==['--check-tools']\n",
         )
-        for path in ("Cargo.toml", "Cargo.lock", "LICENSE", "src/main.rs", "patches/fixture"):
+        for path in ("Cargo.toml", "Cargo.lock", "LICENSE", "src/main.rs", "patches/fixture", "desktop/Cargo.toml", "frontend/package.json"):
             self.write(path, "Synthetic metadata preflight fixture\n")
-        self.write(f"packaging/flatpak/{APP_ID}.yml", "Synthetic SDK fixture, never executed\n")
+        self.write(f"packaging/flatpak/{self.app_id}.yml", "Synthetic SDK fixture, never executed\n")
         self.command("git", "init", "--quiet", check=True)
 
     def write(self, path, text):
@@ -79,14 +84,14 @@ class MetadataPreflight(unittest.TestCase):
         )
 
     def build(self, metadata):
-        self.write(f"data/{APP_ID}.metainfo.xml", metadata)
+        self.write(f"data/{self.app_id}.metainfo.xml", metadata)
         self.command("git", "add", ".", check=True)
         self.command(
             "git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Synthetic Fixture",
             "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "Fixture",
             check=True,
         )
-        return self.command("bash", "scripts/build-flatpak.sh", str(self.case / "test.flatpak"))
+        return self.command("bash", f"scripts/{self.script}", str(self.case / "test.flatpak"))
 
     def test_invalid_archived_metadata_stops_before_downloads_and_sdk(self):
         result = self.build("<component><id></component>\n")
@@ -96,11 +101,23 @@ class MetadataPreflight(unittest.TestCase):
         self.assertFalse((self.case / "sdk-reached").exists(), result.stderr)
 
     def test_valid_archived_metadata_reaches_dependency_preparation(self):
-        result = self.build((ROOT / f"data/{APP_ID}.metainfo.xml").read_text())
+        result = self.build((ROOT / f"data/{self.app_id}.metainfo.xml").read_text())
         self.assertTrue((self.case / "validator-reached").exists(), result.stderr)
         self.assertTrue((self.case / "cargo-reached").exists(), result.stderr)
         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
         self.assertFalse((self.case / "sdk-reached").exists(), result.stderr)
+
+
+class TauriMetadataPreflight(MetadataPreflight):
+    script = "build-tauri-flatpak.sh"
+    app_id = APP_ID + ".preview"
+
+    def test_invalid_preview_metadata_does_not_download_frontend_dependencies(self):
+        result = self.build("<component><id></component>\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.case / "validator-reached").exists(), result.stderr)
+        self.assertFalse((self.case / "npm-reached").exists())
+        self.assertFalse((self.case / "sdk-reached").exists())
 
 
 if __name__ == "__main__":

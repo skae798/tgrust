@@ -11,7 +11,7 @@ use super::{
 };
 use crate::model::{ChatKind, IncomingMessage};
 
-pub(crate) struct PendingNotification {
+pub struct PendingNotification {
     message: IncomingMessage,
     channel: Option<ChannelHint>,
     reply_root: Option<i32>,
@@ -44,7 +44,7 @@ struct ChannelAudience {
 }
 
 #[derive(Default)]
-pub(crate) struct NotificationFilter {
+pub struct NotificationFilter {
     channels: HashMap<i64, (Instant, ChannelAudience)>,
     // The origin of an existing thread does not change. Mute settings are checked separately.
     origins: HashMap<(i64, i32), Option<i64>>,
@@ -174,7 +174,7 @@ fn discussion_origin(raw: &types::Message, chat: i64, linked: bool) -> Option<i6
 }
 
 impl Telegram {
-    pub(crate) async fn desktop_notification(
+    pub async fn desktop_notification(
         &self,
         filter: &mut NotificationFilter,
         pending: PendingNotification,

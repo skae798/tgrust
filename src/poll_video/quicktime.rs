@@ -99,7 +99,7 @@ struct Metadata {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlaybackGeometry {
+pub struct PlaybackGeometry {
     pub coded_display: (i32, i32),
     pub corrected_display: (i32, i32),
 }
@@ -120,7 +120,7 @@ impl PlaybackGeometry {
     }
 }
 
-pub(crate) async fn inspect_playback(file: &File) -> Option<PlaybackGeometry> {
+pub async fn inspect_playback(file: &File) -> Option<PlaybackGeometry> {
     let file = file.try_clone().ok()?;
     let cancelled = std::sync::Arc::new(AtomicBool::new(false));
     struct Cancel(std::sync::Arc<AtomicBool>);
@@ -138,7 +138,7 @@ pub(crate) async fn inspect_playback(file: &File) -> Option<PlaybackGeometry> {
 
 /// Only a single raw/JPEG description and a version-0 orthogonal track matrix.
 /// Read the existing complete file, never a remote/streaming source or payload.
-pub(crate) fn playback_geometry(file: &File, cancelled: &AtomicBool) -> Option<PlaybackGeometry> {
+pub fn playback_geometry(file: &File, cancelled: &AtomicBool) -> Option<PlaybackGeometry> {
     let mut reader = Reader {
         file,
         remaining: MAX_ATOMS,

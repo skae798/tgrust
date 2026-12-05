@@ -15,8 +15,8 @@ pub(crate) mod playback_chunk;
 mod poll_voters;
 mod reply_previews;
 mod sender_moderation;
-pub(crate) use desktop_notifications::NotificationFilter;
-use desktop_notifications::{PendingNotification, notification_for};
+use desktop_notifications::notification_for;
+pub use desktop_notifications::{NotificationFilter, PendingNotification};
 mod forum_management;
 mod forum_mode;
 mod forum_topics;
@@ -5046,7 +5046,7 @@ fn audio_info(media: &Media) -> Option<AudioInfo> {
             duration: u32::try_from(audio.duration)
                 .ok()
                 .filter(|seconds| *seconds > 0),
-            waveform: crate::audio::waveform(audio.waveform.as_deref().unwrap_or_default()),
+            waveform: crate::waveform::waveform(audio.waveform.as_deref().unwrap_or_default()),
         })
     })
 }

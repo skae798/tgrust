@@ -32,20 +32,22 @@ def load_flatpak():
     return Flatpak, Gio, GLib, GdkPixbuf
 
 
-def verify(path, Flatpak, Gio, GLib, GdkPixbuf):
+def verify(path, Flatpak, Gio, GLib, GdkPixbuf, preview=False):
+    app_id = APP_ID + ".preview" if preview else APP_ID
+    command = "tgrust-tauri" if preview else "tgrust"
     if not path.is_file():
         raise ValueError("Expected a regular Flatpak bundle file.")
     bundle = Flatpak.BundleRef.new(Gio.File.new_for_path(str(path)))
-    if bundle.get_kind() != Flatpak.RefKind.APP or bundle.get_name() != APP_ID:
+    if bundle.get_kind() != Flatpak.RefKind.APP or bundle.get_name() != app_id:
         raise ValueError("Expected a tgrust application bundle.")
     metadata = bundle.get_metadata()
     if metadata is None:
         raise ValueError("Bundle has no application metadata.")
     config = configparser.ConfigParser(interpolation=None)
     config.read_string(metadata.get_data().decode("utf-8"))
-    if config.get("Application", "name", fallback=None) != APP_ID:
+    if config.get("Application", "name", fallback=None) != app_id:
         raise ValueError("Application metadata does not identify tgrust.")
-    if config.get("Application", "command", fallback=None) != "tgrust":
+    if config.get("Application", "command", fallback=None) != command:
         raise ValueError("Bundle command does not launch tgrust.")
     runtime = config.get("Application", "runtime", fallback="")
     parts = runtime.split("/")
@@ -65,12 +67,12 @@ def verify(path, Flatpak, Gio, GLib, GdkPixbuf):
         raise ValueError("AppStream catalog exceeds 1 MiB.")
     root = ET.fromstring(xml)
     components = root.findall("component") if root.tag == "components" else [root]
-    matches = [component for component in components if component.findtext("id") == APP_ID]
+    matches = [component for component in components if component.findtext("id") == app_id]
     if len(matches) != 1 or matches[0].tag != "component":
         raise ValueError("AppStream must contain exactly one tgrust component.")
     if matches[0].get("type") != "desktop-application":
         raise ValueError("AppStream component is not a desktop application.")
-    if matches[0].findtext("launchable[@type='desktop-id']") != APP_ID + ".desktop":
+    if matches[0].findtext("launchable[@type='desktop-id']") != app_id + ".desktop":
         raise ValueError("AppStream desktop launchable does not match tgrust.")
     for size in (64, 128):
         icon = bundle.get_icon(size)
@@ -100,6 +102,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path, nargs="?")
     parser.add_argument("--check-tools", action="store_true", help="check GI bindings only")
+    parser.add_argument("--preview", action="store_true", help="verify the separate Tauri Preview app")
     args = parser.parse_args()
     if args.check_tools == (args.bundle is not None):
         parser.error("provide a bundle or --check-tools")
@@ -111,7 +114,7 @@ def main():
     if args.check_tools:
         return 0
     try:
-        result = verify(args.bundle, Flatpak, Gio, GLib, GdkPixbuf)
+        result = verify(args.bundle, Flatpak, Gio, GLib, GdkPixbuf, args.preview)
     except (
         ValueError, OSError, EOFError, zlib.error, configparser.Error, ET.ParseError, GLib.Error
     ) as error:

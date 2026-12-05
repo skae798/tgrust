@@ -1,0 +1,159 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { Client, scope } from './lib/client';
+  import { native, subscribe, imageUrl } from './lib/transport';
+  import type { Message } from './lib/generated/Message';
+  import History from './History.svelte';
+
+  const client = new Client(native);
+  const view = client.store;
+  let query = '';
+  let archive = false;
+  let loginValue = '';
+  let credentialsOpen = false;
+  let apiId = '';
+  let apiHash = '';
+  let working = false;
+  let toast = '';
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let photo: string | null = null;
+  let photoName = '';
+  let composer: HTMLTextAreaElement;
+  let search: HTMLInputElement;
+  let sidebar: HTMLElement;
+
+  $: accountState = $view.accountStates.get($view.account);
+  $: chats = (accountState?.chats ?? []).filter((chat) => chat.archived === archive && chat.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  $: chat = accountState?.chats.find((chat) => chat.id === $view.chat);
+  $: history = $view.chat ? client.history($view.account, $view.chat) : undefined;
+  $: messages = history ? [...history.messages.values()].sort((a, b) => a.id - b.id) : [];
+  $: step = accountState?.step;
+  $: canWrite = !!chat?.can_write && !chat?.forum;
+
+  function notice(text: string) {
+    toast = text; if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast = '', 5000);
+  }
+  async function chooseChat(id: string) { await client.selectChat(id); await tick(); composer?.focus(); }
+  async function save(message: Message) {
+    const account = $view.account; const chat = $view.chat;
+    working = true;
+    try {
+      const response = await native.call({ kind: 'save', account, chat, message: message.id });
+      if (response.kind === 'saved' && response.saved) notice('Вложение сохранено');
+    } catch (error) { notice(String(error)); }
+    finally { working = false; }
+  }
+  async function preview(message: Message) {
+    const account = $view.account; const chat = $view.chat;
+    working = true;
+    try {
+      const response = await native.call({ kind: 'preview', account, chat, message: message.id });
+      if (response.kind === 'preview') { photo = imageUrl(response.token); photoName = message.attachment ?? 'Фото'; }
+    } catch (error) { notice(String(error)); }
+    finally { working = false; }
+  }
+  async function login() { const value = loginValue; loginValue = ''; await client.login(value); }
+  async function saveCredentials() {
+    working = true;
+    try {
+      await native.call({ kind: 'save_credentials', api_id: Number(apiId), api_hash: apiHash });
+      apiHash = ''; apiId = ''; credentialsOpen = false; $view.hasCredentials = true; client.notify(); notice('Ключи приложения сохранены');
+    } catch (error) { notice(String(error)); }
+    finally { working = false; }
+  }
+  async function addAccount() {
+    working = true;
+    try {
+      const response = await native.call({ kind: 'add_account' });
+      if (response.kind === 'connection') {
+        $view.accounts = [...$view.accounts, { key: response.account, label: 'Новый аккаунт' }];
+        await client.connect(response.account);
+      }
+    } catch (error) { notice(String(error)); }
+    finally { working = false; }
+  }
+  function keydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      if (photo) photo = null;
+      else if (credentialsOpen) { credentialsOpen = false; apiHash = ''; }
+      else if ($view.chat) { $view.chat = ''; client.notify(); void tick().then(() => sidebar?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus()); }
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); search?.focus(); }
+  }
+  function chatKeys(event: KeyboardEvent) {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const buttons = [...sidebar.querySelectorAll<HTMLButtonElement>('.chat-button')];
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : index + (event.key === 'ArrowDown' ? 1 : -1);
+    buttons[Math.max(0, Math.min(next, buttons.length - 1))]?.focus(); event.preventDefault();
+  }
+  function dialog(node: HTMLDialogElement) {
+    const previous = document.activeElement as HTMLElement | null;
+    node.showModal();
+    return { destroy() { node.close(); previous?.focus(); } };
+  }
+  onMount(() => {
+    let disposed = false; let unlisten: (() => void) | undefined;
+    void subscribe((event) => { void client.update(event); }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch((error) => notice(String(error)));
+    void client.startup();
+    return () => { disposed = true; unlisten?.(); if (toastTimer) clearTimeout(toastTimer); };
+  });
+</script>
+
+<svelte:window on:keydown={keydown} />
+<div class="app-shell" class:conversation-open={!!$view.chat}>
+  <aside class="sidebar" bind:this={sidebar} aria-label="Аккаунты и чаты">
+    <header class="brand"><span class="brand-mark" aria-hidden="true">↗</span><div><h1>tgrust <span>Preview</span></h1><p>{$view.demo ? 'Демонстрационные данные' : 'Telegram · Tauri'}</p></div></header>
+    <div class="account-bar">
+      <select aria-label="Аккаунт" value={$view.account} on:change={(event) => { loginValue = ''; void client.connect(event.currentTarget.value); }} disabled={$view.connecting || working}>
+        <option value="" disabled>Выберите аккаунт</option>
+        {#each $view.accounts as account}<option value={account.key}>{account.label}</option>{/each}
+      </select>
+      {#if !$view.demo}<button class="icon-button" title="Добавить аккаунт" aria-label="Добавить аккаунт" on:click={addAccount} disabled={working || !$view.hasCredentials}>+</button>{/if}
+    </div>
+    <div class="search-box"><span aria-hidden="true">⌕</span><input bind:this={search} bind:value={query} type="search" placeholder="Поиск чатов" aria-label="Поиск чатов" /></div>
+    <nav class="chat-tabs" aria-label="Список чатов"><button class:active={!archive} aria-pressed={!archive} on:click={() => archive = false}>Все чаты</button><button class:active={archive} aria-pressed={archive} on:click={() => archive = true}>Архив</button></nav>
+    <div class="chat-list" role="region" aria-label="Чаты" tabindex="-1">
+      {#each chats as item (item.id)}
+        <button class="chat-button" on:keydown={chatKeys} class:selected={item.id === $view.chat} aria-current={item.id === $view.chat ? 'true' : undefined} on:click={() => chooseChat(item.id)}>
+          <span class="avatar" aria-hidden="true">{item.title.slice(0, 1)}</span>
+          <span class="chat-copy"><strong>{item.title}</strong><span>{item.preview || 'Нет сообщений'}</span></span>
+          {#if item.unread > 0}<span class="unread" aria-label={`${item.unread} непрочитанных`}>{item.unread}</span>{/if}
+        </button>
+      {/each}
+      {#if !chats.length && step === 'authorized' && !$view.connecting}<p class="empty-hint">{query ? 'Чаты не найдены. Измените запрос.' : 'В этом списке пока нет чатов.'}</p>{/if}
+    </div>
+    <footer class="sidebar-footer"><span class="connection-dot" class:offline={accountState?.reconnecting}></span><span>{accountState?.reconnecting ? 'Переподключение…' : $view.connecting ? 'Подключение…' : step === 'authorized' ? 'Подключено' : 'Вход в аккаунт'}</span>{#if !$view.demo}<button on:click={() => credentialsOpen = true} aria-label="Ключи приложения Telegram" title="Ключи приложения Telegram">⚙</button>{/if}</footer>
+  </aside>
+  <main class="conversation">
+    {#if $view.error}<div role="alert" class="error-banner"><span>{$view.error}</span><button on:click={() => $view.account ? client.connect($view.account) : client.startup()}>Повторить</button></div>{/if}
+    {#if $view.connecting}<div role="status" class="progress-line">Подключение…</div>{/if}
+    {#if chat && history}
+      <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={() => { $view.chat = ''; client.notify(); }}>‹</button><span class="avatar small" aria-hidden="true">{chat.title.slice(0, 1)}</span><div><h2>{chat.title}</h2><p>{chat.forum ? 'Форум · темы ещё не перенесены' : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button></header>
+      {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
+      {#if history.loading}<div class="progress-line" role="status">Загрузка истории…</div>{/if}
+      {#key scope($view.account, $view.chat)}
+        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} />
+      {/key}
+      <form class="composer" on:submit|preventDefault={() => client.send()}>
+        <label class="sr-only" for="message">Сообщение</label>
+        <textarea id="message" bind:this={composer} value={history.draft} on:input={(event) => client.setDraft(event.currentTarget.value)} placeholder={canWrite ? 'Написать сообщение…' : chat.forum ? 'Темы форума пока доступны в GTK-клиенте' : 'В этом чате нельзя отправлять сообщения'} disabled={!canWrite} rows="2" on:keydown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void client.send(); } }}></textarea>
+        <button class="primary send" type="submit" disabled={!canWrite || history.sending || !history.draft.trim()} aria-label="Отправить сообщение">{history.sending ? '…' : '↑'}</button>
+        <small>{history.attempt && !history.sending ? 'При повторной отправке сохраняется идентификатор сообщения.' : 'Enter — отправить · Shift+Enter — новая строка'}</small>
+      </form>
+    {:else if step && step !== 'authorized'}
+      <section class="welcome"><div class="welcome-symbol">↗</div><h2>Вход в Telegram</h2><p>{step === 'phone' ? 'Введите номер телефона в международном формате.' : step === 'code' ? 'Введите код, полученный в Telegram.' : 'Введите облачный пароль Telegram.'}</p><form class="login-form" on:submit|preventDefault={login}><label for="login-value">{step === 'phone' ? 'Номер телефона' : step === 'code' ? 'Код входа' : 'Облачный пароль'}</label><input id="login-value" type={step === 'password' ? 'password' : 'text'} autocomplete="off" bind:value={loginValue} required disabled={$view.connecting} /><button type="submit" class="primary" disabled={$view.connecting}>Продолжить</button>{#if step !== 'phone'}<button type="button" on:click={() => client.login('', true)} disabled={$view.connecting}>Начать вход заново</button>{/if}</form></section>
+    {:else}
+      <section class="welcome"><div class="welcome-symbol">↗</div><h2>{$view.accounts.length ? 'Ваши чаты — рядом' : 'Добро пожаловать в tgrust'}</h2><p>{$view.accounts.length ? 'Выберите чат слева, чтобы начать переписку.' : 'Сохраните ключи собственного приложения Telegram и добавьте аккаунт.'}</p>{#if !$view.accounts.length && !$view.demo}<button class="primary" on:click={() => credentialsOpen = true}>Ключи приложения Telegram</button>{/if}<span class="shortcut">Ctrl+K · поиск чатов</span><p class="preview-note">Предварительная версия. Полный набор функций остаётся доступен в GTK-клиенте.</p></section>
+    {/if}
+  </main>
+</div>
+{#if toast}<div role="status" class="toast">{toast}</div>{/if}
+{#if working}<div class="activity" role="status">Обработка…</div>{/if}
+{#if credentialsOpen}
+  <dialog use:dialog class="modal" aria-labelledby="credentials-title" on:cancel={() => { credentialsOpen = false; apiHash = ''; }}><h2 id="credentials-title">Ключи приложения Telegram</h2><p>Используйте собственную пару с my.telegram.org. Она хранится локально с правами 0600.</p><form on:submit|preventDefault={saveCredentials}><label for="api-id">API ID</label><input id="api-id" bind:value={apiId} inputmode="numeric" pattern="[0-9]+" required /><label for="api-hash">API hash</label><input id="api-hash" type="password" bind:value={apiHash} autocomplete="off" required minlength="32" maxlength="32" /><div class="dialog-actions"><button type="button" on:click={() => { credentialsOpen = false; apiHash = ''; }}>Отмена</button><button class="primary" disabled={working}>Сохранить</button></div></form></dialog>
+{/if}
+{#if photo}
+  <dialog use:dialog class="modal photo-modal" aria-label={photoName} on:cancel={() => photo = null}><header><strong>{photoName}</strong><button on:click={() => photo = null} aria-label="Закрыть фото">×</button></header><img src={photo} alt={photoName} on:error={() => notice('Предпросмотр устарел. Откройте фото заново.')} /></dialog>
+{/if}

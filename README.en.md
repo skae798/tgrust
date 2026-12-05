@@ -4,6 +4,26 @@
 
 An unofficial Telegram client for GNOME/Wayland, built with Rust, GTK 4, and Libadwaita.
 
+## Tauri Preview
+
+Migration to Tauri 2 + Svelte + TypeScript has started. GTK remains the primary working client. Preview runs as the separate `tgrust-tauri` executable; the [migration and verification matrix](docs/tauri-migration.md) tracks remaining features. The first slice supports local-session restoration and automatic connection, account/chat selection, phone sign-in, history, text sending, photo preview and manual saving of available attachments. QR login, uploads, message actions, media playback, polls, bots and other features are still being migrated. The new interface has not yet been verified against a live Telegram test account.
+
+Preview requires Rust 1.100+, Node.js 24 with npm, CMake/libclang, WebKitGTK 4.1/GTK3 and GStreamer. On Fedora additionally install `webkit2gtk4.1-devel gtk3-devel`; shared Rust/GStreamer requirements are in the [guide](docs/guide.md). Tauri uses WebKitGTK on Linux, so system GTK dependencies remain.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run check
+npm --prefix frontend test
+npm --prefix frontend run build
+cargo build --locked -p tgrust-tauri --features custom-protocol
+cargo run --locked -p tgrust-tauri --features custom-protocol -- --demo
+```
+
+Without `--demo`, Preview uses the existing native session/settings paths, including saved credentials and SOCKS5. Close GTK before opening the same account; the session file lock prevents concurrent use. No files need changing or moving. Rollback: close Preview and launch the previous `tgrust`.
+
+Once the migration lands on `main`, `scripts/update.sh --tauri-preview` builds/installs a separate binary and launcher. The ordinary script and GTK auto-updater continue to serve the working client; Preview does not join its automatic update channel. Build a Preview bundle from committed `HEAD` with `scripts/build-tauri-flatpak.sh ./tgrust-preview.flatpak`. Its separate `io.github.skae798.tgrust.preview` ID leaves the working Flatpak installed; this sandbox has isolated data and does not yet automatically import the previous Flatpak session. See the matrix for development, verification and rollback commands.
+
+
 ## Quick start
 
 For Fedora 45 x86_64, download `tgrust-fedora45-x86_64` from the [latest release](https://github.com/skae798/tgrust/releases/latest). Install the client and launch the demo from the download folder.

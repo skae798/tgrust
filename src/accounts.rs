@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use gtk::{gio, glib};
 use tokio::runtime::Runtime;
 
@@ -79,8 +79,7 @@ impl Accounts {
             (Ok(Some((id, hash))), Ok(profiles)) => {
                 if profiles.is_empty() {
                     self.open(Account::Saved(AccountProfile::legacy(id)), Some(hash))
-                } else if profiles.len() == 1 {
-                    let profile = profiles.into_iter().next().unwrap();
+                } else if let Some(profile) = crate::launch::automatic_account(&profiles).cloned() {
                     let hash = (profile.api_id == id).then_some(hash);
                     self.open(Account::Saved(profile), hash)
                 } else {
@@ -519,61 +518,8 @@ fn show_error(status: &gtk::Label, error: &anyhow::Error) {
     status.set_visible(true);
 }
 
-fn parse_api_id(value: &str) -> Result<i32> {
-    let id: i32 = value.parse().context("API ID должен быть целым числом")?;
-    ensure!(id > 0, "API ID должен быть положительным");
-    Ok(id)
-}
-
-pub fn validate_hash(hash: &str) -> Result<()> {
-    ensure!(
-        hash.len() == 32 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "API hash должен содержать 32 шестнадцатеричных символа"
-    );
-    Ok(())
-}
-
-fn next_profile(api_id: i32, profiles: &[AccountProfile]) -> Result<AccountProfile> {
-    if !profiles.iter().any(|profile| profile.api_id == api_id) {
-        return Ok(AccountProfile::legacy(api_id));
-    }
-    for number in 2..=profiles.len().saturating_add(2) {
-        let candidate = AccountProfile::named(api_id, &format!("account-{number}"))?;
-        if !profiles.contains(&candidate) {
-            return Ok(candidate);
-        }
-    }
-    anyhow::bail!("Не удалось выбрать локальный номер аккаунта")
-}
-
-fn application_credentials() -> Result<Option<(i32, String)>> {
-    let environment = (
-        std::env::var("TGRUST_API_ID").ok(),
-        std::env::var("TGRUST_API_HASH").ok(),
-    );
-    match environment {
-        (Some(id), Some(hash)) => return checked_credentials(&id, hash).map(Some),
-        (None, None) => {}
-        _ => anyhow::bail!("Укажите TGRUST_API_ID и TGRUST_API_HASH вместе"),
-    }
-    if let Some((id, hash)) = crate::storage::application_credentials()? {
-        return checked_credentials(&id.to_string(), hash).map(Some);
-    }
-    match (
-        option_env!("TGRUST_BUILD_API_ID"),
-        option_env!("TGRUST_BUILD_API_HASH"),
-    ) {
-        (Some(id), Some(hash)) => checked_credentials(id, hash.to_owned()).map(Some),
-        (None, None) => Ok(None),
-        _ => anyhow::bail!("В сборке нужна пара ключей приложения Telegram"),
-    }
-}
-
-fn checked_credentials(id: &str, hash: String) -> Result<(i32, String)> {
-    let id = parse_api_id(id)?;
-    validate_hash(&hash)?;
-    Ok((id, hash))
-}
+pub use crate::launch::validate_hash;
+use crate::launch::{application_credentials, next_profile, parse_api_id};
 
 #[cfg(test)]
 mod tests {

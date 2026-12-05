@@ -79,37 +79,37 @@ class BundleVerification(unittest.TestCase):
             args, cwd=ROOT, env=self.env, text=True, capture_output=True, timeout=30
         )
 
-    def bundle(self, *, catalog=True, icons=True, runtime="org.gnome.Platform", command="tgrust"):
+    def bundle(self, *, catalog=True, icons=True, runtime="org.gnome.Platform", command="tgrust", app_id=APP_ID):
         build = self.case / "build"
         files = build / "files"
         (build / "export").mkdir(parents=True)
         (files / "bin").mkdir(parents=True)
-        (files / "bin/tgrust").write_text("#!/bin/sh\nexit 0\n")
-        (files / "bin/tgrust").chmod(0o755)
+        (files / f"bin/{command}").write_text("#!/bin/sh\nexit 0\n")
+        (files / f"bin/{command}").chmod(0o755)
         (build / "metadata").write_text(
-            f"[Application]\nname={APP_ID}\nruntime={runtime}/{self.arch}/51\n"
+            f"[Application]\nname={app_id}\nruntime={runtime}/{self.arch}/51\n"
             f"sdk=org.gnome.Sdk/{self.arch}/51\ncommand={command}\n"
         )
         if catalog:
-            component = ET.parse(ROOT / f"data/{APP_ID}.metainfo.xml").getroot()
+            component = ET.parse(ROOT / f"data/{app_id}.metainfo.xml").getroot()
             for size in (64, 128):
                 ET.SubElement(
                     component, "icon", type="cached", width=str(size), height=str(size)
-                ).text = APP_ID + ".png"
+                ).text = app_id + ".png"
             collection = ET.Element("components", version="1.0", origin="flatpak")
             collection.append(component)
             xmls = files / "share/app-info/xmls"
             xmls.mkdir(parents=True)
-            (xmls / f"{APP_ID}.xml.gz").write_bytes(gzip.compress(ET.tostring(collection)))
+            (xmls / f"{app_id}.xml.gz").write_bytes(gzip.compress(ET.tostring(collection)))
         if icons:
             source = GdkPixbuf.Pixbuf.new_from_file(
-                str(ROOT / f"data/icons/hicolor/256x256/apps/{APP_ID}.png")
+                str(ROOT / f"data/icons/hicolor/256x256/apps/{app_id}.png")
             )
             for size in (64, 128):
                 directory = files / f"share/app-info/icons/flatpak/{size}x{size}"
                 directory.mkdir(parents=True)
                 image = source.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
-                image.savev(str(directory / f"{APP_ID}.png"), "png", [], [])
+                image.savev(str(directory / f"{app_id}.png"), "png", [], [])
         repo = self.case / "repo"
         exported = self.run_command(
             "flatpak", "build-export", f"--arch={self.arch}", str(repo), str(build), "master"
@@ -118,7 +118,7 @@ class BundleVerification(unittest.TestCase):
         self.assertEqual(exported.returncode, 0, exported.stdout + exported.stderr)
         path = self.case / "fixture.flatpak"
         bundled = self.run_command(
-            "flatpak", "build-bundle", str(repo), str(path), APP_ID, "master"
+            "flatpak", "build-bundle", str(repo), str(path), app_id, "master"
         )
         (self.case / "bundle.log").write_text(bundled.stdout + bundled.stderr)
         self.assertEqual(bundled.returncode, 0, bundled.stdout + bundled.stderr)
@@ -135,6 +135,14 @@ class BundleVerification(unittest.TestCase):
         self.assertEqual(receipt["ref"], f"app/{APP_ID}/{self.arch}/master")
         self.assertEqual(receipt["runtime"], f"org.gnome.Platform/{self.arch}/51")
         self.assertEqual(receipt["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_preview_requires_its_own_identity_and_launch_command(self):
+        preview_id = APP_ID + ".preview"
+        path = self.bundle(app_id=preview_id, command="tgrust-tauri")
+        self.assertEqual(self.verify(path).returncode, 1)
+        result = self.verify("--preview", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["ref"], f"app/{preview_id}/{self.arch}/master")
 
     def test_exported_bundle_without_catalog_is_rejected(self):
         path = self.bundle(catalog=False)

@@ -2,13 +2,23 @@
 set -euo pipefail
 
 readonly repo_url=https://github.com/skae798/tgrust.git
-readonly app_id=io.github.skae798.tgrust
 readonly cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/tgrust-update"
 readonly data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
 readonly bin_dir="$HOME/.local/bin"
 
+preview=false
+if [[ ${1:-} == --tauri-preview ]]; then preview=true; shift; fi
+if $preview; then
+    app_id=io.github.skae798.tgrust.preview
+    binary_name=tgrust-tauri
+else
+    app_id=io.github.skae798.tgrust
+    binary_name=tgrust
+fi
+readonly app_id binary_name
+
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    printf '%s\n' 'Использование: update.sh' 'Собирает tgrust из ветки main на GitHub и устанавливает его для текущего пользователя.'
+    printf '%s\n' 'Использование: update.sh [--tauri-preview]' 'Preview устанавливается отдельно; рабочий tgrust сохраняется.' 'Собирает tgrust из ветки main на GitHub и устанавливает его для текущего пользователя.'
     exit 0
 fi
 if (( $# != 0 )); then
@@ -16,7 +26,9 @@ if (( $# != 0 )); then
     exit 2
 fi
 
-for tool in git cargo cmake c++ pkg-config flock tar desktop-file-edit desktop-file-validate; do
+required_tools=(git cargo cmake c++ pkg-config flock tar desktop-file-edit desktop-file-validate)
+if $preview; then required_tools+=(node npm); fi
+for tool in "${required_tools[@]}"; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Требуется %s. См. зависимости сборки в README.md.\n' "$tool" >&2
         exit 1
@@ -60,13 +72,19 @@ trap cleanup EXIT
 
 git "${git_options[@]}" archive "$revision" | tar -x -C "$source_dir"
 printf 'Сборка tgrust из main (%s)…\n' "${revision:0:12}"
-cargo build --locked --release --manifest-path "$source_dir/Cargo.toml" --target-dir "$cache_dir/target"
-"$cache_dir/target/release/tgrust" --help >/dev/null
+if $preview; then
+    npm --prefix "$source_dir/frontend" ci
+    npm --prefix "$source_dir/frontend" run build
+    cargo build --locked --release -p tgrust-tauri --features custom-protocol --manifest-path "$source_dir/Cargo.toml" --target-dir "$cache_dir/target"
+else
+    cargo build --locked --release --manifest-path "$source_dir/Cargo.toml" --target-dir "$cache_dir/target"
+fi
+"$cache_dir/target/release/$binary_name" --help >/dev/null
 
 icon_rel="icons/hicolor/256x256/apps/$app_id.png"
 icon="$data_dir/$icon_rel"
 desktop="$data_dir/applications/$app_id.desktop"
-binary="$bin_dir/tgrust"
+binary="$bin_dir/$binary_name"
 
 # desktop-file-edit экранирует значение для файла. Кавычки и знаки процента
 # внутри Exec обрабатываются по правилам запуска Desktop Entry.
@@ -89,7 +107,7 @@ stage_file() {
 }
 stage_file "$source_dir/data/$icon_rel" "$icon" 0644
 stage_file "$source_dir/data/$app_id.desktop" "$desktop" 0644
-stage_file "$cache_dir/target/release/tgrust" "$binary" 0755
+stage_file "$cache_dir/target/release/$binary_name" "$binary" 0755
 
 mv -fT -- "${staged_files[0]}" "$icon"
 mv -fT -- "${staged_files[1]}" "$desktop"

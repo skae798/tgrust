@@ -16,7 +16,7 @@ impl Source for Demo {
         };
         let timed = message.ephemeral;
         let mut entry=Entry {id:message.id,timestamp:message.timestamp,
-            date_utc:gtk::glib::DateTime::from_unix_utc(message.timestamp).ok().and_then(|date|date.format_iso8601().ok()).map_or_else(||message.timestamp.to_string(),|date|date.to_string()),
+            date_utc:glib::DateTime::from_unix_utc(message.timestamp).ok().and_then(|date|date.format_iso8601().ok()).map_or_else(||message.timestamp.to_string(),|date|date.to_string()),
             sender_id:None,sender:message.sender.clone(),outgoing:message.outgoing,text:if timed {String::new()}else{message.text.clone()},reply_to:message.reply_to,edited:message.edited,album:message.album,
             summary:vec!["Вымышленные данные деморежима".into()],omitted:timed.then(||"self_destructing".into()),
             telegram:(!timed).then(||serde_json::json!({"demo":true,"id":message.id,"date":message.timestamp,"text":message.text,"sender":message.sender,"outgoing":message.outgoing,
@@ -104,7 +104,7 @@ impl Source for Demo {
     }
 }
 
-pub(crate) async fn export_demo(
+pub async fn export_demo(
     chat: i64,
     title: String,
     mut history: Vec<Message>,

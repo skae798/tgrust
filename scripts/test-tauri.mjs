@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// Exercise the actual WebKit/Tauri IPC using only the synthetic --demo account.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { open, writeFile, readFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { resolve } from 'node:path';
+
+const [binary, output] = process.argv.slice(2);
+assert(binary && output, 'Usage: test-tauri.mjs ABSOLUTE_BINARY OUTPUT_DIRECTORY');
+async function freePort() {
+  const server = createServer(); await new Promise((yes) => server.listen(0, '127.0.0.1', yes));
+  const port = server.address().port; await new Promise((yes) => server.close(yes)); return port;
+}
+const port = await freePort(); const nativePort = await freePort();
+const log = await open(resolve(output, 'webdriver.log'), 'w');
+const driver = spawn('tauri-driver', ['--port', String(port), '--native-port', String(nativePort)], { stdio: ['ignore', log.fd, log.fd] });
+const base = `http://127.0.0.1:${port}`;
+let session;
+async function command(method, path, data) {
+  const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data), signal: AbortSignal.timeout(30000) });
+  const result = await response.json();
+  if (!response.ok || result.value?.error) throw new Error(JSON.stringify(result));
+  return result.value;
+}
+async function until(action, message) {
+  const deadline = Date.now() + 20000; let last;
+  while (Date.now() < deadline) {
+    try { const value = await action(); if (value) return value; } catch (error) { last = error; }
+    await new Promise((yes) => setTimeout(yes, 100));
+  }
+  throw new Error(`${message}${last ? `: ${last}` : ''}`);
+}
+const script = (source, args = []) => command('POST', `/session/${session}/execute/sync`, { script: source, args });
+const click = (selector) => script('const node=document.querySelector(arguments[0]); if(!node) return false; node.click(); return true;', [selector]);
+const input = (selector, text) => script('const node=document.querySelector(arguments[0]); if(!node) return false; node.value=arguments[1]; node.dispatchEvent(new Event("input",{bubbles:true})); return true;', [selector, text]);
+const text = () => script('return document.body.innerText;');
+async function screenshot(name) { const png = await command('GET', `/session/${session}/screenshot`); await writeFile(resolve(output, name), Buffer.from(png, 'base64')); }
+try {
+  await until(async () => { const response = await fetch(base + '/status'); return response.ok; }, 'WebDriver did not start');
+  const created = await command('POST', '/session', { capabilities: { alwaysMatch: { 'tauri:options': { application: binary, args: ['--demo'] } } } });
+  session = created.sessionId;
+  await until(async () => (await text()).includes('Демонстрационные данные') && (await script('return document.querySelectorAll(".chat-button").length;')) > 0, 'Synthetic accounts/chats did not load through IPC');
+  await click('.chat-button');
+  await until(async () => (await script('return document.querySelectorAll(".message").length')) > 0, 'History did not render');
+  await screenshot('tauri-wide.png');
+  const rendered = await script('return document.querySelectorAll(".message").length;');
+  assert(rendered < 40, `Expected windowed history, rendered ${rendered} rows`);
+  const oldCount = await script('return document.querySelectorAll(".message").length;');
+  assert(oldCount > 0);
+  await input('#message', 'Synthetic Tauri smoke message');
+  await script('document.querySelector(".composer").requestSubmit();');
+  await until(async () => (await text()).includes('Synthetic Tauri smoke message'), 'Sent message did not return through IPC');
+  await until(() => script('return document.querySelector("#message").value === ""'), 'Successful send did not clear its draft');
+  // HTML-looking message bodies must remain literal text with no executable node.
+  await input('#message', '<img src=x onerror="window.__unsafe_message=true">');
+  await script('document.querySelector(".composer").requestSubmit();');
+  await until(async () => (await text()).includes('<img src=x'), 'Literal message text did not render');
+  assert.equal(await script('return window.__unsafe_message === true || document.querySelector(".message-text img") !== null;'), false);
+  // Drafts survive chat and account switching.
+  await input('#message', 'Draft retained in first chat');
+  const firstId = await script('return document.querySelector(".chat-button.selected").getAttribute("aria-current");');
+  assert.equal(firstId, 'true');
+  await script('document.querySelectorAll(".chat-button")[1].click();');
+  await until(() => script('return document.querySelector("#message")?.value === ""'), 'Other chat inherited a draft');
+  await input('#message', 'Second chat draft');
+  await script('document.querySelectorAll(".chat-button")[0].click();');
+  await until(() => script('return document.querySelector("#message")?.value === "Draft retained in first chat"'), 'First chat draft was lost');
+  // Real binary protocol, not JSON/base64, provides the photo.
+  await until(() => script('return [...document.querySelectorAll(".message-actions button")].some(n=>n.textContent.includes("фото"));'), 'Photo action did not appear');
+  await script('[...document.querySelectorAll(".message-actions button")].find(n=>n.textContent.includes("фото")).click();');
+  await until(() => script('const img=document.querySelector(".photo-modal img");return img?.complete && img.naturalWidth>0;'), 'Photo protocol failed');
+  await screenshot('tauri-photo.png');
+  await click('.photo-modal button');
+  if (process.env.GDK_BACKEND === 'x11') {
+    await script('[...document.querySelectorAll(".message-actions")].find(n=>n.textContent.includes("фото")).querySelectorAll("button")[1].click();');
+    const dialog = await until(() => {
+      const found = spawnSync('xdotool', ['search', '--onlyvisible', '--name', 'Сохранить вложение'], { encoding: 'utf8' });
+      return found.status === 0 && found.stdout.trim().split('\n')[0];
+    }, 'Native save picker did not open');
+    const run = (...args) => { const result = spawnSync('xdotool', args, { encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); };
+    run('windowfocus', '--sync', dialog);
+    run('key', '--clearmodifiers', 'ctrl+l');
+    run('key', '--clearmodifiers', 'ctrl+a');
+    const destination = resolve(output, 'chosen-attachment.png');
+    run('type', '--clearmodifiers', '--delay', '1', destination);
+    run('key', 'Return');
+    await new Promise((yes) => setTimeout(yes, 200));
+    run('key', '--clearmodifiers', 'alt+s');
+    await until(async () => { const bytes = await readFile(destination); return bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])); }, 'Native save did not produce the chosen local PNG');
+  }
+  await command('POST', `/session/${session}/window/rect`, { width: 390, height: 760 });
+  await until(() => script('return window.innerWidth < 680;'), 'Narrow window did not resize');
+  assert.equal(await script('return document.documentElement.scrollWidth > window.innerWidth;'), false, 'Narrow layout overflows horizontally');
+  await screenshot('tauri-narrow.png');
+  await click('.back-button');
+  assert.equal(await script('return getComputedStyle(document.querySelector(".sidebar")).display !== "none";'), true);
+  await script('const select=document.querySelector("select[aria-label=Аккаунт]");select.value="demo-work";select.dispatchEvent(new Event("change",{bubbles:true}));');
+  await until(() => script('return document.querySelector("select").value === "demo-work" && document.querySelectorAll(".chat-button").length>0 && !document.querySelector(".progress-line");'), 'Second account did not connect');
+  await click('.chat-button');
+  await until(() => script('return document.querySelector("#message")?.value === "";'), 'Other account inherited a draft');
+  assert(!(await text()).includes('Synthetic Tauri smoke message'), 'Other account inherited sent messages');
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker'] : []), 'narrow layout'] }, null, 2));
+  console.log(`Tauri demo smoke passed; artifacts: ${output}`);
+} catch (error) {
+  if (session) {
+    spawnSync('import', ['-window', 'root', resolve(output, 'native-windows.png')]);
+    await screenshot('failure.png').catch(() => {});
+    await writeFile(resolve(output, 'failure.json'), JSON.stringify({ text: await text().catch(String), page: await script('return {url:location.href, ready:document.readyState, html:document.documentElement.outerHTML, ipc:typeof window.__TAURI_INTERNALS__};').catch(String) }, null, 2)).catch(() => {});
+  }
+  throw error;
+} finally {
+  if (session) await command('DELETE', `/session/${session}`).catch(() => {});
+  driver.kill('SIGTERM'); await log.close();
+}
