@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use anyhow::{Context, Result, ensure};
@@ -8,32 +8,37 @@ use tgrust::{
     telegram::{LoginStep, Telegram},
 };
 use tokio::io::AsyncReadExt;
-use tokio::sync::{Mutex, OnceCell, Semaphore, broadcast, watch};
+use tokio::sync::{Mutex, Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::{self, CoreEvent};
 use crate::media::MediaStore;
 
 mod actions;
+mod connections;
 
-type Slot = Arc<OnceCell<Arc<Session>>>;
+type Slot = Arc<connections::Slot>;
 
 pub struct Service {
     pub demo: bool,
     sessions: Mutex<HashMap<String, Slot>>,
+    demo_servers: Mutex<HashMap<String, Arc<Mutex<Demo>>>>,
+    next_connection: AtomicU64,
     pub events: broadcast::Sender<CoreEvent>,
     pub media: MediaStore,
     pub uploads: crate::uploads::Uploads,
     // Bound aggregate network/IPC work; reject overload instead of queuing bodies.
     pub slots: Semaphore,
+    cleanup_slots: Semaphore,
 }
 
 enum Backend {
     Telegram(Arc<Telegram>),
-    Demo(Box<Mutex<Demo>>),
+    Demo(Arc<Mutex<Demo>>),
 }
 
 struct Demo {
+    auth: LoginStep,
     history: HashMap<i64, BTreeMap<i32, model::Message>>,
     sent: HashMap<(i64, i64), model::Message>,
     next: i32,
@@ -42,6 +47,9 @@ struct Demo {
 }
 
 pub struct Session {
+    connection: u64,
+    failed: Arc<AtomicBool>,
+    released: watch::Sender<bool>,
     backend: Backend,
     started: AtomicBool,
     stop: watch::Sender<bool>,
@@ -56,6 +64,7 @@ impl Drop for Session {
         for task in self.tasks.get_mut().unwrap_or_else(|e| e.into_inner()) {
             task.abort();
         }
+        self.released.send_replace(true);
     }
 }
 
@@ -64,11 +73,42 @@ impl Service {
         Self {
             demo,
             sessions: Mutex::default(),
+            demo_servers: Mutex::default(),
+            next_connection: AtomicU64::new(0),
             events: broadcast::channel(64).0,
             media: MediaStore::default(),
             uploads: crate::uploads::Uploads::default(),
             slots: Semaphore::new(16),
+            cleanup_slots: Semaphore::new(4),
         }
+    }
+
+    pub fn admit(&self, request: &api::Request) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        let slots = if request.local_cleanup() {
+            &self.cleanup_slots
+        } else {
+            &self.slots
+        };
+        slots
+            .try_acquire()
+            .context("Слишком много одновременных запросов")
+    }
+
+    fn valid_account(&self, key: &str) -> bool {
+        key.len() <= 64
+            && if self.demo {
+                matches!(key, "demo" | "demo-work")
+            } else {
+                model::AccountProfile::parse(key).is_some_and(|profile| profile.key() == key)
+            }
+    }
+
+    pub fn local_upload_owner(&self, key: &str, chat: i64) -> Result<crate::uploads::Owner> {
+        ensure!(self.valid_account(key), "Некорректный аккаунт");
+        Ok(crate::uploads::Owner {
+            account: key.into(),
+            chat,
+        })
     }
 
     pub async fn startup(&self) -> Result<api::Response> {
@@ -120,22 +160,22 @@ impl Service {
         if step == LoginStep::Authorized {
             session.start(key.to_owned(), self.events.clone());
         }
-        Ok(api::Response::Connection {
+        Ok(self.connection_response(key, &session, step))
+    }
+
+    fn connection_response(&self, key: &str, session: &Session, step: LoginStep) -> api::Response {
+        if step != LoginStep::Authorized {
+            self.uploads.clear_account(key);
+        }
+        api::Response::Connection {
             account: key.into(),
+            connection: session.connection.to_string(),
             step: step.into(),
-        })
+        }
     }
 
     async fn session(&self, key: &str, connect: bool) -> Result<Arc<Session>> {
-        ensure!(key.len() <= 64, "Некорректный аккаунт");
-        ensure!(
-            if self.demo {
-                matches!(key, "demo" | "demo-work")
-            } else {
-                model::AccountProfile::parse(key).is_some()
-            },
-            "Некорректный аккаунт"
-        );
+        ensure!(self.valid_account(key), "Некорректный аккаунт");
         let slot = {
             let mut sessions = self.sessions.lock().await;
             if !sessions.contains_key(key) {
@@ -143,63 +183,83 @@ impl Service {
                     connect && sessions.len() < 8,
                     "Аккаунт не подключён или достигнут лимит окон"
                 );
-                sessions.insert(key.to_owned(), Arc::new(OnceCell::new()));
+                sessions.insert(key.to_owned(), Arc::new(connections::Slot::default()));
             }
             sessions[key].clone()
         };
-        if !connect {
-            return slot.get().cloned().context("Аккаунт ещё не подключён");
+        if connect {
+            slot.get_or_connect(
+                || self.create_session(key),
+                |previous| self.retire_session(key, previous),
+            )
+            .await
+        } else {
+            let session = slot.get().context("Аккаунт ещё не подключён")?;
+            ensure!(session.is_live(), "Соединение аккаунта завершено");
+            Ok(session)
         }
-        let session = slot
-            .get_or_try_init(|| async {
-                let backend = if self.demo {
-                    ensure!(
-                        matches!(key, "demo" | "demo-work"),
-                        "Неизвестный демоаккаунт"
-                    );
-                    let history = demo::chats()
-                        .iter()
-                        .map(|chat| {
-                            (
-                                chat.id,
-                                demo::history(chat.id)
-                                    .into_iter()
-                                    .map(|message| (message.id, message))
-                                    .collect(),
-                            )
-                        })
-                        .collect();
-                    Backend::Demo(Box::new(Mutex::new(Demo {
-                        history,
-                        sent: HashMap::new(),
-                        next: 10_000,
-                        attachments: BTreeMap::new(),
-                        deleted: HashSet::new(),
-                    })))
-                } else {
-                    let profile =
-                        model::AccountProfile::parse(key).context("Некорректный аккаунт")?;
-                    let id = profile.api_id;
-                    let hash = tokio::task::spawn_blocking(move || -> Result<_> {
-                        Ok(launch::application_credentials()
-                            .ok()
-                            .flatten()
-                            .filter(|(api_id, _)| *api_id == id)
-                            .map(|(_, hash)| hash))
-                    })
-                    .await??;
-                    Backend::Telegram(Telegram::connect(profile, hash).await?.0)
-                };
-                Ok::<_, anyhow::Error>(Arc::new(Session {
-                    backend,
-                    started: AtomicBool::new(false),
-                    stop: watch::channel(false).0,
-                    tasks: StdMutex::default(),
-                    send: Mutex::new(()),
-                }))
+    }
+
+    async fn create_session(&self, key: &str) -> Result<Arc<Session>> {
+        let connection = self
+            .next_connection
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
             })
-            .await?;
-        Ok(session.clone())
+            .map_err(|_| anyhow::anyhow!("Исчерпаны идентификаторы соединений"))?
+            + 1;
+        let backend = if self.demo {
+            let mut servers = self.demo_servers.lock().await;
+            Backend::Demo(
+                servers
+                    .entry(key.to_owned())
+                    .or_insert_with(|| {
+                        let history = demo::chats()
+                            .iter()
+                            .map(|chat| {
+                                (
+                                    chat.id,
+                                    demo::history(chat.id)
+                                        .into_iter()
+                                        .map(|message| (message.id, message))
+                                        .collect(),
+                                )
+                            })
+                            .collect();
+                        Arc::new(Mutex::new(Demo {
+                            auth: LoginStep::Authorized,
+                            history,
+                            sent: HashMap::new(),
+                            next: 10_000,
+                            attachments: BTreeMap::new(),
+                            deleted: HashSet::new(),
+                        }))
+                    })
+                    .clone(),
+            )
+        } else {
+            let profile = model::AccountProfile::parse(key).context("Некорректный аккаунт")?;
+            let id = profile.api_id;
+            let hash = tokio::task::spawn_blocking(move || -> Result<_> {
+                Ok(launch::application_credentials()
+                    .ok()
+                    .flatten()
+                    .filter(|(api_id, _)| *api_id == id)
+                    .map(|(_, hash)| hash))
+            })
+            .await??;
+            Backend::Telegram(Telegram::connect(profile, hash).await?.0)
+        };
+        Ok(Arc::new(Session {
+            connection,
+            backend,
+            failed: Arc::new(AtomicBool::new(false)),
+            released: watch::channel(false).0,
+            started: AtomicBool::new(false),
+            stop: watch::channel(false).0,
+            tasks: StdMutex::default(),
+            send: Mutex::new(()),
+        }))
     }
 
     pub async fn add_account(&self) -> Result<api::Response> {
@@ -227,26 +287,33 @@ impl Service {
         let session = self.session(key, false).await?;
         let step = match &session.backend {
             Backend::Telegram(client) => client.login(&value).await?,
-            Backend::Demo(_) => LoginStep::Authorized,
+            Backend::Demo(demo) => {
+                let mut demo = demo.lock().await;
+                ensure!(
+                    !value.trim().is_empty() || demo.auth == LoginStep::Authorized,
+                    "Введите вымышленные данные для демонстрации"
+                );
+                demo.auth = match demo.auth {
+                    LoginStep::Phone => LoginStep::Code,
+                    LoginStep::Code => LoginStep::Password,
+                    LoginStep::Password | LoginStep::Authorized => LoginStep::Authorized,
+                };
+                demo.auth
+            }
         };
         if step == LoginStep::Authorized {
             session.start(key.into(), self.events.clone());
         }
-        Ok(api::Response::Connection {
-            account: key.into(),
-            step: step.into(),
-        })
+        Ok(self.connection_response(key, &session, step))
     }
 
     pub async fn restart_login(&self, key: &str) -> Result<api::Response> {
         let session = self.session(key, false).await?;
-        if let Backend::Telegram(client) = &session.backend {
-            client.restart_login().await;
+        match &session.backend {
+            Backend::Telegram(client) => client.restart_login().await,
+            Backend::Demo(demo) => demo.lock().await.auth = LoginStep::Phone,
         }
-        Ok(api::Response::Connection {
-            account: key.into(),
-            step: session.step().await.into(),
-        })
+        Ok(self.connection_response(key, &session, session.step().await))
     }
 
     pub async fn chats(&self, key: &str) -> Result<api::Response> {
@@ -313,10 +380,7 @@ impl Service {
 
     pub async fn upload_owner(&self, key: &str, chat: i64) -> Result<crate::uploads::Owner> {
         self.authorized(key).await?;
-        Ok(crate::uploads::Owner {
-            account: key.into(),
-            chat,
-        })
+        self.local_upload_owner(key, chat)
     }
 
     pub async fn send(
@@ -580,39 +644,7 @@ impl Session {
     async fn step(&self) -> LoginStep {
         match &self.backend {
             Backend::Telegram(client) => client.login_step().await,
-            Backend::Demo(_) => LoginStep::Authorized,
-        }
-    }
-
-    fn start(&self, account: String, events: broadcast::Sender<CoreEvent>) {
-        if self.started.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        if let Backend::Telegram(client) = &self.backend {
-            let mut changes = client.changes();
-            let mut stop = self.stop.subscribe();
-            let event_account = account.clone();
-            let updates = tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = stop.changed() => break,
-                        changed = changes.changed() => {
-                            if changed.is_err() { break; }
-                            let status = *changes.borrow_and_update();
-                            let _ = events.send(CoreEvent { account: event_account.clone(), revision: status.revision.to_string(), reconnecting: status.reconnecting, error: None });
-                        }
-                    }
-                }
-            });
-            let client = client.clone();
-            let stop = self.stop.subscribe();
-            let listener = tokio::spawn(async move {
-                let _ = tgrust::updates::run(client, stop).await;
-            });
-            self.tasks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .extend([updates, listener]);
+            Backend::Demo(demo) => demo.lock().await.auth,
         }
     }
 }

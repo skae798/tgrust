@@ -18,12 +18,16 @@ async fn execute(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<Service>>,
     request: Request,
+    connection: Option<String>,
 ) -> Result<Response, String> {
-    let _permit = state
-        .slots
-        .try_acquire()
-        .map_err(|_| "Слишком много одновременных запросов")?;
-    dispatch(&app, &state, request)
+    let _permit = state.admit(&request).map_err(|error| error.to_string())?;
+    let account = request.connection_account().map(str::to_owned);
+    state
+        .with_connection(
+            account.as_deref(),
+            connection.as_deref(),
+            dispatch(&app, &state, request),
+        )
         .await
         .map_err(|error| error.to_string())
 }
@@ -32,6 +36,8 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
     match request {
         Request::Startup => state.startup().await,
         Request::OpenLink { uri } => links::open(uri, state.demo).await,
+        Request::DemoDisconnect { account } => state.demo_disconnect(&account).await,
+        Request::DemoExpire { account } => state.demo_expire(&account).await,
         Request::Connect { account } => state.connect(&account).await,
         Request::AddAccount => state.add_account().await,
         Request::SaveCredentials { api_id, api_hash } => {
@@ -107,7 +113,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             chat,
             request,
         } => {
-            let owner = state.upload_owner(&account, chat_id(&chat)?).await?;
+            let owner = state.local_upload_owner(&account, chat_id(&chat)?)?;
             state.uploads.cancel(&owner, &request);
             Ok(Response::Done)
         }
@@ -116,7 +122,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             chat,
             tokens,
         } => {
-            let owner = state.upload_owner(&account, chat_id(&chat)?).await?;
+            let owner = state.local_upload_owner(&account, chat_id(&chat)?)?;
             state.uploads.release(&owner, &tokens)?;
             Ok(Response::Done)
         }
@@ -258,6 +264,8 @@ fn main() {
                                 "core-update",
                                 api::CoreEvent {
                                     account: "*".into(),
+                                    connection: None,
+                                    failed: false,
                                     revision: "0".into(),
                                     reconnecting: false,
                                     error: None,

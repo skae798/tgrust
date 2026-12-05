@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Client } from './client';
+import { Client, type Scheduler } from './client';
 import type { Transport } from './transport';
 import type { Request } from './generated/Request';
 import type { Response } from './generated/Response';
@@ -9,11 +9,19 @@ import type { Message } from './generated/Message';
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history' }> => ({ kind: 'history', account: 'demo', chat, messages: ids.map((id) => message(id)), has_older: older, revision: '0' });
-function setup() {
-  const pending: { request: Request; result: ReturnType<typeof deferred<Response>> }[] = [];
-  const transport: Transport = { call(request) { const result = deferred<Response>(); pending.push({ request, result }); if (request.kind === 'release_uploads' || request.kind === 'cancel_upload_preparation') result.resolve({ kind: 'done' }); return result.promise; } };
-  let nonce = 41n; const client = new Client(transport, () => `${++nonce}`); client.value.account = 'demo';
-  return { client, pending };
+class ManualScheduler implements Scheduler {
+  next = 0;
+  jobs = new Map<number, { work: () => Promise<void>; delay: number }>();
+  set(work: () => Promise<void>, delay: number) { const id = ++this.next; this.jobs.set(id, { work, delay }); return id; }
+  clear(handle: unknown) { this.jobs.delete(handle as number); }
+  fire() { const entry = this.jobs.entries().next().value; if (!entry) throw new Error('No retry scheduled'); this.jobs.delete(entry[0]); return entry[1].work(); }
+  get delay() { return this.jobs.values().next().value?.delay; }
+}
+function setup(autoCleanup = true) {
+  const pending: { request: Request; connection?: string; result: ReturnType<typeof deferred<Response>> }[] = [];
+  const transport: Transport = { call(request, connection) { const result = deferred<Response>(); pending.push({ request, connection, result }); if (autoCleanup && (request.kind === 'release_uploads' || request.kind === 'cancel_upload_preparation')) result.resolve({ kind: 'done' }); return result.promise; } };
+  let nonce = 41n; const clock = new ManualScheduler(); const client = new Client(transport, () => `${++nonce}`, clock); client.value.account = 'demo';
+  return { client, pending, clock };
 }
 
 describe('account and conversation ownership', () => {
@@ -222,7 +230,7 @@ describe('scoped photo previews', () => {
     pending[0].result.resolve({ kind: 'preview', token: 'cancelled' }); await preview;
     expect(client.value.photo).toBeNull();
     const next = client.preview(message(10)); const connecting = client.connect('demo-work');
-    pending[2].result.resolve({ kind: 'connection', account: 'demo-work', step: 'phone' }); await connecting;
+    pending[2].result.resolve({ kind: 'connection', account: 'demo-work', connection: '1', step: 'phone' }); await connecting;
     pending[1].result.resolve({ kind: 'preview', token: 'other-account' }); await next;
     expect(client.value.photo).toBeNull(); expect(client.value.photoLoading).toBe(false);
   });
@@ -271,5 +279,96 @@ describe('formatted drafts and acknowledged edits', () => {
     const wrong = client.editMessage('demo', '1', 11, { text: 'kept', spans: [] });
     pending[2].result.resolve({ kind: 'edited', account: 'other', chat: '1', message: message(11, 'wrong') }); expect(await wrong).toBe(false);
     expect(history.messages.has(11)).toBe(false); expect(history.editing.size).toBe(0);
+  });
+});
+
+
+const connection = (id: string, step: 'authorized' | 'phone' = 'authorized'): Response => ({ kind: 'connection', account: 'demo', connection: id, step });
+const chatsResponse: Response = { kind: 'chats', account: 'demo', chats: [{ id: '1', title: 'Synthetic', preview: '', unread: 0, archived: false, can_write: true, forum: false, pinned: false }] };
+const failure = (id: string) => ({ account: 'demo', connection: id, failed: true, reconnecting: false, revision: '0', error: 'synthetic disconnect' });
+
+describe('connection generations and bounded automatic retries', () => {
+  it('recovers without a login and preserves selected chat, formatted draft, reply and immutable files', async () => {
+    const { client, pending, clock } = setup();
+    const initial = client.connect('demo'); pending[0].result.resolve(connection('1')); await Promise.resolve(); pending[1].result.resolve(chatsResponse); await initial;
+    client.value.chat = '1'; client.setFormattedDraft({ text: 'keep body', spans: [{ start: 0, end: 4, style: 'bold' }] }); client.replyTo(message(10)); const history = client.history('demo', '1'); history.uploads = [upload('snapshot')];
+    await client.update(failure('1')); expect(clock.delay).toBe(1000); expect(client.value.accountStates.get('demo')?.failed).toBe(true);
+    await client.update({ ...failure('1'), failed: false, error: null }); expect(client.value.accountStates.get('demo')?.failed).toBe(true);
+    const retry = clock.fire(); pending[2].result.resolve(connection('2')); await Promise.resolve();
+    expect(pending[3].connection).toBe('2'); pending[3].result.resolve(chatsResponse); await Promise.resolve(); await Promise.resolve();
+    pending[4].result.resolve(page('1', [10])); await retry;
+    expect(client.value.chat).toBe('1'); expect(history.draft).toBe('keep body'); expect(history.styles[0].style).toBe('bold'); expect(history.reply?.id).toBe(10); expect(history.uploads[0].token).toBe('snapshot');
+    expect(client.value.accountStates.get('demo')?.connection).toBe('2'); expect(client.value.accountStates.get('demo')?.failed).toBe(false); expect(clock.jobs.size).toBe(0);
+    const send = client.send(); expect(pending[5].connection).toBe('2'); pending[5].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(101)] }); await send;
+  });
+  it('uses one retry timer with bounded delay and stops it on account switch or disposal', async () => {
+    const { client, pending, clock } = setup();
+    let attempt = client.connect('demo'); pending[0].result.reject(new Error('offline')); await attempt;
+    for (const [index, delay] of [1000, 2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+      expect(clock.jobs.size).toBe(1); expect(clock.delay).toBe(delay);
+      attempt = clock.fire(); pending[index + 1].result.reject(new Error('offline')); await attempt;
+    }
+    const switched = client.connect('demo-work'); expect(clock.jobs.size).toBe(0);
+    pending.at(-1)!.result.resolve({ kind: 'connection', account: 'demo-work', connection: '9', step: 'phone' }); await switched;
+    const failed = client.connect('demo'); pending.at(-1)!.result.reject(new Error('offline')); await failed;
+    expect(clock.jobs.size).toBe(1); client.dispose(); expect(clock.jobs.size).toBe(0);
+    const count = pending.length; await client.connect('demo'); expect(pending).toHaveLength(count);
+  });
+  it('does not let a late authorized response resurrect a worker that failed before connect returned', async () => {
+    const { client, pending, clock } = setup(); const opening = client.connect('demo');
+    await client.update(failure('1')); pending[0].result.resolve(connection('1')); await opening;
+    expect(client.value.accountStates.get('demo')?.failed).toBe(true); expect(clock.jobs.size).toBe(1); expect(pending).toHaveLength(1);
+    const retry = clock.fire(); pending[1].result.resolve(connection('2', 'phone')); await retry;
+    expect(client.value.accountStates.get('demo')?.step).toBe('phone'); expect(clock.jobs.size).toBe(0);
+    await client.update(failure('1')); expect(client.value.accountStates.get('demo')?.failed).toBe(false); expect(clock.jobs.size).toBe(0);
+  });
+  it('clears an expired authentication realm and discards its late history/send results', async () => {
+    const { client, pending, clock } = setup(); const opening = client.connect('demo'); pending[0].result.resolve(connection('1')); await Promise.resolve(); pending[1].result.resolve(chatsResponse); await opening;
+    client.value.chat = '1'; client.setDraft('old account draft'); const history = client.history('demo', '1');
+    const loading = client.load('demo', '1'); const sending = client.send();
+    const renewing = client.reconnect(); pending[4].result.resolve(connection('2', 'phone')); await renewing;
+    expect(client.value.histories.has('["demo","1"]')).toBe(false); expect(client.value.chat).toBe(''); expect(client.value.accountStates.get('demo')?.realm).toBe(1);
+    pending[2].result.resolve(page('1', [10])); pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await Promise.all([loading, sending]);
+    expect(client.value.histories.has('["demo","1"]')).toBe(false); expect(history.draft).toBe('old account draft');
+    const login = client.login('synthetic'); expect(pending[5].connection).toBe('2'); pending[5].result.reject(new Error('invalid synthetic code')); await login;
+    expect(clock.jobs.size).toBe(0); // Credentials are never automatically resubmitted.
+  });
+});
+
+
+describe('local attachment cleanup during connection failure', () => {
+  it('coalesces releases, retries a refused cleanup and revokes only the original draft tokens', async () => {
+    const { client, pending, clock } = setup(false); client.value.chat = '1';
+    client.history('demo', '1').uploads = [upload('a'), upload('b')];
+    client.removeUpload(0); client.removeUpload(0);
+    expect(pending).toHaveLength(1); expect(pending[0].connection).toBeUndefined();
+    client.value.chat = '2'; client.history('demo', '2').uploads = [upload('c')]; client.removeUpload(0);
+    pending[0].result.reject(new Error('data slots busy'));
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(clock.jobs.size).toBe(1); expect(clock.delay).toBe(1000);
+    const retry = clock.fire();
+    expect(pending[1].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: '1', tokens: ['a', 'b'] });
+    pending[1].result.resolve({ kind: 'done' }); await Promise.resolve();
+    expect(pending[2].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: '2', tokens: ['c'] });
+    pending[2].result.resolve({ kind: 'done' }); await retry;
+    expect(clock.jobs.size).toBe(0); expect(client.history('demo', '1').uploads).toEqual([]);
+    expect(client.history('demo', '2').error).toBe('');
+  });
+  it('drains a release enqueued while the previous cleanup promise is settling and stops on disposal', async () => {
+    const { client, pending, clock } = setup(false); client.value.chat = '1';
+    const history = client.history('demo', '1'); history.uploads = [upload('a'), upload('b')];
+    client.removeUpload(0);
+    pending[0].result.resolve({ kind: 'done' });
+    // Drain the worker, but enqueue before its outer finally clears cleanup.
+    await Promise.resolve(); client.removeUpload(0);
+    await Promise.resolve(); await Promise.resolve();
+    if (pending.length === 1) {
+      expect(clock.jobs.size).toBe(1); const retry = clock.fire();
+      pending[1].result.reject(new Error('still busy')); await retry;
+    } else {
+      pending[1].result.reject(new Error('still busy')); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    }
+    expect(clock.jobs.size).toBe(1); client.dispose(); expect(clock.jobs.size).toBe(0);
+    const count = pending.length; client.removeUpload(0); expect(pending).toHaveLength(count);
   });
 });

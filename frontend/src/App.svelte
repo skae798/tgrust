@@ -24,6 +24,9 @@
   let deleteTarget: { account: string; chat: string; message: Message } | null = null;
   let composer: HTMLTextAreaElement;
   let editEditor: HTMLTextAreaElement;
+  let accountsView = false;
+  let modalRealm = '';
+  let retryStart: () => Promise<void> = async () => {};
   let editTarget: { account: string; chat: string; message: Message; body: FormattedText } | null = null;
   let search: HTMLInputElement;
   let sidebar: HTMLElement;
@@ -36,7 +39,10 @@
   $: deleteHistory = deleteTarget ? $view.histories.get(scope(deleteTarget.account, deleteTarget.chat)) : undefined;
   $: editHistory = editTarget ? $view.histories.get(scope(editTarget.account, editTarget.chat)) : undefined;
   $: step = accountState?.step;
-  $: canWrite = !!chat?.can_write && !chat?.forum;
+  $: authVisible = !!step && step !== 'authorized' && !accountsView;
+  $: currentRealm = scope($view.account, String(accountState?.realm ?? 0));
+  $: if (modalRealm !== currentRealm) { modalRealm = currentRealm; editTarget = null; deleteTarget = null; loginValue = ''; accountsView = false; }
+  $: canWrite = !!chat?.can_write && !chat?.forum && !accountState?.failed;
 
   function notice(text: string) {
     toast = text; if (toastTimer) clearTimeout(toastTimer);
@@ -47,14 +53,14 @@
     const account = $view.account; const chat = $view.chat;
     working = true;
     try {
-      const response = await native.call({ kind: 'save', account, chat, message: message.id });
+      const response = await client.call({ kind: 'save', account, chat, message: message.id });
       if (response.kind === 'saved' && response.saved) notice('Вложение сохранено');
     } catch (error) { notice(String(error)); }
     finally { working = false; }
   }
   async function openLink(uri: string) {
     try {
-      const response = await native.call({ kind: 'open_link', uri });
+      const response = await client.call({ kind: 'open_link', uri });
       if (response.kind === 'link_opened' && response.demo) notice(`Демо · ${response.uri}`);
     } catch (error) { notice(String(error)); }
   }
@@ -86,7 +92,7 @@
   async function saveCredentials() {
     working = true;
     try {
-      await native.call({ kind: 'save_credentials', api_id: Number(apiId), api_hash: apiHash });
+      await client.call({ kind: 'save_credentials', api_id: Number(apiId), api_hash: apiHash });
       apiHash = ''; apiId = ''; credentialsOpen = false; $view.hasCredentials = true; client.notify(); notice('Ключи приложения сохранены');
     } catch (error) { notice(String(error)); }
     finally { working = false; }
@@ -94,7 +100,7 @@
   async function addAccount() {
     working = true;
     try {
-      const response = await native.call({ kind: 'add_account' });
+      const response = await client.call({ kind: 'add_account' });
       if (response.kind === 'connection') {
         $view.accounts = [...$view.accounts, { key: response.account, label: 'Новый аккаунт' }];
         await client.connect(response.account);
@@ -127,23 +133,37 @@
   }
   onMount(() => {
     let disposed = false; let unlisten: (() => void) | undefined;
-    void subscribe((event) => { void client.update(event); }).then((cleanup) => { if (disposed) cleanup(); else unlisten = cleanup; }).catch((error) => notice(String(error)));
-    void client.startup();
-    return () => { disposed = true; unlisten?.(); if (toastTimer) clearTimeout(toastTimer); };
+    let starting = false;
+    retryStart = async () => {
+      if (disposed || starting) return;
+      starting = true;
+      try {
+        if (!unlisten) {
+          const cleanup = await subscribe((event) => { void client.update(event); });
+          if (disposed) { cleanup(); return; }
+          unlisten = cleanup;
+        }
+        await client.startup();
+      } catch (error) { if (!disposed) { $view.error = String(error); $view.initialized = true; client.notify(); notice('Не удалось получать обновления. Повторите запуск.'); } }
+      finally { starting = false; }
+    };
+    void retryStart();
+    return () => { disposed = true; client.dispose(); unlisten?.(); if (toastTimer) clearTimeout(toastTimer); };
   });
 </script>
 
 <svelte:window on:keydown={keydown} />
-<div class="app-shell" class:conversation-open={!!$view.chat}>
+<div class="app-shell" class:conversation-open={!!$view.chat || authVisible}>
   <aside class="sidebar" bind:this={sidebar} aria-label="Аккаунты и чаты">
     <header class="brand"><span class="brand-mark" aria-hidden="true">↗</span><div><h1>tgrust <span>Preview</span></h1><p>{$view.demo ? 'Демонстрационные данные' : 'Telegram · Tauri'}</p></div></header>
     <div class="account-bar">
-      <select aria-label="Аккаунт" value={$view.account} on:change={(event) => { loginValue = ''; void client.connect(event.currentTarget.value); }} disabled={$view.connecting || working}>
+      <select aria-label="Аккаунт" value={$view.account} on:change={(event) => { loginValue = ''; void client.connect(event.currentTarget.value); }} disabled={working}>
         <option value="" disabled>Выберите аккаунт</option>
         {#each $view.accounts as account}<option value={account.key}>{account.label}</option>{/each}
       </select>
       {#if !$view.demo}<button class="icon-button" title="Добавить аккаунт" aria-label="Добавить аккаунт" on:click={addAccount} disabled={working || !$view.hasCredentials}>+</button>{/if}
     </div>
+    {#if accountsView && step && step !== 'authorized'}<button class="resume-login" on:click={() => accountsView = false}>Продолжить вход</button>{/if}
     <div class="search-box"><span aria-hidden="true">⌕</span><input bind:this={search} bind:value={query} type="search" placeholder="Поиск чатов" aria-label="Поиск чатов" /></div>
     <nav class="chat-tabs" aria-label="Список чатов"><button class:active={!archive} aria-pressed={!archive} on:click={() => archive = false}>Все чаты</button><button class:active={archive} aria-pressed={archive} on:click={() => archive = true}>Архив</button></nav>
     <div class="chat-list" role="region" aria-label="Чаты" tabindex="-1">
@@ -156,10 +176,10 @@
       {/each}
       {#if !chats.length && step === 'authorized' && !$view.connecting}<p class="empty-hint">{query ? 'Чаты не найдены. Измените запрос.' : 'В этом списке пока нет чатов.'}</p>{/if}
     </div>
-    <footer class="sidebar-footer"><span class="connection-dot" class:offline={accountState?.reconnecting}></span><span>{accountState?.reconnecting ? 'Переподключение…' : $view.connecting ? 'Подключение…' : step === 'authorized' ? 'Подключено' : 'Вход в аккаунт'}</span>{#if !$view.demo}<button on:click={() => credentialsOpen = true} aria-label="Ключи приложения Telegram" title="Ключи приложения Telegram">⚙</button>{/if}</footer>
+    <footer class="sidebar-footer" data-connection={accountState?.connection ?? '0'}><span class="connection-dot" class:offline={accountState?.reconnecting || accountState?.failed || $view.retrying}></span><span>{accountState?.failed || $view.retrying ? 'Восстановление соединения…' : accountState?.reconnecting ? 'Переподключение…' : $view.connecting ? 'Подключение…' : step === 'authorized' ? 'Подключено' : 'Вход в аккаунт'}</span>{#if accountState?.failed || $view.retrying || $view.error}<button on:click={() => $view.account ? client.reconnect() : retryStart()} disabled={$view.connecting} aria-label="Повторить подключение" title="Повторить подключение">↻</button>{/if}{#if !$view.demo}<button on:click={() => credentialsOpen = true} aria-label="Ключи приложения Telegram" title="Ключи приложения Telegram">⚙</button>{/if}</footer>
   </aside>
   <main class="conversation">
-    {#if $view.error}<div role="alert" class="error-banner"><span>{$view.error}</span><button on:click={() => $view.account ? client.connect($view.account) : client.startup()}>Повторить</button></div>{/if}
+    {#if $view.error}<div role="alert" class="error-banner"><span>{$view.error}</span><button on:click={() => $view.account ? client.reconnect() : retryStart()}>Повторить</button></div>{/if}
     {#if $view.connecting}<div role="status" class="progress-line">Подключение…</div>{/if}
     {#if chat && history}
       <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={() => { $view.chat = ''; client.notify(); }}>‹</button><span class="avatar small" aria-hidden="true">{chat.title.slice(0, 1)}</span><div><h2>{chat.title}</h2><p>{chat.forum ? 'Форум · темы ещё не перенесены' : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button></header>
@@ -183,7 +203,7 @@
         <small>{history.attempt && !history.sending ? 'При повторной отправке сохраняется идентификатор сообщения.' : 'Enter — отправить · Shift+Enter — новая строка'}</small>
       </form>
     {:else if step && step !== 'authorized'}
-      <section class="welcome"><div class="welcome-symbol">↗</div><h2>Вход в Telegram</h2><p>{step === 'phone' ? 'Введите номер телефона в международном формате.' : step === 'code' ? 'Введите код, полученный в Telegram.' : 'Введите облачный пароль Telegram.'}</p><form class="login-form" on:submit|preventDefault={login}><label for="login-value">{step === 'phone' ? 'Номер телефона' : step === 'code' ? 'Код входа' : 'Облачный пароль'}</label><input id="login-value" type={step === 'password' ? 'password' : 'text'} autocomplete="off" bind:value={loginValue} required disabled={$view.connecting} /><button type="submit" class="primary" disabled={$view.connecting}>Продолжить</button>{#if step !== 'phone'}<button type="button" on:click={() => client.login('', true)} disabled={$view.connecting}>Начать вход заново</button>{/if}</form></section>
+      <section class="welcome"><button class="back-button auth-back" aria-label="К списку аккаунтов" on:click={() => accountsView = true}>‹ Аккаунты</button><div class="welcome-symbol">↗</div><h2>Вход в Telegram</h2><p>{step === 'phone' ? 'Введите номер телефона в международном формате.' : step === 'code' ? 'Введите код, полученный в Telegram.' : 'Введите облачный пароль Telegram.'}</p><form class="login-form" on:submit|preventDefault={login}><label for="login-value">{step === 'phone' ? 'Номер телефона' : step === 'code' ? 'Код входа' : 'Облачный пароль'}</label><input id="login-value" type={step === 'password' ? 'password' : 'text'} autocomplete="off" bind:value={loginValue} required disabled={$view.connecting} /><button type="submit" class="primary" disabled={$view.connecting}>Продолжить</button>{#if step !== 'phone'}<button type="button" on:click={() => client.login('', true)} disabled={$view.connecting}>Начать вход заново</button>{/if}</form></section>
     {:else}
       <section class="welcome"><div class="welcome-symbol">↗</div><h2>{$view.accounts.length ? 'Ваши чаты — рядом' : 'Добро пожаловать в tgrust'}</h2><p>{$view.accounts.length ? 'Выберите чат слева, чтобы начать переписку.' : 'Сохраните ключи собственного приложения Telegram и добавьте аккаунт.'}</p>{#if !$view.accounts.length && !$view.demo}<button class="primary" on:click={() => credentialsOpen = true}>Ключи приложения Telegram</button>{/if}<span class="shortcut">Ctrl+K · поиск чатов</span><p class="preview-note">Предварительная версия. Полный набор функций остаётся доступен в GTK-клиенте.</p></section>
     {/if}
