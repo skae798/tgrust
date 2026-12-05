@@ -18,7 +18,7 @@ ts-rs = { version = "11", features = ["serde-compat"] }
 getrandom = "0.4"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3"

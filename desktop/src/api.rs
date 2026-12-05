@@ -22,6 +22,33 @@ pub struct Chat {
     pub pinned: bool,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+#[serde(rename_all = "snake_case")]
+pub enum UploadKind {
+    File,
+    Photo,
+}
+
+impl From<UploadKind> for tgrust::model::UploadKind {
+    fn from(kind: UploadKind) -> Self {
+        match kind {
+            UploadKind::File => Self::File,
+            UploadKind::Photo => Self::Photo,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct PreparedUpload {
+    pub token: String,
+    pub identity: String,
+    pub name: String,
+    pub size: f64,
+    pub upload_kind: UploadKind,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Message {
@@ -42,6 +69,7 @@ pub struct Message {
     pub can_reply: bool,
     pub can_forward: bool,
     pub topic: Option<i32>,
+    pub album: Option<String>,
 }
 
 impl From<tgrust::model::Message> for Message {
@@ -65,6 +93,7 @@ impl From<tgrust::model::Message> for Message {
             can_reply: message.can_reply,
             can_forward: message.can_forward,
             topic: message.topic,
+            album: message.album.map(|id| id.to_string()),
         }
     }
 }
@@ -107,6 +136,15 @@ impl From<tgrust::telegram::LoginStep> for LoginStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Submission {
+    pub text: String,
+    pub nonces: Vec<String>,
+    pub uploads: Vec<String>,
+    pub reply_to: Option<i32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
@@ -136,9 +174,23 @@ pub enum Request {
     Send {
         account: String,
         chat: String,
-        text: String,
-        nonce: String,
-        reply_to: Option<i32>,
+        submission: Submission,
+    },
+    ChooseUploads {
+        account: String,
+        chat: String,
+        request: String,
+        upload_kind: UploadKind,
+    },
+    CancelUploadPreparation {
+        account: String,
+        chat: String,
+        request: String,
+    },
+    ReleaseUploads {
+        account: String,
+        chat: String,
+        tokens: Vec<String>,
     },
     Save {
         account: String,
@@ -181,6 +233,12 @@ pub enum Response {
         account: String,
         chat: String,
         messages: Vec<Message>,
+    },
+    Prepared {
+        account: String,
+        chat: String,
+        files: Vec<PreparedUpload>,
+        cancelled: bool,
     },
     Saved {
         saved: bool,

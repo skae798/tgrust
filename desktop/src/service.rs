@@ -7,6 +7,7 @@ use tgrust::{
     demo, launch, model, storage,
     telegram::{LoginStep, Telegram},
 };
+use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, OnceCell, Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 
@@ -20,6 +21,7 @@ pub struct Service {
     sessions: Mutex<HashMap<String, Slot>>,
     pub events: broadcast::Sender<CoreEvent>,
     pub media: MediaStore,
+    pub uploads: crate::uploads::Uploads,
     // Bound aggregate network/IPC work; reject overload instead of queuing bodies.
     pub slots: Semaphore,
 }
@@ -33,6 +35,7 @@ struct Demo {
     history: HashMap<i64, BTreeMap<i32, model::Message>>,
     sent: HashMap<(i64, i64), model::Message>,
     next: i32,
+    attachments: BTreeMap<i32, (i64, model::Upload)>,
 }
 
 pub struct Session {
@@ -60,6 +63,7 @@ impl Service {
             sessions: Mutex::default(),
             events: broadcast::channel(64).0,
             media: MediaStore::default(),
+            uploads: crate::uploads::Uploads::default(),
             slots: Semaphore::new(16),
         }
     }
@@ -166,6 +170,7 @@ impl Service {
                         history,
                         sent: HashMap::new(),
                         next: 10_000,
+                        attachments: BTreeMap::new(),
                     }))
                 } else {
                     let profile =
@@ -302,24 +307,62 @@ impl Service {
         })
     }
 
+    pub async fn upload_owner(&self, key: &str, chat: i64) -> Result<crate::uploads::Owner> {
+        self.authorized(key).await?;
+        Ok(crate::uploads::Owner {
+            account: key.into(),
+            chat,
+        })
+    }
+
     pub async fn send(
         &self,
         key: &str,
         chat: i64,
-        text: String,
-        nonce: &str,
-        reply_to: Option<i32>,
+        submission: api::Submission,
     ) -> Result<api::Response> {
+        let api::Submission {
+            text,
+            nonces,
+            uploads: tokens,
+            reply_to,
+        } = submission;
         ensure!(
-            !text.trim().is_empty() && text.encode_utf16().count() <= 4096,
-            "Введите от 1 до 4096 символов"
+            text.encode_utf16().count() <= 4096,
+            "Подпись или сообщение длиннее 4096 символов"
         );
-        let random_id: i64 = nonce
-            .parse()
-            .ok()
-            .filter(|id| *id != 0)
-            .context("Некорректный идентификатор отправки")?;
+        ensure!(
+            !text.trim().is_empty() || !tokens.is_empty(),
+            "Введите сообщение или выберите вложение"
+        );
         let session = self.authorized(key).await?;
+        let owner = crate::uploads::Owner {
+            account: key.into(),
+            chat,
+        };
+        let uploads = self.uploads.get(&owner, &tokens)?;
+        ensure!(
+            nonces.len() == uploads.len().max(1),
+            "Не совпадают идентификаторы сообщений"
+        );
+        let random_ids: Vec<i64> = nonces
+            .iter()
+            .map(|nonce| {
+                nonce
+                    .parse()
+                    .ok()
+                    .filter(|id: &i64| *id != 0 && id.to_string() == *nonce)
+                    .context("Некорректный идентификатор отправки")
+            })
+            .collect::<Result<_>>()?;
+        ensure!(
+            random_ids
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                == random_ids.len(),
+            "Повтор идентификатора в альбоме"
+        );
         let _sending = session.send.lock().await;
         let messages = match &session.backend {
             Backend::Telegram(client) => {
@@ -330,34 +373,69 @@ impl Service {
                             text,
                             spans: Vec::new(),
                         },
-                        uploads: Vec::new(),
+                        uploads,
                         reply_to,
-                        random_ids: vec![random_id],
+                        random_ids,
                     })
                     .await?
             }
             Backend::Demo(demo) => {
                 let mut demo = demo.lock().await;
-                let message = if let Some(message) = demo.sent.get(&(chat, random_id)) {
-                    message.clone()
-                } else {
-                    demo.next += 1;
-                    let mut message = tgrust::demo::history(2).remove(0);
-                    message.id = demo.next;
-                    message.text = text;
-                    message.attachment = None;
-                    message.styles.clear();
-                    message.links.clear();
-                    message.timestamp = tgrust::demo::now();
-                    message.reply_to = reply_to;
-                    demo.history
-                        .entry(chat)
-                        .or_default()
-                        .insert(message.id, message.clone());
-                    demo.sent.insert((chat, random_id), message.clone());
-                    message
-                };
-                vec![message]
+                let album = (uploads.len() > 1).then_some(i64::from(demo.next + 1));
+                let mut messages = Vec::with_capacity(random_ids.len());
+                for (index, random_id) in random_ids.into_iter().enumerate() {
+                    let message = if let Some(message) = demo.sent.get(&(chat, random_id)) {
+                        message.clone()
+                    } else {
+                        demo.next += 1;
+                        let mut message = tgrust::demo::history(2).remove(0);
+                        message.id = demo.next;
+                        message.text = if index == 0 {
+                            text.clone()
+                        } else {
+                            String::new()
+                        };
+                        message.attachment = None;
+                        message.styles.clear();
+                        message.links.clear();
+                        message.timestamp = tgrust::demo::now();
+                        message.reply_to = reply_to.filter(|_| index == 0);
+                        message.album = album;
+                        if let Some(upload) = uploads.get(index) {
+                            message.attachment = Some(upload.name.clone());
+                            message.photo_preview = upload.kind == model::UploadKind::Photo;
+                            message.can_edit = false;
+                            demo.attachments.insert(message.id, (chat, upload.clone()));
+                        }
+                        demo.history
+                            .entry(chat)
+                            .or_default()
+                            .insert(message.id, message.clone());
+                        demo.sent.insert((chat, random_id), message.clone());
+                        message
+                    };
+                    messages.push(message);
+                }
+                // A demo simulates server files with local snapshots, bounded separately from drafts.
+                while demo.attachments.len() > 32
+                    || demo
+                        .attachments
+                        .values()
+                        .map(|(_, file)| file.size() as u64)
+                        .sum::<u64>()
+                        > 4 * 1024_u64.pow(3)
+                {
+                    if let Some((id, (chat, _))) = demo.attachments.pop_first()
+                        && let Some(message) = demo
+                            .history
+                            .get_mut(&chat)
+                            .and_then(|messages| messages.get_mut(&id))
+                    {
+                        message.attachment = None;
+                        message.photo_preview = false;
+                    }
+                }
+                messages
             }
         };
         Ok(api::Response::Sent {
@@ -405,12 +483,32 @@ impl Service {
         let session = self.authorized(key).await?;
         match &session.backend {
             Backend::Telegram(client) => client.save(chat, id, path).await,
-            Backend::Demo(_) => {
-                let name = self.attachment_name(key, chat, id).await?;
-                let bytes = demo_attachment(&name).context("Демо-вложение недоступно")?;
+            Backend::Demo(demo) => {
+                let selected = demo
+                    .lock()
+                    .await
+                    .attachments
+                    .get(&id)
+                    .filter(|(owner, _)| *owner == chat)
+                    .map(|(_, upload)| upload.clone());
                 let mut output = storage::PendingSave::new(path)?;
-                output.write(&bytes).await?;
-                output.finish(Some(bytes.len())).await
+                if let Some(upload) = selected {
+                    let mut input = upload.stream().await?;
+                    let mut buffer = vec![0; 64 * 1024];
+                    loop {
+                        let read = input.read(&mut buffer).await?;
+                        if read == 0 {
+                            break;
+                        }
+                        output.write(&buffer[..read]).await?;
+                    }
+                    output.finish(Some(upload.size())).await
+                } else {
+                    let name = self.attachment_name(key, chat, id).await?;
+                    let bytes = demo_attachment(&name).context("Демо-вложение недоступно")?;
+                    output.write(&bytes).await?;
+                    output.finish(Some(bytes.len())).await
+                }
             }
         }
     }
@@ -424,7 +522,35 @@ impl Service {
         let session = self.authorized(key).await?;
         let bytes = match &session.backend {
             Backend::Telegram(client) => client.photo_preview(chat, id).await?,
-            Backend::Demo(_) => demo_attachment("demo-photo.png").context("Нет демофото")?,
+            Backend::Demo(demo) => {
+                let selected = demo
+                    .lock()
+                    .await
+                    .attachments
+                    .get(&id)
+                    .filter(|(owner, _)| *owner == chat)
+                    .map(|(_, upload)| upload.clone());
+                if let Some(upload) = selected {
+                    ensure!(
+                        upload.size() <= 20 * 1024 * 1024,
+                        "Демопредпросмотр доступен для фото до 20 МиБ"
+                    );
+                    let mut bytes = Vec::new();
+                    upload
+                        .stream()
+                        .await?
+                        .take(20 * 1024 * 1024 + 1)
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    tokio::task::spawn_blocking(move || {
+                        tgrust::poll_photo::prepare(upload.name.clone(), bytes)
+                            .map(|photo| photo.bytes().to_vec())
+                    })
+                    .await??
+                } else {
+                    demo_attachment("demo-photo.png").context("Нет демофото")?
+                }
+            }
         };
         let token = self.media.insert(bytes)?;
         Ok(api::Response::Preview { token })
@@ -509,6 +635,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn album_uses_immutable_bytes_first_caption_and_stable_message_ids() {
+        let service = Service::new(true);
+        service.connect("demo").await.unwrap();
+        service.connect("demo-work").await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let a = directory.path().join("synthetic-a.txt");
+        let b = directory.path().join("synthetic-b.txt");
+        std::fs::write(&a, b"immutable A").unwrap();
+        std::fs::write(&b, b"immutable B").unwrap();
+        let owner = service.upload_owner("demo", 1).await.unwrap();
+        let files = service
+            .uploads
+            .begin(owner.clone(), "album-1".into())
+            .unwrap()
+            .load(vec![a.clone(), b.clone()], api::UploadKind::File)
+            .await
+            .unwrap();
+        let submission = api::Submission {
+            text: "Synthetic caption".into(),
+            nonces: vec!["420".into(), "421".into()],
+            uploads: files.iter().map(|file| file.token.clone()).collect(),
+            reply_to: None,
+        };
+        assert!(
+            service
+                .send("demo-work", 1, submission.clone())
+                .await
+                .is_err()
+        );
+        let api::Response::Sent { messages, .. } =
+            service.send("demo", 1, submission.clone()).await.unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "Synthetic caption");
+        assert!(messages[1].text.is_empty());
+        assert!(messages[0].album.is_some());
+        assert_eq!(messages[0].album, messages[1].album);
+        let api::Response::Sent {
+            messages: repeated, ..
+        } = service.send("demo", 1, submission.clone()).await.unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+            repeated.iter().map(|m| m.id).collect::<Vec<_>>()
+        );
+        std::fs::write(a, b"changed").unwrap();
+        std::fs::remove_file(b).unwrap();
+        service
+            .uploads
+            .release(&owner, &submission.uploads)
+            .unwrap();
+        let output = directory.path().join("chosen-copy.txt");
+        service
+            .save("demo", 1, messages[0].id, output.clone())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), b"immutable A");
+    }
+
+    #[tokio::test]
     async fn demo_accounts_restore_and_sends_remain_scoped_and_idempotent() {
         let service = Service::new(true);
         assert!(matches!(
@@ -524,11 +714,29 @@ mod tests {
         service.connect("demo-work").await.unwrap();
         assert_eq!(service.sessions.lock().await.len(), 2);
         let first = service
-            .send("demo", 1, "Synthetic only".into(), "42", None)
+            .send(
+                "demo",
+                1,
+                api::Submission {
+                    text: "Synthetic only".into(),
+                    nonces: vec!["42".into()],
+                    uploads: Vec::new(),
+                    reply_to: None,
+                },
+            )
             .await
             .unwrap();
         let second = service
-            .send("demo", 1, "Synthetic only".into(), "42", None)
+            .send(
+                "demo",
+                1,
+                api::Submission {
+                    text: "Synthetic only".into(),
+                    nonces: vec!["42".into()],
+                    uploads: Vec::new(),
+                    reply_to: None,
+                },
+            )
             .await
             .unwrap();
         let api::Response::Sent {

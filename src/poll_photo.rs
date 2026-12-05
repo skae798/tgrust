@@ -98,7 +98,7 @@ fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>> {
     Ok(reader)
 }
 
-pub(crate) fn prepare(name: String, bytes: Vec<u8>) -> Result<Photo> {
+pub fn prepare(name: String, bytes: Vec<u8>) -> Result<Photo> {
     ensure!(
         !bytes.is_empty() && bytes.len() <= MAX_BYTES,
         "Фото должно занимать от 1 байта до 20 МБ"

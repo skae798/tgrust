@@ -2,9 +2,9 @@
 // Exercise the actual WebKit/Tauri IPC using only the synthetic --demo account.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { open, writeFile, readFile } from 'node:fs/promises';
+import { open, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { resolve } from 'node:path';
+import { resolve, dirname } from 'node:path';
 
 const [binary, output] = process.argv.slice(2);
 assert(binary && output, 'Usage: test-tauri.mjs ABSOLUTE_BINARY OUTPUT_DIRECTORY');
@@ -35,6 +35,23 @@ const script = (source, args = []) => command('POST', `/session/${session}/execu
 const click = (selector) => script('const node=document.querySelector(arguments[0]); if(!node) return false; node.click(); return true;', [selector]);
 const input = (selector, text) => script('const node=document.querySelector(arguments[0]); if(!node) return false; node.value=arguments[1]; node.dispatchEvent(new Event("input",{bubbles:true})); return true;', [selector, text]);
 const text = () => script('return document.body.innerText;');
+async function nativePicker(title, paths, saveMode = false) {
+  const dialog = await until(() => {
+    const found = spawnSync('xdotool', ['search', '--onlyvisible', '--name', title], { encoding: 'utf8' });
+    return found.status === 0 && found.stdout.trim().split('\n')[0];
+  }, `Native picker did not open: ${title}`);
+  const run = (...args) => { const result = spawnSync('xdotool', args, { encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); };
+  run('windowfocus', '--sync', dialog); run('key', '--clearmodifiers', 'ctrl+l'); run('key', '--clearmodifiers', 'ctrl+a');
+  const location = paths.length === 1 ? paths[0] : `${dirname(paths[0])}/.`;
+  run('type', '--clearmodifiers', '--delay', '1', location); await new Promise((yes) => setTimeout(yes, 300)); run('key', 'Return');
+  await new Promise((yes) => setTimeout(yes, 300));
+  if (paths.length > 1) {
+    // GTK selects the directory in its parent first; activate it before selecting its files.
+    run('key', 'Return'); await new Promise((yes) => setTimeout(yes, 300));
+    run('key', '--clearmodifiers', 'ctrl+a'); run('key', 'Return');
+  }
+  run('key', '--clearmodifiers', saveMode ? 'alt+s' : 'alt+o');
+}
 async function screenshot(name) { const png = await command('GET', `/session/${session}/screenshot`); await writeFile(resolve(output, name), Buffer.from(png, 'base64')); }
 try {
   await until(async () => { const response = await fetch(base + '/status'); return response.ok; }, 'WebDriver did not start');
@@ -89,6 +106,44 @@ try {
     run('key', '--clearmodifiers', 'alt+s');
     await until(async () => { const bytes = await readFile(destination); return bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])); }, 'Native save did not produce the chosen local PNG');
   }
+  if (process.env.GDK_BACKEND === 'x11') {
+    const original = resolve(output, 'synthetic-upload.txt');
+    const contents = 'Immutable synthetic upload bytes\n';
+    await writeFile(original, contents);
+    await click('.attach-menu summary'); await script('document.querySelector(".attach-menu button").click();');
+    await nativePicker('Выберите файлы', [original]);
+    await until(() => script('return document.querySelector(".upload-chip")?.textContent.includes("synthetic-upload.txt");'), 'Immutable file was not prepared');
+    await input('#message', 'Synthetic attachment caption');
+    await script('document.querySelectorAll(".chat-button")[1].click();');
+    await until(() => script('return document.querySelectorAll(".upload-chip").length === 0;'), 'Other chat inherited an attachment draft');
+    await script('document.querySelectorAll(".chat-button")[0].click();');
+    await until(() => script('return document.querySelector(".upload-chip")?.textContent.includes("synthetic-upload.txt") && document.querySelector("#message")?.value === "Synthetic attachment caption";'), 'File/caption draft was lost');
+    await writeFile(original, 'Changed after selection');
+    await script('document.querySelector(".composer").requestSubmit();');
+    await until(() => script('return document.querySelectorAll(".upload-chip").length === 0 && [...document.querySelectorAll(".message")].some(n=>n.textContent.includes("Synthetic attachment caption") && n.textContent.includes("synthetic-upload.txt"));'), 'Attachment send failed');
+    await script('[...document.querySelectorAll(".message")].find(n=>n.textContent.includes("Synthetic attachment caption")).querySelector(".message-actions button").click();');
+    const saved = resolve(output, 'sent-attachment.txt'); await nativePicker('Сохранить вложение', [saved], true);
+    await until(async () => (await readFile(saved, 'utf8')) === contents, 'Sent file did not retain its immutable bytes');
+    const photoPath = resolve(output, 'synthetic-photo.png');
+    await writeFile(photoPath, await readFile(new URL('../data/demo-sticker.png', import.meta.url)));
+    await click('.attach-menu summary'); await script('document.querySelectorAll(".attach-menu button")[1].click();');
+    await nativePicker('Выберите фотографии', [photoPath]);
+    await until(() => script('return document.querySelector(".upload-chip")?.textContent.includes("synthetic-photo.png");'), 'Photo was not prepared');
+    await script('document.querySelector(".composer").requestSubmit();');
+    await until(() => script('return [...document.querySelectorAll(".message")].some(n=>n.textContent.includes("synthetic-photo.png") && n.textContent.includes("Открыть фото"));'), 'Photo-only send failed');
+    await script('[...document.querySelectorAll(".message")].find(n=>n.textContent.includes("synthetic-photo.png")).querySelector(".message-actions button").click();');
+    await until(() => script('const img=document.querySelector(".photo-modal img"); return img?.complete && img.naturalWidth>0;'), 'Sent photo preview failed');
+    await click('.photo-modal button');
+    const album = resolve(output, 'album'); await mkdir(album);
+    const files = [resolve(album, 'synthetic-a.txt'), resolve(album, 'synthetic-b.txt')];
+    await Promise.all(files.map((path, index) => writeFile(path, `Synthetic album item ${index}`)));
+    await click('.attach-menu summary'); await script('document.querySelector(".attach-menu button").click();');
+    await nativePicker('Выберите файлы', files);
+    await until(() => script('return document.querySelectorAll(".upload-chip").length === 2;'), 'Album selection did not prepare two files');
+    await input('#message', 'Synthetic album caption'); await script('document.querySelector(".composer").requestSubmit();');
+    await until(() => script('return document.querySelectorAll(".upload-chip").length === 0 && document.body.innerText.includes("synthetic-a.txt") && document.body.innerText.includes("synthetic-b.txt");'), 'Album did not send both files');
+    await screenshot('tauri-uploads.png');
+  }
   await command('POST', `/session/${session}/window/rect`, { width: 390, height: 760 });
   await until(() => script('return window.innerWidth < 680;'), 'Narrow window did not resize');
   assert.equal(await script('return document.documentElement.scrollWidth > window.innerWidth;'), false, 'Narrow layout overflows horizontally');
@@ -100,7 +155,7 @@ try {
   await click('.chat-button');
   await until(() => script('return document.querySelector("#message")?.value === "";'), 'Other account inherited a draft');
   assert(!(await text()).includes('Synthetic Tauri smoke message'), 'Other account inherited sent messages');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker'] : []), 'narrow layout'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album'] : []), 'narrow layout'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {
