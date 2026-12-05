@@ -5,6 +5,9 @@ import type { Message } from './generated/Message';
 import type { LoginStep } from './generated/LoginStep';
 import type { PreparedUpload } from './generated/PreparedUpload';
 import type { UploadKind } from './generated/UploadKind';
+import type { TextSpan } from './generated/TextSpan';
+import type { FormattedText } from './generated/FormattedText';
+import { adjustSpans, normalizeSpans } from './text';
 import type { CoreEvent } from './generated/CoreEvent';
 import type { Transport } from './transport';
 
@@ -16,7 +19,11 @@ export interface History {
   paging: boolean;
   refresh: number;
   sendVersion: number;
+  actionVersion: number;
+  changes: Map<number, { version: number; message: Message }>;
+  editing: Set<number>;
   draft: string;
+  styles: TextSpan[];
   draftVersion: number;
   reply: Message | null;
   replyVersion: number;
@@ -63,7 +70,7 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, draft: '', draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
+      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
@@ -124,6 +131,7 @@ export class Client {
     const generation = older ? history.refresh : ++history.refresh;
     // Preserve sends that finish while the latest page request is in flight.
     const sendVersion = history.sendVersion;
+    const actionVersion = history.actionVersion;
     const through = history.messages.size ? Math.max(...history.messages.keys()) : null;
     if (older) history.paging = true; else history.loading = true;
     history.error = ''; this.notify();
@@ -142,13 +150,25 @@ export class Client {
         for (const message of response.messages) if (!history.deleted.has(message.id)) retained.set(message.id, message);
         history.messages = retained;
       }
+      for (const [id, change] of history.changes) {
+        if (change.version > actionVersion) {
+          if (!history.deleted.has(id) && history.messages.has(id)) history.messages.set(id, change.message);
+        } else if (!older) {
+          if (history.sending) { const current = history.messages.get(id); if (current) change.message = current; }
+          else history.changes.delete(id);
+        }
+      }
       history.hasOlder = response.has_older;
     } catch (error) { if (generation === history.refresh) history.error = String(error); }
     finally { if (older) history.paging = false; else if (generation === history.refresh) history.loading = false; this.notify(); }
   }
   setDraft(text: string) {
     const history = this.history(this.value.account, this.value.chat);
-    history.draft = text; history.draftVersion++; this.notify();
+    this.setFormattedDraft({ text, spans: adjustSpans(history.draft, text, history.styles) });
+  }
+  setFormattedDraft(body: FormattedText) {
+    const history = this.history(this.value.account, this.value.chat);
+    history.draft = body.text; history.styles = normalizeSpans(body.text, body.spans); history.draftVersion++; this.notify();
   }
   closePhoto() {
     this.previewGeneration++; this.value.photo = null; this.value.photoLoading = false; this.notify();
@@ -172,6 +192,21 @@ export class Client {
     if (message && (!message.can_reply || history.deleted.has(message.id))) return;
     history.reply = message; history.replyVersion++; this.notify();
   }
+  async editMessage(account: string, chat: string, id: number, body: FormattedText) {
+    const history = this.history(account, chat);
+    if (history.editing.has(id) || history.deleted.has(id)) return false;
+    history.editing.add(id); history.error = ''; this.notify();
+    try {
+      const response = await this.transport.call({ kind: 'edit_message', account, chat, message: id, body: { text: body.text, spans: normalizeSpans(body.text, body.spans) } });
+      if (response.kind !== 'edited' || response.account !== account || response.chat !== chat || response.message.id !== id) throw new Error('Некорректный ответ редактирования');
+      if (!history.deleted.has(id)) {
+        history.messages.set(id, response.message);
+        history.changes.set(id, { version: ++history.actionVersion, message: response.message });
+      }
+      return true;
+    } catch (error) { history.error = String(error); return false; }
+    finally { history.editing.delete(id); this.notify(); }
+  }
   async deleteMessage(account: string, chat: string, id: number) {
     const history = this.history(account, chat);
     if (history.deleting.has(id)) return false;
@@ -179,7 +214,7 @@ export class Client {
     try {
       const response = await this.transport.call({ kind: 'delete_message', account, chat, message: id });
       if (response.kind !== 'deleted' || response.account !== account || response.chat !== chat || response.message !== id) throw new Error('Некорректный ответ удаления');
-      history.deleted.add(id); history.messages.delete(id);
+      history.deleted.add(id); history.messages.delete(id); history.changes.delete(id);
       if (history.reply?.id === id) { history.reply = null; history.replyVersion++; }
       return true;
     } catch (error) { history.error = String(error); return false; }
@@ -237,11 +272,12 @@ export class Client {
     const history = this.history(account, chat);
     if (history.sending || history.preparing || (!history.draft.trim() && !history.uploads.length)) return;
     const text = history.draft;
+    const spans = normalizeSpans(text, history.styles);
     const draftVersion = history.draftVersion;
     const reply = history.reply; const replyVersion = history.replyVersion;
     const uploadVersion = history.uploadVersion;
     const files = [...history.uploads];
-    const identity = JSON.stringify([text, files.map((file) => file.identity), reply?.id ?? null]);
+    const identity = JSON.stringify([text, spans, files.map((file) => file.identity), reply?.id ?? null]);
     let attempt = history.attempt?.identity === identity ? history.attempt : undefined;
     if (!attempt) {
       const nonces: string[] = [];
@@ -251,11 +287,11 @@ export class Client {
     }
     history.attempt = attempt; history.sending = true; history.error = ''; this.notify();
     try {
-      const response = await this.transport.call({ kind: 'send', account, chat, submission: { text, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
+      const response = await this.transport.call({ kind: 'send', account, chat, submission: { text, spans, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
       if (response.kind !== 'sent' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ отправки');
-      for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, message);
+      for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, history.changes.get(message.id)?.message ?? message);
       history.sendVersion++;
-      if (history.draftVersion === draftVersion) { history.draft = ''; history.draftVersion++; }
+      if (history.draftVersion === draftVersion) { history.draft = ''; history.styles = []; history.draftVersion++; }
       if (history.uploadVersion === uploadVersion) { history.uploads = []; history.uploadVersion++; }
       if (history.replyVersion === replyVersion) { history.reply = null; history.replyVersion++; }
       history.attempt = undefined;

@@ -3,8 +3,10 @@
   import { Client, scope } from './lib/client';
   import { native, subscribe, imageUrl } from './lib/transport';
   import type { UploadKind } from './lib/generated/UploadKind';
+  import type { FormattedText } from './lib/generated/FormattedText';
   import type { Message } from './lib/generated/Message';
   import History from './History.svelte';
+  import TextEditor from './TextEditor.svelte';
 
   const client = new Client(native);
   const view = client.store;
@@ -21,6 +23,8 @@
   $: photoName = $view.photo?.name ?? '';
   let deleteTarget: { account: string; chat: string; message: Message } | null = null;
   let composer: HTMLTextAreaElement;
+  let editEditor: HTMLTextAreaElement;
+  let editTarget: { account: string; chat: string; message: Message; body: FormattedText } | null = null;
   let search: HTMLInputElement;
   let sidebar: HTMLElement;
 
@@ -30,6 +34,7 @@
   $: history = $view.chat ? client.history($view.account, $view.chat) : undefined;
   $: messages = history ? [...history.messages.values()].sort((a, b) => a.id - b.id) : [];
   $: deleteHistory = deleteTarget ? $view.histories.get(scope(deleteTarget.account, deleteTarget.chat)) : undefined;
+  $: editHistory = editTarget ? $view.histories.get(scope(editTarget.account, editTarget.chat)) : undefined;
   $: step = accountState?.step;
   $: canWrite = !!chat?.can_write && !chat?.forum;
 
@@ -47,8 +52,20 @@
     } catch (error) { notice(String(error)); }
     finally { working = false; }
   }
+  async function openLink(uri: string) {
+    try {
+      const response = await native.call({ kind: 'open_link', uri });
+      if (response.kind === 'link_opened' && response.demo) notice(`Демо · ${response.uri}`);
+    } catch (error) { notice(String(error)); }
+  }
   async function preview(message: Message) { await client.preview(message); }
   function reply(message: Message) { if (!canWrite) return; client.replyTo(message); composer?.focus(); }
+  function edit(message: Message) { editTarget = { account: $view.account, chat: $view.chat, message, body: { text: message.text, spans: message.spans.map((span) => ({ ...span })) } }; }
+  async function confirmEdit() {
+    const target = editTarget; if (!target) return;
+    const edited = await client.editMessage(target.account, target.chat, target.message.id, target.body);
+    if (edited && editTarget === target) editTarget = null;
+  }
   function remove(message: Message) { deleteTarget = { account: $view.account, chat: $view.chat, message }; }
   async function confirmDelete() {
     const target = deleteTarget; if (!target) return;
@@ -87,7 +104,8 @@
   }
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      if (deleteTarget) deleteTarget = null;
+      if (editTarget) editTarget = null;
+      else if (deleteTarget) deleteTarget = null;
       else if (photo || $view.photoLoading) client.closePhoto();
       else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); }
       else if (credentialsOpen) { credentialsOpen = false; apiHash = ''; }
@@ -148,9 +166,9 @@
       {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
       {#if history.loading}<div class="progress-line" role="status">Загрузка истории…</div>{/if}
       {#key scope($view.account, $view.chat)}
-        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} canReply={canWrite} />
+        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} {edit} {openLink} canReply={canWrite} />
       {/key}
-      {#if history.reply}<div class="reply-draft"><span><strong>Ответ · {history.reply.sender}</strong><small>{history.reply.text || history.reply.attachment || 'Сообщение'}</small></span><button on:click={() => client.replyTo(null)} aria-label="Отменить ответ">×</button></div>{/if}
+      {#if history.reply}<div class="reply-draft"><span><strong>Ответ · {history.reply.sender}</strong><small>{history.reply.summary || history.reply.attachment || 'Сообщение'}</small></span><button on:click={() => client.replyTo(null)} aria-label="Отменить ответ">×</button></div>{/if}
       <div class="upload-draft" aria-label="Вложения черновика">
         {#if history.preparing}<div class="upload-preparing" role="status">Подготовка файлов… <button on:click={() => client.cancelPreparation()}>Отменить</button></div>{/if}
         {#each history.uploads as file, index (file.token)}
@@ -160,7 +178,7 @@
       <form class="composer" on:submit|preventDefault={() => client.send()}>
         <details class="attach-menu"><summary aria-label="Прикрепить вложения" title="Прикрепить вложения">＋</summary><div><button type="button" disabled={!canWrite || history.preparing} on:click={(event) => chooseUploads('file', event)}>Файлы…</button><button type="button" disabled={!canWrite || history.preparing} on:click={(event) => chooseUploads('photo', event)}>Фотографии…</button><small>Выберите до 10 файлов. Новый выбор заменит прежние вложения.</small></div></details>
         <label class="sr-only" for="message">Сообщение</label>
-        <textarea id="message" bind:this={composer} value={history.draft} on:input={(event) => client.setDraft(event.currentTarget.value)} placeholder={canWrite ? 'Написать сообщение…' : chat.forum ? 'Темы форума пока доступны в GTK-клиенте' : 'В этом чате нельзя отправлять сообщения'} disabled={!canWrite} rows="2" on:keydown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); void client.send(); } }}></textarea>
+        <TextEditor id="message" bind:element={composer} value={{ text: history.draft, spans: history.styles }} change={(body) => client.setFormattedDraft(body)} disabled={!canWrite} placeholder={canWrite ? 'Написать сообщение…' : chat.forum ? 'Темы форума пока доступны в GTK-клиенте' : 'В этом чате нельзя отправлять сообщения'} sendOnEnter submit={() => client.send()} />
         <button class="primary send" type="submit" disabled={!canWrite || history.sending || history.preparing || (!history.draft.trim() && !history.uploads.length)} aria-label="Отправить сообщение">{history.sending ? '…' : '↑'}</button>
         <small>{history.attempt && !history.sending ? 'При повторной отправке сохраняется идентификатор сообщения.' : 'Enter — отправить · Shift+Enter — новая строка'}</small>
       </form>
@@ -181,5 +199,9 @@
 {/if}
 
 {#if deleteTarget}
-  <dialog use:dialog class="modal" aria-labelledby="delete-title" on:cancel={() => deleteTarget = null}><h2 id="delete-title">Удалить сообщение для всех?</h2><p>Сообщение будет удалено из исходного чата. Это действие нельзя отменить.</p><blockquote>{deleteTarget.message.text || deleteTarget.message.attachment || 'Сообщение'}</blockquote>{#if deleteHistory?.error}<p role="alert">{deleteHistory?.error}</p>{/if}<div class="dialog-actions"><button on:click={() => deleteTarget = null}>Отмена</button><button class="danger" disabled={deleteHistory?.deleting.has(deleteTarget.message.id)} on:click={confirmDelete}>Удалить для всех</button></div></dialog>
+  <dialog use:dialog class="modal" aria-labelledby="delete-title" on:cancel={() => deleteTarget = null}><h2 id="delete-title">Удалить сообщение для всех?</h2><p>Сообщение будет удалено из исходного чата. Это действие нельзя отменить.</p><blockquote>{deleteTarget.message.summary || deleteTarget.message.attachment || 'Сообщение'}</blockquote>{#if deleteHistory?.error}<p role="alert">{deleteHistory?.error}</p>{/if}<div class="dialog-actions"><button on:click={() => deleteTarget = null}>Отмена</button><button class="danger" disabled={deleteHistory?.deleting.has(deleteTarget.message.id)} on:click={confirmDelete}>Удалить для всех</button></div></dialog>
+{/if}
+
+{#if editTarget}
+  <dialog use:dialog class="modal edit-modal" aria-labelledby="edit-title" on:cancel={() => editTarget = null}><h2 id="edit-title">Изменить сообщение</h2><form on:submit|preventDefault={confirmEdit}><label for="edit-message">Текст сообщения</label><TextEditor id="edit-message" bind:element={editEditor} value={editTarget.body} change={(body) => { if (editTarget) editTarget = { ...editTarget, body }; }} />{#if editHistory?.error}<p role="alert">{editHistory.error}</p>{/if}<div class="dialog-actions"><button type="button" on:click={() => editTarget = null}>Отмена</button><button class="primary" disabled={editHistory?.editing.has(editTarget.message.id) || !editTarget.body.text.trim()}>Сохранить изменения</button></div></form></dialog>
 {/if}

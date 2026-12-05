@@ -327,16 +327,14 @@ impl Service {
     ) -> Result<api::Response> {
         let api::Submission {
             text,
+            spans,
             nonces,
             uploads: tokens,
             reply_to,
         } = submission;
+        let text: model::FormattedText = api::FormattedText { text, spans }.try_into()?;
         ensure!(
-            text.encode_utf16().count() <= 4096,
-            "Подпись или сообщение длиннее 4096 символов"
-        );
-        ensure!(
-            !text.trim().is_empty() || !tokens.is_empty(),
+            !text.text.trim().is_empty() || !tokens.is_empty(),
             "Введите сообщение или выберите вложение"
         );
         let session = self.authorized(key).await?;
@@ -376,10 +374,7 @@ impl Service {
                 client
                     .send(model::OutgoingMessage {
                         target: model::Conversation { chat, topic: None },
-                        text: model::FormattedText {
-                            text,
-                            spans: Vec::new(),
-                        },
+                        text,
                         uploads,
                         reply_to,
                         random_ids,
@@ -411,12 +406,16 @@ impl Service {
                         let mut message = tgrust::demo::history(2).remove(0);
                         message.id = demo.next;
                         message.text = if index == 0 {
-                            text.clone()
+                            text.text.clone()
                         } else {
                             String::new()
                         };
                         message.attachment = None;
-                        message.styles.clear();
+                        message.styles = if index == 0 {
+                            text.spans.clone()
+                        } else {
+                            Vec::new()
+                        };
                         message.links.clear();
                         message.timestamp = tgrust::demo::now();
                         message.reply_to = reply_to.filter(|_| index == 0);
@@ -674,6 +673,7 @@ mod tests {
             .unwrap();
         let submission = api::Submission {
             text: "Synthetic caption".into(),
+            spans: Vec::new(),
             nonces: vec!["420".into(), "421".into()],
             uploads: files.iter().map(|file| file.token.clone()).collect(),
             reply_to: None,
@@ -739,6 +739,7 @@ mod tests {
                 1,
                 api::Submission {
                     text: "Synthetic only".into(),
+                    spans: Vec::new(),
                     nonces: vec!["42".into()],
                     uploads: Vec::new(),
                     reply_to: None,
@@ -752,6 +753,7 @@ mod tests {
                 1,
                 api::Submission {
                     text: "Synthetic only".into(),
+                    spans: Vec::new(),
                     nonces: vec!["42".into()],
                     uploads: Vec::new(),
                     reply_to: None,

@@ -1,3 +1,6 @@
+mod text;
+pub use text::{FormattedText, TextLink, TextSpan};
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -55,6 +58,9 @@ pub struct Message {
     pub id: i32,
     pub sender: String,
     pub text: String,
+    pub summary: String,
+    pub spans: Vec<TextSpan>,
+    pub links: Vec<TextLink>,
     pub timestamp: f64,
     pub outgoing: bool,
     pub attachment: Option<String>,
@@ -74,11 +80,16 @@ pub struct Message {
 
 impl From<tgrust::model::Message> for Message {
     fn from(message: tgrust::model::Message) -> Self {
-        let text = tgrust::model::redact_spoilers(&message.text, &message.styles).into_owned();
+        let summary = tgrust::model::redact_spoilers(&message.text, &message.styles).into_owned();
+        let spans = text::spans(&message.text, &message.styles);
+        let links = text::links(&message.text, &message.links, &message.styles);
         Self {
             id: message.id,
             sender: message.sender,
-            text,
+            text: message.text,
+            summary,
+            spans,
+            links,
             timestamp: message.timestamp as f64,
             outgoing: message.outgoing,
             attachment: message.attachment,
@@ -138,6 +149,7 @@ impl From<tgrust::telegram::LoginStep> for LoginStep {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Submission {
     pub text: String,
+    pub spans: Vec<TextSpan>,
     pub nonces: Vec<String>,
     pub uploads: Vec<String>,
     pub reply_to: Option<i32>,
@@ -148,6 +160,9 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    OpenLink {
+        uri: String,
+    },
     Connect {
         account: String,
     },
@@ -196,6 +211,12 @@ pub enum Request {
         account: String,
         chat: String,
         message: i32,
+    },
+    EditMessage {
+        account: String,
+        chat: String,
+        message: i32,
+        body: FormattedText,
     },
     Save {
         account: String,
@@ -250,11 +271,20 @@ pub enum Response {
         chat: String,
         message: i32,
     },
+    Edited {
+        account: String,
+        chat: String,
+        message: Message,
+    },
     Saved {
         saved: bool,
     },
     Preview {
         token: String,
+    },
+    LinkOpened {
+        uri: String,
+        demo: bool,
     },
     Done,
 }

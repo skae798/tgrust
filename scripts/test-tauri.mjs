@@ -36,6 +36,7 @@ const click = (selector) => script('const node=document.querySelector(arguments[
 const input = (selector, text) => script('const node=document.querySelector(arguments[0]); if(!node) return false; node.value=arguments[1]; node.dispatchEvent(new Event("input",{bubbles:true})); return true;', [selector, text]);
 const text = () => script('return document.body.innerText;');
 const keys = (...values) => command('POST', `/session/${session}/actions`, { actions: [{ type: 'key', id: 'keyboard', actions: values.flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] });
+const chord = (modifiers, value) => command('POST', `/session/${session}/actions`, { actions: [{ type: 'key', id: 'keyboard', actions: [...modifiers.map((value) => ({ type: 'keyDown', value })), { type: 'keyDown', value }, { type: 'keyUp', value }, ...[...modifiers].reverse().map((value) => ({ type: 'keyUp', value }))] }] });
 async function nativePicker(title, paths, saveMode = false) {
   const dialog = await until(() => {
     const found = spawnSync('xdotool', ['search', '--onlyvisible', '--name', title], { encoding: 'utf8' });
@@ -78,7 +79,9 @@ try {
   // Real message menus, keyboard focus, reply drafts and confirmed deletion.
   const sourceId = await script('const source=[...document.querySelectorAll(".message")].find(n=>n.textContent.includes("Synthetic Tauri smoke message"));source.querySelector("summary").focus();return source.dataset.messageId;');
   await keys('\uE007');
-  await until(() => script('return !!document.querySelector(".message-menu[open]");'), 'Enter did not open the message menu');
+  await until(() => script('return !!document.querySelector(".message-menu[open] > div:popover-open");'), 'Enter did not open the message menu above the virtual history');
+  assert.equal(await script('const r=document.querySelector(".message-menu[open] > div:popover-open").getBoundingClientRect();return r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight;'), true, 'Message menu escaped the viewport');
+  await screenshot('tauri-message-menu.png');
   await keys('\uE00C');
   assert.equal(await script('return !document.querySelector(".message-menu[open]") && document.activeElement.matches(".message-menu summary") && !!document.querySelector(".chat-button.selected");'), true, 'Escape did not close the menu and retain its focus/chat');
   await script('const source=document.querySelector(`[data-message-id="${arguments[0]}"]`);source.querySelector("summary").click();[...source.querySelectorAll(".message-menu button")].find(n=>n.textContent==="Ответить").click();', [sourceId]);
@@ -134,6 +137,56 @@ try {
     run('key', '--clearmodifiers', 'alt+s');
     await until(async () => { const bytes = await readFile(destination); return bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])); }, 'Native save did not produce the chosen local PNG');
   }
+  // Structured formatting, hidden spoiler DOM, native-safe demo links and editing.
+  const formatted = '😀Styled SECRET https://hidden.invalid/ https://example.invalid/';
+  await input('#message', formatted);
+  await script('const input=document.querySelector("#message");input.focus();input.setSelectionRange(2,8);input.dispatchEvent(new Event("select",{bubbles:true}));');
+  await chord(['\uE009'], 'b');
+  const hiddenEnd = formatted.indexOf(' https://example.invalid/');
+  await script('const input=document.querySelector("#message");input.focus();input.setSelectionRange(9,arguments[0]);input.dispatchEvent(new Event("select",{bubbles:true}));', [hiddenEnd]);
+  await until(() => script('return !document.querySelector(arguments[0]).disabled;', ['.composer [aria-label="Спойлер"]']), 'Formatting selection was not retained');
+  await click('.composer [aria-label="Спойлер"]');
+  await script('document.querySelector(".composer").requestSubmit();');
+  const formattedId = await until(() => script('const row=[...document.querySelectorAll(".message")].find(n=>n.querySelector(".message-text")?.textContent.includes("Styled"));return row?.querySelector(".text-bold")?.textContent === "Styled" && row.dataset.messageId;'), 'Unicode bold text did not send/render');
+  const formattedSelector = `[data-message-id="${formattedId}"]`;
+  assert.equal(await script('const p=document.querySelector(arguments[0]+" .message-text");return p.textContent.startsWith("😀Styled") && !/SECRET|hidden[.]invalid/.test(p.innerHTML);', [formattedSelector]), true, 'Spoiler text/link leaked into DOM or Unicode spacing changed');
+  await screenshot('tauri-formatted.png');
+  const currentUrl = await script('return location.href;');
+  await script('[...document.querySelector(arguments[0]).querySelectorAll("a")].find(n=>n.href === "https://example.invalid/").click();', [formattedSelector]);
+  await until(() => script('return document.querySelector(".toast")?.textContent.includes("Демо · https://example.invalid/");'), 'Safe demo link did not use native IPC');
+  assert.equal(await script('return location.href;'), currentUrl, 'Message link navigated the webview');
+  await script('const row=document.querySelector(arguments[0]);row.querySelector("summary").click();[...row.querySelectorAll(".message-menu button")].find(n=>n.textContent==="Ответить").click();', [formattedSelector]);
+  assert.equal(await script('return /SECRET|hidden[.]invalid/.test(document.querySelector(".reply-draft").textContent);'), false, 'Reply snippet exposed a spoiler');
+  await click('.reply-draft button');
+  await script('const row=document.querySelector(arguments[0]);row.querySelector("summary").click();[...row.querySelectorAll(".message-menu button")].find(n=>n.textContent.includes("Удалить")).click();', [formattedSelector]);
+  await until(() => script('return !!document.querySelector("#delete-title");'), 'Styled deletion confirmation did not open');
+  assert.equal(await script('return /SECRET|hidden[.]invalid/.test(document.querySelector("dialog blockquote").textContent);'), false, 'Deletion confirmation exposed a spoiler');
+  await script('[...document.querySelectorAll("dialog button")].find(n=>n.textContent==="Отмена").click();');
+  await script('document.querySelector(arguments[0]+" .spoiler-reveal").click();', [formattedSelector]);
+  await until(() => script('return document.querySelector(arguments[0]+" .message-text").textContent.includes("SECRET");', [formattedSelector]), 'Explicit spoiler reveal failed');
+  await input('#message', 'Draft preserved through edit');
+  const openEdit = () => script('const row=document.querySelector(arguments[0]);row.querySelector("summary").click();[...row.querySelectorAll(".message-menu button")].find(n=>n.textContent.includes("Изменить")).click();', [formattedSelector]);
+  await openEdit(); await until(() => script('return !!document.querySelector("#edit-message");'), 'Edit dialog did not open');
+  assert.equal(await script('return document.querySelector("#edit-message").value;'), formatted, 'Editor lost the original spoiler text');
+  const amended = formatted + ' amended'; await input('#edit-message', amended);
+  await script('const input=document.querySelector("#edit-message");input.focus();input.setSelectionRange(arguments[0],arguments[1]);input.dispatchEvent(new Event("select",{bubbles:true}));', [formatted.length + 1, amended.length]);
+  await chord(['\uE009'], 'u');
+  await script('[...document.querySelectorAll("dialog button")].find(n=>n.textContent==="Сохранить изменения").click();');
+  await until(() => script('const row=document.querySelector(arguments[0]);return !document.querySelector("#edit-title") && row?.querySelector(".text-underline")?.textContent === "amended" && row.textContent.includes("изменено");', [formattedSelector]), 'Formatted edit did not return through IPC');
+  assert.equal(await script('return document.querySelector("#message").value;'), 'Draft preserved through edit');
+  assert.equal(await script('return document.querySelector(arguments[0]+" .text-bold").textContent;', [formattedSelector]), 'Styled', 'Editing discarded the original formatting');
+  assert.equal(await script('return /SECRET|hidden[.]invalid/.test(document.querySelector(arguments[0]+" .message-text").innerHTML);', [formattedSelector]), false, 'Edited spoilers did not conceal again');
+  await screenshot('tauri-edited.png');
+  await openEdit(); await until(() => script('return !!document.querySelector("#edit-message");'), 'Second edit dialog did not open');
+  await command('POST', `/session/${session}/window/rect`, { width: 390, height: 760 });
+  await until(() => script('return window.innerWidth < 680;'), 'Narrow editor did not resize');
+  assert.equal(await script('const r=document.querySelector(".edit-modal").getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && document.documentElement.scrollWidth<=innerWidth;'), true, 'Edit dialog overflows a narrow window');
+  await screenshot('tauri-edit-narrow.png');
+  await input('#edit-message', 'Cancelled edit must not persist');
+  await script('[...document.querySelectorAll("dialog button")].find(n=>n.textContent==="Отмена").click();');
+  assert.equal(await script('return document.querySelector(arguments[0]).textContent.includes("Cancelled edit");', [formattedSelector]), false, 'Cancelled edit changed the message');
+  await command('POST', `/session/${session}/window/rect`, { width: 1120, height: 780 });
+  await until(() => script('return window.innerWidth >= 680;'), 'Window did not restore after editing');
   if (process.env.GDK_BACKEND === 'x11') {
     const original = resolve(output, 'synthetic-upload.txt');
     const contents = 'Immutable synthetic upload bytes\n';
@@ -190,7 +243,7 @@ try {
   await click('.chat-button');
   await until(() => script('return document.querySelector("#message")?.value === "";'), 'Other account inherited a draft');
   assert(!(await text()).includes('Synthetic Tauri smoke message'), 'Other account inherited sent messages');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'reply draft/send', 'cancel/confirm deletion', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

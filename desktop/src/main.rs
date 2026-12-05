@@ -1,4 +1,5 @@
 mod api;
+mod links;
 mod media;
 mod service;
 mod uploads;
@@ -30,6 +31,7 @@ async fn execute(
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
         Request::Startup => state.startup().await,
+        Request::OpenLink { uri } => links::open(uri, state.demo).await,
         Request::Connect { account } => state.connect(&account).await,
         Request::AddAccount => state.add_account().await,
         Request::SaveCredentials { api_id, api_hash } => {
@@ -152,6 +154,16 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
         } => {
             state
                 .delete_message(&account, chat_id(&chat)?, message)
+                .await
+        }
+        Request::EditMessage {
+            account,
+            chat,
+            message,
+            body,
+        } => {
+            state
+                .edit_message(&account, chat_id(&chat)?, message, body)
                 .await
         }
         Request::Preview {
