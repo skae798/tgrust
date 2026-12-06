@@ -599,3 +599,22 @@ describe('bounded forum intents and late deleted-topic preparation', () => {
     expect(client.value.histories.has(scope('demo', '5:100'))).toBe(false); expect(client.value.account).toBe('demo-work');
   });
 });
+
+it('preserves independently refreshed topic metadata when a late rename acknowledgement arrives', async () => {
+  const { client, pending } = setup(); const state = writableForum(client);
+  const rename = client.changeTopic('demo', '5', topic(100), { kind: 'rename', title: 'Renamed synthetic' });
+  const refresh = client.loadTopics('demo', '5');
+  pending[1].result.resolve({ ...topicPage([100]), topics: [{ ...topic(100), unread: 5, pinned: true }] }); await refresh;
+  pending[0].result.resolve(topicReceipt(pending[0].request, { kind: 'updated', topic: { ...topic(100), title: 'Renamed synthetic' } })); await rename;
+  expect(state.items.get(100)).toMatchObject({ title: 'Renamed synthetic', unread: 5, pinned: true });
+});
+
+it('keeps a confirmed close through a late history page, then accepts a later fresh snapshot', async () => {
+  const { client, pending } = setup(); writableForum(client); const history = client.history('demo', '5:100'); history.topic = topic(100);
+  const old = client.load('demo', '5:100'); const close = client.changeTopic('demo', '5', topic(100), { kind: 'closed', closed: true });
+  pending[1].result.resolve(topicReceipt(pending[1].request, { kind: 'updated', topic: { ...topic(100), closed: true } })); await close;
+  pending[0].result.resolve(topicHistory('5:100', [101])); await old;
+  expect(history.messages.has(101)).toBe(true); expect(history.topic?.closed).toBe(true);
+  const fresh = client.load('demo', '5:100'); pending[2].result.resolve(topicHistory('5:100', [101])); await fresh;
+  expect(history.topic?.closed).toBe(false);
+});

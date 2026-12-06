@@ -23,3 +23,14 @@ export function topicWriteKey(write: TopicWrite): string {
   const value = c.kind === 'rename' ? c.title : c.kind === 'closed' ? c.closed : c.kind === 'hidden' ? c.hidden : c.kind === 'pinned' ? c.pinned : null;
   return JSON.stringify(['change', write.original.id, write.original.title, c.kind, value]);
 }
+
+export type TopicField = 'title' | 'closed' | 'hidden' | 'pinned';
+export function topicPatch(change: TopicChange, saved: Topic): Partial<Pick<Topic, TopicField>> {
+  switch (change.kind) {
+    case 'rename': return { title: saved.title };
+    case 'closed': return change.closed ? { closed: saved.closed } : { closed: saved.closed, hidden: saved.hidden };
+    case 'hidden': return change.hidden ? { hidden: saved.hidden, closed: saved.closed } : { hidden: saved.hidden };
+    case 'pinned': return { pinned: saved.pinned };
+    case 'delete': return {};
+  }
+}

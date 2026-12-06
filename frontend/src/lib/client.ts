@@ -15,7 +15,7 @@ import type { TopicPermissions } from './generated/TopicPermissions';
 import type { TopicWrite } from './generated/TopicWrite';
 import type { TopicChange } from './generated/TopicChange';
 import type { TopicResult } from './generated/TopicResult';
-import { topicAllows, topicTitle, topicWriteKey } from './topics';
+import { topicAllows, topicTitle, topicWriteKey, topicPatch, type TopicField } from './topics';
 import { encode, decode, conversation, conversationKey, parentChat, type LocalRequest, type LocalResponse } from './conversation';
 import type { Transport } from './transport';
 
@@ -32,6 +32,8 @@ function overlay(message: Message, changes?: Changes, since = -1): Message {
 export interface TopicList { permissions: TopicPermissions | null; writing: boolean; deleted: Set<number>; items: Map<number, Topic>; next: TopicCursor | null; loading: boolean; paging: boolean; generation: number; seen: Set<string>; error: string }
 export interface History {
   topic: Topic | null;
+  topicVersion: number;
+  topicChanges: Partial<Record<TopicField, { version: number; value: string | boolean }>>;
   messages: Map<number, Message>;
   hasOlder: boolean;
   loading: boolean;
@@ -108,7 +110,7 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { topic: null, messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
+      history = { topic: null, topicVersion: 0, topicChanges: {}, messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
@@ -308,9 +310,14 @@ export class Client {
       state.generation++; state.loading = false; state.paging = false;
       if (result.kind === 'created' || result.kind === 'updated') {
         if (state.deleted.has(result.topic.id)) throw new Error('Тема уже удалена');
-        state.items.set(result.topic.id, result.topic);
+        const patch = write.kind === 'change' ? topicPatch(write.change, result.topic) : {};
+        state.items.set(result.topic.id, { ...(state.items.get(result.topic.id) ?? result.topic), ...patch });
         const history = this.value.histories.get(scope(account, conversationKey({ chat: forum, topic: result.topic.id })));
-        if (history) history.topic = result.topic;
+        if (history) {
+          history.topic = { ...(history.topic ?? result.topic), ...patch };
+          const version = ++history.topicVersion;
+          for (const field of Object.keys(patch) as TopicField[]) history.topicChanges[field] = { version, value: patch[field]! };
+        }
       } else if (result.kind === 'deleted') {
         state.deleted.add(result.topic); state.items.delete(result.topic);
         const key = conversationKey({ chat: forum, topic: result.topic }); const history = this.value.histories.get(scope(account, key));
@@ -334,6 +341,7 @@ export class Client {
     // Preserve sends that finish while the latest page request is in flight.
     const sendVersion = history.sendVersion;
     const actionVersion = history.actionVersion;
+    const topicVersion = history.topicVersion;
     const through = history.messages.size ? Math.max(...history.messages.keys()) : null;
     if (older) history.paging = true; else { history.loading = true; history.paging = false; }
     history.error = ''; this.notify();
@@ -367,7 +375,13 @@ export class Client {
         }
         if (!Object.keys(changes).length) history.changes.delete(id);
       }
-      history.topic = response.topic_state;
+      let metadata = response.topic_state;
+      for (const field of Object.keys(history.topicChanges) as TopicField[]) {
+        const patch = history.topicChanges[field]!;
+        if (metadata && patch.version > topicVersion) metadata = { ...metadata, [field]: patch.value };
+        else if (patch.version <= topicVersion) delete history.topicChanges[field];
+      }
+      history.topic = metadata;
       history.hasOlder = response.has_older;
     } catch (error) { if (this.owns(account, chat, history) && generation === history.refresh) history.error = String(error); }
     finally { if (older && generation === history.refresh) history.paging = false; else if (!older && generation === history.refresh) history.loading = false; this.notify(); }
