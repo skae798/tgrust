@@ -24,6 +24,8 @@ Without `--demo`, Preview uses the existing native session/settings paths, inclu
 Once the migration lands on `main`, `scripts/update.sh --tauri-preview` builds/installs a separate binary and launcher. The ordinary script and GTK auto-updater continue to serve the working client; Preview does not join its automatic update channel. Build a Preview bundle from committed `HEAD` with `scripts/build-tauri-flatpak.sh ./tgrust-preview.flatpak`. Its separate `io.github.skae798.tgrust.preview` ID leaves the working Flatpak installed; this sandbox has isolated data and does not yet automatically import the previous Flatpak session. Validate without changing the working installation: `scripts/test-installed-flatpak.sh --preview ./tgrust-preview.flatpak REVISION`. The finished-directory check with `test-flatpak.sh --preview` also uses a temporary export and isolated installation because the GNOME runtime SVG decoder needs a registered app ref. See the matrix for development, verification and rollback commands.
 
 
+Check installed Preview IPC on Wayland with `scripts/test-installed-flatpak.sh --preview --ipc-wayland ./tgrust-preview.flatpak REVISION`. This requires Node.js 24+, tauri-driver 2.2.0, WebKitWebDriver and the demo tools listed in the matrix. The check uses fictional data; native file dialogs and portal grants need separate verification.
+
 ## Quick start
 
 For Fedora 45 x86_64, download `tgrust-fedora45-x86_64` from the [latest release](https://github.com/skae798/tgrust/releases/latest). Install the client and launch the demo from the download folder.

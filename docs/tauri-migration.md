@@ -30,7 +30,7 @@ The shared Rust sources in `src/lib.rs` expose the existing grammers/Tokio imple
 | Accounts/profile/photo/privacy/devices/blocklist, SOCKS5 | Yes | Pending | Stored SOCKS5 honored by shared connection core |
 | Group/channel creation/admin/members/invites/join requests/recent actions | Yes | Pending | Server rights, confirmations and conflict checks |
 | Private chat HTML/JSON export, cancellation/media SHA-256 | Yes | Pending | No overwrite; timers and unavailable content omitted |
-| Flatpak, desktop launcher, native updater and CI | Yes | Separate desktop ID, native install flag, offline SDK manifest and CI job | 20 metadata/bundle tests, desktop/AppStream and workflow lint pass; full Preview SDK build, bundle verification and isolated installed Wayland launch pass; full in-sandbox IPC still needs checks |
+| Flatpak, desktop launcher, native updater and CI | Yes | Separate desktop ID, native install flag, offline SDK manifest and CI job | 20 metadata/bundle tests, desktop/AppStream and workflow lint pass; full Preview SDK build, bundle verification and isolated installed Wayland launch pass; installed Wayland IPC demo passes; native file-portal grants still need checks |
 | Keyboard, narrow windows, system theme, GNOME/Wayland | Yes | Responsive semantic controls, focus and system color scheme | Actual X11 and Mutter/Wayland demo inspected at 1120/390 px; Wayland surface commits verified. OS dark-theme propagation and remaining keyboard scenarios need checks |
 
 Baseline linked-discussion support is notification filtering and mute resolution (`telegram/desktop_notifications.rs`). GTK `Ui::notification_target` retains explicit/General forum topics and opens an ordinary chat otherwise; no separate comment-thread viewer was found or advertised in the baseline README. Standalone comments navigation is therefore not claimed as existing functionality. Forum-topic navigation/management and linked-discussion notification behavior remain required migrations.
@@ -65,6 +65,8 @@ Build a Preview Flatpak from committed HEAD (not the mutable checkout):
 python3 scripts/verify-flatpak-bundle.py --preview ./tgrust-preview.flatpak
 ./scripts/test-flatpak.sh --preview ~/.cache/tgrust-tauri-flatpak/build REVISION
 ./scripts/test-installed-flatpak.sh --preview ./tgrust-preview.flatpak REVISION
+# Installed WebKit IPC through a private loopback (Node/WebDriver required):
+./scripts/test-installed-flatpak.sh --preview --ipc-wayland ./tgrust-preview.flatpak REVISION
 # Optional explicit installation; does not replace the working GTK Flatpak:
 flatpak install --user ./tgrust-preview.flatpak
 flatpak run io.github.skae798.tgrust.preview --demo
@@ -160,3 +162,15 @@ Offline tests inspect actual MTProto request construction (source/destination/to
 
 
 The GNOME 51 SDK built forwarding source `ee3e027abf02` successfully (exit 0). The Preview bundle passed verification with SHA-256 `4f6ef816361df73c5f79eac2144d1ff5fc7fe19d7abf0c447392ca3283d28608`. The exact bundle passed a fresh temporary installation: exported metadata/launcher, sandboxed SVG decoding, matching CLI source revision and installed Wayland launch with X11 available. No owner installation changed. Full IPC within the Flatpak, file portals and live Telegram forwarding remain unverified; the native embedded binary's complete demo passed both display backends. Required root/desktop Rust gates and frontend checks passed again before recording this evidence.
+
+
+### Installed Preview IPC stage
+
+`test-installed-flatpak.sh --preview --ipc-wayland BUNDLE SOURCE_REVISION` now runs the existing Wayland WebKit/IPC suite against the exact temporarily installed app. It first checks exported metadata, sandboxed SVG decoding, CLI provenance and Wayland startup. The WebDriver launch wrapper forwards only automation variables, accepts only `--demo` and shares the outer test's isolated loopback. Network namespace checks reject host-network execution; GPU devices stay hidden, the runtime installation stays read-only and production manifest permissions/automation settings are unchanged. Logs and synthetic screenshots remain in the printed private directories.
+
+The installed forwarding bundle `ee3e027abf02` (SHA-256 `4f6ef816361df73c5f79eac2144d1ff5fc7fe19d7abf0c447392ca3283d28608`) passed startup/account/chat/history/text/actions/formatting/photo-protocol/reconnect/synthetic-login/forwarding/narrow-window IPC in the GNOME 51 runtime. The CLI rejects legacy-app IPC mode, missing/unverifiable source revisions and unknown test options before installation work. Node 24+, tauri-driver 2.2.0, WebKitWebDriver and the existing private Mutter/Xvfb tools are required for this opt-in mode.
+
+Native file dialogs are outside this Wayland automation scope. A separate X11 probe reached GNOME 51's Nautilus save dialog, set the chosen directory/name and activated its accessible Save action. The document portal then failed because the private session could not mount FUSE: `/dev/fuse` is hidden by default, and explicitly exposing only that device still yielded `Operation not permitted`. No filesystem permission or atomic-save rule was weakened. Native X11 picker/upload/save tests remain verified outside Flatpak; arbitrary file grants and saves through the installed Flatpak portal remain unverified in this environment. The next steps must retain the chosen-path/same-directory-temp/no-overwrite policy and test a usable portal mount.
+
+
+The repository command passed again against the same installed bundle after CLI/namespace guards were added. Required root formatting/clippy/tests, desktop clippy/40 tests, Svelte with zero errors/warnings, 42 frontend tests, frontend/embedded builds and all 29 Python tests passed; the added preflight cases are included in the existing `test_flatpak_*.py` CI filter. The legacy GTK bounded demo passed. The forwarding PR's Tauri and bundle jobs passed; its separate legacy graphical CI job repeated the already deferred poll-editor SIGSEGV and a playback assertion and was retried without changing those tests. These legacy results are not treated as evidence of Preview IPC failure or as passing legacy graphical coverage.
