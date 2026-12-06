@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Client, type Scheduler } from './client';
+import { conversation as target } from './conversation';
 import type { Transport } from './transport';
 import type { Request } from './generated/Request';
 import type { Response } from './generated/Response';
@@ -7,8 +8,10 @@ import type { PreparedUpload } from './generated/PreparedUpload';
 import type { Message } from './generated/Message';
 
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
+// Drain the transport codec and follow-up command continuations without advancing timers.
+async function microtasks() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
-const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history' }> => ({ kind: 'history', account: 'demo', chat, messages: ids.map((id) => message(id)), has_older: older, revision: '0' });
+const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history' }> => ({ kind: 'history', account: 'demo', chat: target(chat), messages: ids.map((id) => message(id)), has_older: older, revision: '0', topic_state: null });
 class ManualScheduler implements Scheduler {
   next = 0;
   jobs = new Map<number, { work: () => Promise<void>; delay: number }>();
@@ -54,7 +57,7 @@ describe('account and conversation ownership', () => {
     const { client, pending } = setup(); client.value.chat = '1'; client.setDraft('send this');
     const send = client.send(); client.setDraft('new draft');
     client.value.chat = '2'; client.setDraft('other chat draft');
-    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(99)] }); await send;
+    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(99)] }); await send;
     expect(client.history('demo', '1').draft).toBe('new draft');
     expect(client.history('demo', '2').draft).toBe('other chat draft');
     expect(client.history('demo', '2').messages.size).toBe(0);
@@ -66,13 +69,13 @@ describe('account and conversation ownership', () => {
     pending[0].result.reject(new Error('uncertain delivery')); await first;
     const retry = client.send();
     expect(pending[1].request).toEqual(pending[0].request);
-    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(99)] }); await retry;
+    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(99)] }); await retry;
     expect(client.history('demo', '1').draft).toBe('');
   });
   it('does not lose a completed send when an older snapshot arrives afterwards', async () => {
     const { client, pending } = setup(); client.value.chat = '1'; client.history('demo', '1').messages.set(10, message(10));
     const load = client.load('demo', '1'); client.setDraft('new'); const send = client.send();
-    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(11)] }); await send;
+    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(11)] }); await send;
     pending[0].result.resolve(page('1', [10])); await load;
     expect([...client.history('demo', '1').messages.keys()].sort()).toEqual([10, 11]);
   });
@@ -87,7 +90,7 @@ describe('account and conversation ownership', () => {
 });
 
 const upload = (token: string, identity = token): PreparedUpload => ({ token, identity, name: `${identity}.txt`, size: 16, upload_kind: 'file' });
-const prepared = (files: PreparedUpload[], cancelled = false): Response => ({ kind: 'prepared', account: 'demo', chat: '1', files, cancelled });
+const prepared = (files: PreparedUpload[], cancelled = false): Response => ({ kind: 'prepared', account: 'demo', chat: target('1'), files, cancelled });
 
 describe('immutable attachment drafts and retries', () => {
   it('routes late picker results to the original account/chat', async () => {
@@ -125,7 +128,7 @@ describe('immutable attachment drafts and retries', () => {
     expect(secondRequest.submission.nonces).toEqual(firstRequest.submission.nonces);
     expect(secondRequest.submission.uploads).toEqual(['new-a', 'new-b']);
     expect(new Set(secondRequest.submission.nonces).size).toBe(2);
-    pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100), message(101)] }); await second;
+    pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(100), message(101)] }); await second;
     expect(client.history('demo', '1').uploads).toEqual([]);
   });
   it('changes IDs when attachment order changes after uncertain delivery', async () => {
@@ -137,13 +140,13 @@ describe('immutable attachment drafts and retries', () => {
     if (firstRequest.kind !== 'send' || secondRequest.kind !== 'send') throw new Error('Unexpected request');
     expect(secondRequest.submission.nonces).not.toEqual(firstRequest.submission.nonces);
     expect(secondRequest.submission.uploads).toEqual(['b', 'a']);
-    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(102), message(103)] }); await second;
+    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(102), message(103)] }); await second;
   });
   it('keeps a newer caption and attachment selection after an old send completes', async () => {
     const { client, pending } = setup(); client.value.chat = '1'; client.setDraft('old caption'); client.history('demo', '1').uploads = [upload('old')];
     const send = client.send(); client.setDraft('new caption'); const choosing = client.chooseUploads('file');
     pending[1].result.resolve(prepared([upload('new')])); await choosing;
-    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await send;
+    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(100)] }); await send;
     expect(client.history('demo', '1').draft).toBe('new caption');
     expect(client.history('demo', '1').uploads.map((file) => file.token)).toEqual(['new']);
   });
@@ -159,7 +162,7 @@ describe('reply drafts and confirmed deletion', () => {
     expect(request.submission.reply_to).toBe(10);
     client.replyTo(message(11)); client.setDraft('new reply body');
     client.value.chat = '2'; client.replyTo(message(20));
-    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [{ ...message(100), reply_to: 10 }] }); await sending;
+    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [{ ...message(100), reply_to: 10 }] }); await sending;
     expect(client.history('demo', '1').reply?.id).toBe(11);
     expect(client.history('demo', '1').draft).toBe('new reply body');
     expect(client.history('demo', '2').reply?.id).toBe(20);
@@ -175,7 +178,7 @@ describe('reply drafts and confirmed deletion', () => {
     if (a.kind !== 'send' || b.kind !== 'send') throw new Error('Unexpected request');
     expect(b.submission.nonces).not.toEqual(a.submission.nonces);
     expect(b.submission.reply_to).toBe(11);
-    pending[2].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await changed;
+    pending[2].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(100)] }); await changed;
     expect(client.history('demo', '1').reply).toBeNull();
   });
   it('does not resurrect a confirmed deletion through late history, pagination or send responses', async () => {
@@ -185,14 +188,14 @@ describe('reply drafts and confirmed deletion', () => {
     const loading = client.load('demo', '1');
     const removing = client.deleteMessage('demo', '1', 10);
     client.value.account = 'demo-work'; client.value.chat = '2';
-    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: '1', message: 10 }); expect(await removing).toBe(true);
+    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: target('1'), message: 10 }); expect(await removing).toBe(true);
     pending[0].result.resolve(page('1', [10, 11], true)); await loading;
     expect(history.messages.has(10)).toBe(false); expect(history.reply).toBeNull(); expect(history.draft).toBe('still here');
     const older = client.load('demo', '1', true); pending[2].result.resolve(page('1', [9, 10], false)); await older;
     expect([...history.messages.keys()].sort((a, b) => a - b)).toEqual([9, 11]);
     expect(client.history('demo-work', '2').deleted.size).toBe(0);
     client.value.account = 'demo'; client.value.chat = '1';
-    const sending = client.send(); pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(10)] }); await sending;
+    const sending = client.send(); pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(10)] }); await sending;
     expect(history.messages.has(10)).toBe(false);
   });
   it('rejects mismatched deletion acknowledgements and prevents duplicate requests', async () => {
@@ -200,7 +203,7 @@ describe('reply drafts and confirmed deletion', () => {
     client.replyTo(message(10)); client.setDraft('kept');
     const removing = client.deleteMessage('demo', '1', 10);
     expect(await client.deleteMessage('demo', '1', 10)).toBe(false); expect(pending).toHaveLength(1);
-    pending[0].result.resolve({ kind: 'deleted', account: 'other', chat: '1', message: 10 }); expect(await removing).toBe(false);
+    pending[0].result.resolve({ kind: 'deleted', account: 'other', chat: target('1'), message: 10 }); expect(await removing).toBe(false);
     expect(history.messages.has(10)).toBe(true); expect(history.reply?.id).toBe(10); expect(history.draft).toBe('kept'); expect(history.deleted.size).toBe(0);
     const failed = client.deleteMessage('demo', '1', 10); pending[1].result.reject(new Error('permission changed')); expect(await failed).toBe(false);
     expect(history.deleting.size).toBe(0); expect(history.messages.has(10)).toBe(true);
@@ -249,14 +252,14 @@ describe('formatted drafts and acknowledged edits', () => {
     if (a.kind !== 'send' || b.kind !== 'send') throw new Error('Unexpected request');
     expect(b.submission.nonces).not.toEqual(a.submission.nonces);
     client.setFormattedDraft({ text: 'new draft', spans: [{ start: 0, end: 3, style: 'code' }] });
-    pending[2].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await changed;
+    pending[2].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(100)] }); await changed;
     expect(client.history('demo', '1').styles).toEqual([{ start: 0, end: 3, style: 'code' }]);
   });
   it('keeps an edit against older history but accepts a later fresh server update', async () => {
     const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10, 'old'));
     const old = client.load('demo', '1'); const edit = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] });
     client.value.account = 'demo-work'; client.value.chat = '2';
-    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'edited') }); expect(await edit).toBe(true);
+    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: target('1'), message: message(10, 'edited') }); expect(await edit).toBe(true);
     pending[0].result.resolve(page('1', [10])); await old;
     expect(history.messages.get(10)?.text).toBe('edited'); expect(client.history('demo-work', '2').messages.size).toBe(0);
     const fresh = client.load('demo', '1'); pending[2].result.resolve({ ...page('1', []), messages: [message(10, 'newer from server')] }); await fresh;
@@ -265,19 +268,19 @@ describe('formatted drafts and acknowledged edits', () => {
   it('protects an edited message from a delayed duplicate-send response even across refresh', async () => {
     const { client, pending } = setup(); client.value.chat = '1'; client.setDraft('uncertain old submission');
     const sending = client.send(); const editing = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] });
-    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'edited') }); await editing;
+    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: target('1'), message: message(10, 'edited') }); await editing;
     const refresh = client.load('demo', '1'); pending[2].result.resolve({ ...page('1', []), messages: [message(10, 'latest server text')] }); await refresh;
-    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(10, 'old cached send')] }); await sending;
+    pending[0].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(10, 'old cached send')] }); await sending;
     expect(client.history('demo', '1').messages.get(10)?.text).toBe('latest server text');
   });
   it('does not resurrect a deletion with a late edit and rejects an unrelated acknowledgement', async () => {
     const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10));
     const editing = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] }); const deleting = client.deleteMessage('demo', '1', 10);
-    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: '1', message: 10 }); await deleting;
-    pending[0].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'late') }); await editing;
+    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: target('1'), message: 10 }); await deleting;
+    pending[0].result.resolve({ kind: 'edited', account: 'demo', chat: target('1'), message: message(10, 'late') }); await editing;
     expect(history.messages.has(10)).toBe(false); expect(history.changes.has(10)).toBe(false);
     const wrong = client.editMessage('demo', '1', 11, { text: 'kept', spans: [] });
-    pending[2].result.resolve({ kind: 'edited', account: 'other', chat: '1', message: message(11, 'wrong') }); expect(await wrong).toBe(false);
+    pending[2].result.resolve({ kind: 'edited', account: 'other', chat: target('1'), message: message(11, 'wrong') }); expect(await wrong).toBe(false);
     expect(history.messages.has(11)).toBe(false); expect(history.editing.size).toBe(0);
   });
 });
@@ -290,16 +293,16 @@ const failure = (id: string) => ({ account: 'demo', connection: id, failed: true
 describe('connection generations and bounded automatic retries', () => {
   it('recovers without a login and preserves selected chat, formatted draft, reply and immutable files', async () => {
     const { client, pending, clock } = setup();
-    const initial = client.connect('demo'); pending[0].result.resolve(connection('1')); await Promise.resolve(); pending[1].result.resolve(chatsResponse); await initial;
+    const initial = client.connect('demo'); pending[0].result.resolve(connection('1')); await microtasks(); pending[1].result.resolve(chatsResponse); await initial;
     client.value.chat = '1'; client.setFormattedDraft({ text: 'keep body', spans: [{ start: 0, end: 4, style: 'bold' }] }); client.replyTo(message(10)); const history = client.history('demo', '1'); history.uploads = [upload('snapshot')];
     await client.update(failure('1')); expect(clock.delay).toBe(1000); expect(client.value.accountStates.get('demo')?.failed).toBe(true);
     await client.update({ ...failure('1'), failed: false, error: null }); expect(client.value.accountStates.get('demo')?.failed).toBe(true);
-    const retry = clock.fire(); pending[2].result.resolve(connection('2')); await Promise.resolve();
-    expect(pending[3].connection).toBe('2'); pending[3].result.resolve(chatsResponse); await Promise.resolve(); await Promise.resolve();
+    const retry = clock.fire(); pending[2].result.resolve(connection('2')); await microtasks();
+    expect(pending[3].connection).toBe('2'); pending[3].result.resolve(chatsResponse); await microtasks(); await microtasks();
     pending[4].result.resolve(page('1', [10])); await retry;
     expect(client.value.chat).toBe('1'); expect(history.draft).toBe('keep body'); expect(history.styles[0].style).toBe('bold'); expect(history.reply?.id).toBe(10); expect(history.uploads[0].token).toBe('snapshot');
     expect(client.value.accountStates.get('demo')?.connection).toBe('2'); expect(client.value.accountStates.get('demo')?.failed).toBe(false); expect(clock.jobs.size).toBe(0);
-    const send = client.send(); expect(pending[5].connection).toBe('2'); pending[5].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(101)] }); await send;
+    const send = client.send(); expect(pending[5].connection).toBe('2'); pending[5].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(101)] }); await send;
   });
   it('uses one retry timer with bounded delay and stops it on account switch or disposal', async () => {
     const { client, pending, clock } = setup();
@@ -323,12 +326,12 @@ describe('connection generations and bounded automatic retries', () => {
     await client.update(failure('1')); expect(client.value.accountStates.get('demo')?.failed).toBe(false); expect(clock.jobs.size).toBe(0);
   });
   it('clears an expired authentication realm and discards its late history/send results', async () => {
-    const { client, pending, clock } = setup(); const opening = client.connect('demo'); pending[0].result.resolve(connection('1')); await Promise.resolve(); pending[1].result.resolve(chatsResponse); await opening;
+    const { client, pending, clock } = setup(); const opening = client.connect('demo'); pending[0].result.resolve(connection('1')); await microtasks(); pending[1].result.resolve(chatsResponse); await opening;
     client.value.chat = '1'; client.setDraft('old account draft'); const history = client.history('demo', '1');
     const loading = client.load('demo', '1'); const sending = client.send();
     const renewing = client.reconnect(); pending[4].result.resolve(connection('2', 'phone')); await renewing;
     expect(client.value.histories.has('["demo","1"]')).toBe(false); expect(client.value.chat).toBe(''); expect(client.value.accountStates.get('demo')?.realm).toBe(1);
-    pending[2].result.resolve(page('1', [10])); pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(100)] }); await Promise.all([loading, sending]);
+    pending[2].result.resolve(page('1', [10])); pending[3].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(100)] }); await Promise.all([loading, sending]);
     expect(client.value.histories.has('["demo","1"]')).toBe(false); expect(history.draft).toBe('old account draft');
     const login = client.login('synthetic'); expect(pending[5].connection).toBe('2'); pending[5].result.reject(new Error('invalid synthetic code')); await login;
     expect(clock.jobs.size).toBe(0); // Credentials are never automatically resubmitted.
@@ -344,12 +347,12 @@ describe('local attachment cleanup during connection failure', () => {
     expect(pending).toHaveLength(1); expect(pending[0].connection).toBeUndefined();
     client.value.chat = '2'; client.history('demo', '2').uploads = [upload('c')]; client.removeUpload(0);
     pending[0].result.reject(new Error('data slots busy'));
-    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    await microtasks(); await microtasks(); await microtasks();
     expect(clock.jobs.size).toBe(1); expect(clock.delay).toBe(1000);
     const retry = clock.fire();
-    expect(pending[1].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: '1', tokens: ['a', 'b'] });
-    pending[1].result.resolve({ kind: 'done' }); await Promise.resolve();
-    expect(pending[2].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: '2', tokens: ['c'] });
+    expect(pending[1].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: target('1'), tokens: ['a', 'b'] });
+    pending[1].result.resolve({ kind: 'done' }); await microtasks();
+    expect(pending[2].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: target('2'), tokens: ['c'] });
     pending[2].result.resolve({ kind: 'done' }); await retry;
     expect(clock.jobs.size).toBe(0); expect(client.history('demo', '1').uploads).toEqual([]);
     expect(client.history('demo', '2').error).toBe('');
@@ -360,13 +363,13 @@ describe('local attachment cleanup during connection failure', () => {
     client.removeUpload(0);
     pending[0].result.resolve({ kind: 'done' });
     // Drain the worker, but enqueue before its outer finally clears cleanup.
-    await Promise.resolve(); client.removeUpload(0);
-    await Promise.resolve(); await Promise.resolve();
+    await microtasks(); client.removeUpload(0);
+    await microtasks(); await microtasks();
     if (pending.length === 1) {
       expect(clock.jobs.size).toBe(1); const retry = clock.fire();
       pending[1].result.reject(new Error('still busy')); await retry;
     } else {
-      pending[1].result.reject(new Error('still busy')); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      pending[1].result.reject(new Error('still busy')); await microtasks(); await microtasks(); await microtasks();
     }
     expect(clock.jobs.size).toBe(1); client.dispose(); expect(clock.jobs.size).toBe(0);
     const count = pending.length; client.removeUpload(0); expect(pending).toHaveLength(count);
@@ -375,26 +378,26 @@ describe('local attachment cleanup during connection failure', () => {
 
 
 describe('independent pin/reaction acknowledgements', () => {
-  const pinned = (value: boolean): Response => ({ kind: 'message_pinned', account: 'demo', chat: '1', message: 10, pinned: value });
-  const reacted = (): Response => ({ kind: 'reactions', account: 'demo', chat: '1', message: 10, reactions: [{ emoji: '👍', count: 1, chosen: true }] });
+  const pinned = (value: boolean): Response => ({ kind: 'message_pinned', account: 'demo', chat: target('1'), message: 10, pinned: value });
+  const reacted = (): Response => ({ kind: 'reactions', account: 'demo', chat: target('1'), message: 10, reactions: [{ emoji: '👍', count: 1, chosen: true }] });
   it('keeps pin/reactions through a late edit and old history without losing newer text', async () => {
     const { client, pending } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10, 'old'));
     const loading = client.load('demo', '1'); const editing = client.editMessage('demo', '1', 10, { text: 'edited', spans: [] });
     const pin = client.markMessage('demo', '1', 10, { pinned: true }); pending[2].result.resolve(pinned(true)); await pin;
     const reaction = client.markMessage('demo', '1', 10, { emoji: '👍' }); pending[3].result.resolve(reacted()); await reaction;
-    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: { ...message(10, 'edited'), edited: true } }); await editing;
+    pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: target('1'), message: { ...message(10, 'edited'), edited: true } }); await editing;
     pending[0].result.resolve(page('1', [10])); await loading;
     expect(history.messages.get(10)).toMatchObject({ text: 'edited', pinned: true, reactions: [{ emoji: '👍', chosen: true }] });
     client.setDraft('uncertain submission'); const sending = client.send();
     const fresh = client.load('demo', '1'); pending[5].result.resolve({ ...page('1', []), messages: [{ ...message(10, 'server newer'), pinned: false, forwarded: false, reactions: [{ emoji: '❤️', count: 2, chosen: false }] }] }); await fresh;
-    pending[4].result.resolve({ kind: 'sent', account: 'demo', chat: '1', messages: [message(10, 'stale send')] }); await sending;
+    pending[4].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [message(10, 'stale send')] }); await sending;
     expect(history.messages.get(10)).toMatchObject({ text: 'server newer', pinned: false, forwarded: false, reactions: [{ emoji: '❤️', count: 2 }] });
   });
   it('merges only acknowledged fields into the original chat and prevents duplicate toggles or automatic retries', async () => {
     const { client, pending, clock } = setup(); client.value.chat = '1'; const history = client.history('demo', '1'); history.messages.set(10, message(10));
     const reaction = client.markMessage('demo', '1', 10, { emoji: '👍' });
     expect(await client.markMessage('demo', '1', 10, { emoji: '👍' })).toBe(false); expect(pending).toHaveLength(1);
-    const editing = client.editMessage('demo', '1', 10, { text: 'new text', spans: [] }); pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: '1', message: message(10, 'new text') }); await editing;
+    const editing = client.editMessage('demo', '1', 10, { text: 'new text', spans: [] }); pending[1].result.resolve({ kind: 'edited', account: 'demo', chat: target('1'), message: message(10, 'new text') }); await editing;
     client.value.account = 'demo-work'; client.value.chat = '2'; pending[0].result.resolve(reacted()); await reaction;
     expect(history.messages.get(10)?.text).toBe('new text'); expect(history.messages.get(10)?.reactions[0].chosen).toBe(true); expect(client.history('demo-work', '2').messages.size).toBe(0);
     const uncertain = client.markMessage('demo', '1', 10, { emoji: '👍' }); pending[2].result.reject(new Error('uncertain delivery')); expect(await uncertain).toBe(false);
@@ -403,7 +406,7 @@ describe('independent pin/reaction acknowledgements', () => {
   it('does not resurrect deletion or accept unrelated action responses', async () => {
     const { client, pending } = setup(); const history = client.history('demo', '1'); history.messages.set(10, message(10));
     const pin = client.markMessage('demo', '1', 10, { pinned: true }); const deleting = client.deleteMessage('demo', '1', 10);
-    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: '1', message: 10 }); await deleting;
+    pending[1].result.resolve({ kind: 'deleted', account: 'demo', chat: target('1'), message: 10 }); await deleting;
     pending[0].result.resolve(pinned(true)); await pin; expect(history.messages.has(10)).toBe(false); expect(history.changes.has(10)).toBe(false);
     const wrong = client.markMessage('demo', '1', 11, { pinned: true }); pending[2].result.resolve(pinned(true)); expect(await wrong).toBe(false); expect(history.changes.has(11)).toBe(false);
   });
@@ -411,14 +414,14 @@ describe('independent pin/reaction acknowledgements', () => {
 
 
 async function forwardSetup() {
-  const env = setup(); const opening = env.client.connect('demo'); env.pending[0].result.resolve(connection('1')); await Promise.resolve();
+  const env = setup(); const opening = env.client.connect('demo'); env.pending[0].result.resolve(connection('1')); await microtasks();
   const base = chatsResponse.kind === 'chats' ? chatsResponse.chats[0] : (() => { throw new Error(); })();
   env.pending[1].result.resolve({ kind: 'chats', account: 'demo', chats: [base, { ...base, id: '2' }, { ...base, id: '3' }, { ...base, id: '4', can_write: false }, { ...base, id: '5', forum: true }] }); await opening;
   env.pending.length = 0; env.client.value.chat = '1'; env.client.history('demo', '1').messages.set(10, message(10, 'source'));
   const choose = (destination = '2') => { env.client.beginForward(message(10, 'source')); env.client.value.forward!.destination = destination; };
   return { ...env, choose };
 }
-const forwarded = (request: Request, id = 100): Response => {
+const forwarded = (request: Request, id = 100): Extract<Response, { kind: 'forwarded' }> => {
   if (request.kind !== 'forward_message') throw new Error('Unexpected forwarding request');
   return { kind: 'forwarded', account: request.account, source: request.source, original: request.message, destination: request.destination, nonce: request.nonce, message: { ...message(id, 'source'), forwarded: true } };
 };
@@ -450,7 +453,7 @@ describe('scoped forwarding and uncertain retries', () => {
     const { client, pending, choose } = await forwardSetup();
     for (const id of ['4', '5', 'missing']) { choose(id); expect(await client.forwardTo()).toBe(false); } expect(pending).toHaveLength(0);
     choose(); const bad = client.forwardTo(); const response = forwarded(pending[0].request); if (response.kind !== 'forwarded') throw new Error();
-    pending[0].result.resolve({ ...response, destination: '3' }); expect(await bad).toBe(false); expect(client.history('demo', '2').messages.size).toBe(0);
+    pending[0].result.resolve({ ...response, destination: target('3') }); expect(await bad).toBe(false); expect(client.history('demo', '2').messages.size).toBe(0);
     choose(); const retry = client.forwardTo(); client.history('demo', '2').deleted.add(100); pending[1].result.resolve(forwarded(pending[1].request)); await retry;
     expect(client.history('demo', '2').messages.has(100)).toBe(false);
     client.beginForward({ ...message(10), ephemeral: true }); expect(client.value.forward).toBeNull();
@@ -460,5 +463,71 @@ describe('scoped forwarding and uncertain retries', () => {
     const expiry = client.reconnect(); pending[1].result.resolve(connection('2', 'phone')); await expiry;
     expect(client.value.forward).toBeNull(); expect(client.value.histories.size).toBe(0);
     pending[0].result.resolve(forwarded(pending[0].request)); expect(await delivery).toBe(false); expect(client.value.histories.size).toBe(0);
+  });
+});
+
+const topic = (id: number, closed = false) => ({ id, title: `Synthetic topic ${id}`, unread: 0, closed, hidden: false, pinned: id === 1, mine: false });
+const topicPage = (ids: number[], next: Extract<Response, { kind: 'topics' }>['next'] = null): Extract<Response, { kind: 'topics' }> => ({ kind: 'topics', account: 'demo', forum: '5', cursor: null, topics: ids.map((id) => topic(id)), next });
+const topicHistory = (key: string, ids: number[]): Extract<Response, { kind: 'history' }> => ({ ...page(key, ids), topic_state: topic(target(key).topic!), messages: ids.map((id) => ({ ...message(id), topic: target(key).topic })) });
+
+describe('forum conversation ownership', () => {
+  it('opens a topic list with explicit General and routes late histories and drafts to distinct topics', async () => {
+    const { client, pending } = await forwardSetup();
+    const root = client.selectChat('5'); expect(pending[0].request.kind).toBe('topics'); pending[0].result.resolve(topicPage([1, 100, 200])); await root;
+    const general = client.selectTopic(1); client.setDraft('General draft');
+    const other = client.selectChat('5:100'); client.setDraft('Other draft');
+    expect(pending[1].request).toEqual({ kind: 'history', account: 'demo', chat: target('5:1'), before: null });
+    pending[2].result.resolve(topicHistory('5:100', [1001])); await other;
+    pending[1].result.resolve(topicHistory('5:1', [1002])); await general;
+    expect(client.value.chat).toBe('5:100'); expect(client.history('demo', '5:100').draft).toBe('Other draft');
+    expect([...client.history('demo', '5:1').messages.keys()]).toEqual([1002]); expect(client.history('demo', '5:1').draft).toBe('General draft');
+    const back = client.back(); expect(client.value.chat).toBe('5'); expect(pending[3].request.kind).toBe('topics'); pending[3].result.resolve(topicPage([1, 100])); await back;
+  });
+  it('rejects history for another topic before mutating messages or metadata', async () => {
+    const { client, pending } = setup(); const load = client.selectChat('5:100');
+    pending[0].result.resolve({ ...topicHistory('5:100', [10]), messages: [{ ...message(10), topic: 200 }] }); await load;
+    expect(client.history('demo', '5:100').messages.size).toBe(0); expect(client.history('demo', '5:100').topic).toBeNull(); expect(client.history('demo', '5:100').error).toContain('тем');
+  });
+  it('ignores an obsolete topic page, deduplicates IDs and stops a repeated cursor regardless of JSON field order', async () => {
+    const { client, pending } = setup(); const cursor = { date: 0, message: 0, topic: 100 };
+    const old = client.loadTopics('demo', '5'); const fresh = client.loadTopics('demo', '5');
+    pending[1].result.resolve(topicPage([1, 100], cursor)); await fresh;
+    pending[0].result.resolve(topicPage([200])); await old; expect([...client.forum('demo', '5').items.keys()]).toEqual([1, 100]);
+    const next = client.loadTopics('demo', '5', true);
+    pending[2].result.resolve({ ...topicPage([100, 200], { topic: 100, message: 0, date: 0 }), cursor: { topic: 100, date: 0, message: 0 } }); await next;
+    expect([...client.forum('demo', '5').items.keys()]).toEqual([1, 100, 200]); expect(client.forum('demo', '5').next).toBeNull(); expect(client.forum('demo', '5').error).toBe('');
+  });
+  it('binds uncertain forwarding retries and late acknowledgements to a destination topic', async () => {
+    const { client, pending, choose } = await forwardSetup();
+    client.forum('demo', '5').items = new Map([1, 100, 300].map((id) => [id, topic(id, id === 300)]));
+    choose('5'); expect(await client.forwardTo()).toBe(false); choose('5:300'); expect(await client.forwardTo()).toBe(false);
+    choose('5:1'); const first = client.forwardTo(); pending[0].result.reject(new Error('uncertain')); await first; const a = pending[0].request;
+    choose('5:100'); const other = client.forwardTo(); const b = pending[1].request; expect(b).not.toEqual(a); pending[1].result.resolve({ ...forwarded(b), message: { ...message(102), forwarded: true, topic: 100 } }); await other;
+    choose('5:1'); const retry = client.forwardTo(); expect(pending[2].request).toEqual(a); client.value.chat = '5:100';
+    pending[2].result.resolve({ ...forwarded(a), message: { ...message(103), forwarded: true, topic: 1 } }); await retry;
+    expect(client.value.chat).toBe('5:100'); expect([...client.history('demo', '5:1').messages.keys()]).toEqual([103]); expect([...client.history('demo', '5:100').messages.keys()]).toEqual([102]);
+  });
+});
+
+describe('topic upload and authorization races', () => {
+  it('keeps late preparation and send completion in General after selecting another topic', async () => {
+    const { client, pending } = setup(); client.value.chat = '5:1'; client.setDraft('General caption');
+    const preparation = client.chooseUploads('file'); expect(pending[0].request.kind).toBe('choose_uploads');
+    client.value.chat = '5:100'; client.setDraft('Infrastructure draft');
+    pending[0].result.resolve({ kind: 'prepared', account: 'demo', chat: target('5:1'), cancelled: false, files: [upload('general-file')] }); await preparation;
+    expect(client.history('demo', '5:100').uploads).toHaveLength(0); expect(client.history('demo', '5:1').uploads[0].token).toBe('general-file');
+    client.value.chat = '5:1'; const send = client.send(); client.value.chat = '5:100';
+    expect(pending[1].request).toMatchObject({ kind: 'send', chat: target('5:1'), submission: { uploads: ['general-file'] } });
+    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: target('5:1'), messages: [{ ...message(110), topic: 1 }] }); await send;
+    expect(client.value.chat).toBe('5:100'); expect(client.history('demo', '5:100').draft).toBe('Infrastructure draft'); expect(client.history('demo', '5:100').messages.size).toBe(0);
+    expect(client.history('demo', '5:1').draft).toBe(''); expect(client.history('demo', '5:1').messages.has(110)).toBe(true);
+    expect(pending[2].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: target('5:1'), tokens: ['general-file'] });
+  });
+  it('discards a pending topic page after authentication expires and never recreates the old realm', async () => {
+    const { client, pending } = await forwardSetup(); const loading = client.loadTopics('demo', '5');
+    const connect = client.connect('demo'); pending[1].result.resolve(connection('2', 'phone')); await connect;
+    expect(client.value.forums.size).toBe(0);
+    pending[0].result.resolve(topicPage([1, 100])); await loading;
+    expect(client.value.forums.size).toBe(0); expect(client.value.chat).toBe('');
   });
 });

@@ -14,7 +14,7 @@ const MAX_BYTES: u64 = 8 * 1024_u64.pow(3);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Owner {
     pub account: String,
-    pub chat: i64,
+    pub target: tgrust::model::Conversation,
 }
 struct Entry {
     owner: Owner,
@@ -285,7 +285,7 @@ mod tests {
         let store = Uploads::default();
         let owner = Owner {
             account: "demo".into(),
-            chat: 1,
+            target: 1.into(),
         };
         let prepared = store
             .begin(owner.clone(), "1".into())
@@ -310,7 +310,7 @@ mod tests {
                 .get(
                     &Owner {
                         account: "demo-work".into(),
-                        chat: 1
+                        target: 1.into()
                     },
                     &tokens
                 )
@@ -320,7 +320,7 @@ mod tests {
             .release(
                 &Owner {
                     account: "demo".into(),
-                    chat: 2,
+                    target: 2.into(),
                 },
                 &tokens,
             )
@@ -346,7 +346,7 @@ mod tests {
         let store = Uploads::default();
         let owner = Owner {
             account: "demo".into(),
-            chat: 1,
+            target: 1.into(),
         };
         let a = store
             .begin(owner.clone(), "1".into())
@@ -393,7 +393,7 @@ mod tests {
         let store = Uploads::default();
         let owner = Owner {
             account: "demo".into(),
-            chat: 1,
+            target: 1.into(),
         };
         let first = store.begin(owner.clone(), "same".into()).unwrap();
         let second = store.begin(owner.clone(), "same".into()).unwrap();
@@ -409,7 +409,7 @@ mod tests {
         let store = Uploads::default();
         let owner = Owner {
             account: "demo".into(),
-            chat: 1,
+            target: 1.into(),
         };
         assert!(
             store
@@ -429,7 +429,7 @@ mod tests {
         let store = Uploads::default();
         let owner = Owner {
             account: "demo".into(),
-            chat: 1,
+            target: 1.into(),
         };
         let first = store.begin(owner.clone(), "1".into()).unwrap();
         let second = store.begin(owner.clone(), "2".into()).unwrap();

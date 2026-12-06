@@ -9,10 +9,12 @@ import type { TextSpan } from './generated/TextSpan';
 import type { FormattedText } from './generated/FormattedText';
 import { adjustSpans, normalizeSpans } from './text';
 import type { CoreEvent } from './generated/CoreEvent';
-import type { Request } from './generated/Request';
-import type { Response } from './generated/Response';
+import type { Topic } from './generated/Topic';
+import type { TopicCursor } from './generated/TopicCursor';
+import { encode, decode, conversation, conversationKey, parentChat, type LocalRequest, type LocalResponse } from './conversation';
 import type { Transport } from './transport';
 
+const cursorKey = (cursor: TopicCursor | null) => cursor ? JSON.stringify([cursor.date, cursor.message, cursor.topic]) : 'null';
 export const scope = (account: string, chat: string) => JSON.stringify([account, chat]);
 type ChangeField = 'text' | 'pin' | 'reactions';
 type Changes = Partial<Record<ChangeField, { version: number; value: Partial<Message> }>>;
@@ -22,7 +24,9 @@ function overlay(message: Message, changes?: Changes, since = -1): Message {
   for (const patch of Object.values(changes ?? {})) if (patch.version > since) result = { ...result, ...patch.value };
   return result;
 }
+export interface TopicList { items: Map<number, Topic>; next: TopicCursor | null; loading: boolean; paging: boolean; generation: number; seen: Set<string>; error: string }
 export interface History {
+  topic: Topic | null;
   messages: Map<number, Message>;
   hasOlder: boolean;
   loading: boolean;
@@ -61,6 +65,7 @@ export interface View {
   chat: string;
   accountStates: Map<string, AccountState>;
   histories: Map<string, History>;
+  forums: Map<string, TopicList>;
   connecting: boolean;
   retrying: boolean;
   initialized: boolean;
@@ -73,7 +78,7 @@ export interface View {
 }
 
 export class Client {
-  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
+  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
   readonly store = writable(this.value);
   private selection = 0;
   private previewGeneration = 0;
@@ -97,15 +102,15 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
+      history = { topic: null, messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
   }
-  call(request: Request): Promise<Response> {
+  async call(request: LocalRequest): Promise<LocalResponse> {
     if (this.disposed) return Promise.reject(new Error('Окно закрыто'));
     const connection = 'account' in request && !['connect', 'release_uploads', 'cancel_upload_preparation'].includes(request.kind) ? this.value.accountStates.get(request.account)?.connection : undefined;
-    return this.transport.call(request, connection);
+    return decode(await this.transport.call(encode(request), connection));
   }
   private account(account: string): AccountState {
     let state = this.value.accountStates.get(account);
@@ -119,8 +124,9 @@ export class Client {
       history.refresh++; history.loading = false; history.paging = false;
       history.uploadGeneration++; history.preparing = false; history.preparation = undefined;
     }
+    for (const [key, state] of this.value.forums) if (JSON.parse(key)[0] === account) { state.generation++; state.loading = false; state.paging = false; }
   }
-  private applyConnection(response: Extract<Response, { kind: 'connection' }>): AccountState | undefined {
+  private applyConnection(response: Extract<LocalResponse, { kind: 'connection' }>): AccountState | undefined {
     const next = sequence(response.connection); if (next === undefined || next === 0n) throw new Error('Некорректное соединение');
     const state = this.account(response.account); const current = sequence(state.connection) ?? 0n;
     if (next < current) return;
@@ -132,6 +138,7 @@ export class Client {
       for (const [key, entry] of this.forwardAttempts) if (entry.account === response.account) this.forwardAttempts.delete(key);
       for (const [key, entry] of this.releases) if (entry.account === response.account) this.releases.delete(key);
       for (const key of this.value.histories.keys()) if (JSON.parse(key)[0] === response.account) this.value.histories.delete(key);
+      for (const key of this.value.forums.keys()) if (JSON.parse(key)[0] === response.account) this.value.forums.delete(key);
       if (this.value.account === response.account) this.value.chat = '';
     }
     state.step = response.step; this.notify(); return state;
@@ -178,7 +185,7 @@ export class Client {
       if (response.step === 'authorized') {
         if (this.releases.size) await this.flushReleases();
         await this.refreshChats(account);
-        if (selected === this.selection && this.value.account === account && this.value.chat && state.chats.some((item) => item.id === this.value.chat)) await this.load(account, this.value.chat);
+        if (selected === this.selection && this.value.account === account && this.value.chat && state.chats.some((item) => item.id === parentChat(this.value.chat))) await this.openConversation(account, this.value.chat);
       }
       if (state.failed) throw new Error('Соединение аккаунта завершено');
       if (selected === this.selection) { this.retryAttempt = 0; this.cancelRetry(); }
@@ -210,7 +217,46 @@ export class Client {
   async selectChat(chat: string) {
     this.closePhoto();
     this.value.chat = chat; this.notify();
-    await this.load(this.value.account, chat);
+    await this.openConversation(this.value.account, chat);
+  }
+  forum(account: string, chat: string): TopicList {
+    const key = scope(account, parentChat(chat)); let state = this.value.forums.get(key);
+    if (!state) { state = { items: new Map(), next: null, loading: false, paging: false, generation: 0, seen: new Set(), error: '' }; this.value.forums.set(key, state); }
+    return state;
+  }
+  isForumRoot(account: string, key: string) { return !!key && conversation(key).topic === null && !!this.account(account).chats.find((chat) => chat.id === key)?.forum; }
+  private async openConversation(account: string, key: string) {
+    if (this.isForumRoot(account, key)) await this.loadTopics(account, key);
+    else await this.load(account, key);
+  }
+  async selectTopic(topic: number) {
+    const { account, chat } = this.value; const parent = parentChat(chat); const metadata = this.forum(account, parent).items.get(topic);
+    if (!metadata) return;
+    const key = conversationKey({ chat: parent, topic }); this.closePhoto(); this.value.chat = key;
+    this.history(account,key).topic = metadata; this.notify(); await this.load(account,key);
+  }
+  async back() {
+    this.closePhoto();
+    const { account, chat } = this.value;
+    if (chat && conversation(chat).topic !== null) { this.value.chat = parentChat(chat); this.notify(); await this.loadTopics(account, this.value.chat); }
+    else { this.value.chat = ''; this.notify(); }
+  }
+  async loadTopics(account: string, forum: string, older = false) {
+    const state = this.forum(account, forum); const identity = scope(account,forum);
+    if (older && (state.loading || state.paging || !state.next)) return;
+    const cursor = older ? state.next : null; const generation = older ? state.generation : ++state.generation;
+    if (older) state.paging = true; else { state.loading = true; state.paging = false; }
+    state.error = ''; this.notify();
+    try {
+      const response = await this.call({ kind: 'topics', account, forum, cursor });
+      if (this.disposed || this.value.forums.get(identity) !== state || state.generation !== generation) return;
+      if (response.kind !== 'topics' || response.account !== account || response.forum !== forum || cursorKey(response.cursor) !== cursorKey(cursor)) throw new Error('Некорректная страница тем');
+      if (!older) { state.items.clear(); state.seen.clear(); }
+      for (const topic of response.topics) state.items.set(topic.id, topic);
+      if (cursor) state.seen.add(cursorKey(cursor));
+      state.next = response.next && !state.seen.has(cursorKey(response.next)) ? response.next : null;
+    } catch (error) { if (this.value.forums.get(identity) === state && generation === state.generation) state.error = String(error); }
+    finally { if (generation === state.generation) { state.loading = false; state.paging = false; } this.notify(); }
   }
   async load(account: string, chat: string, older = false) {
     const history = this.history(account, chat);
@@ -227,6 +273,8 @@ export class Client {
       const response = await this.call({ kind: 'history', account, chat, before });
       if (!this.owns(account, chat, history)) return;
       if (response.kind !== 'history' || response.account !== account || response.chat !== chat || generation !== history.refresh) return;
+      const topic = conversation(chat).topic;
+      if ((response.topic_state?.id ?? null) !== topic || response.messages.some((message) => message.topic !== topic)) throw new Error('Некорректная тема истории');
       if (older) {
         for (const message of response.messages) if (!history.deleted.has(message.id) && !history.messages.has(message.id)) history.messages.set(message.id, message);
       } else {
@@ -251,6 +299,7 @@ export class Client {
         }
         if (!Object.keys(changes).length) history.changes.delete(id);
       }
+      history.topic = response.topic_state;
       history.hasOlder = response.has_older;
     } catch (error) { if (this.owns(account, chat, history) && generation === history.refresh) history.error = String(error); }
     finally { if (older && generation === history.refresh) history.paging = false; else if (!older && generation === history.refresh) history.loading = false; this.notify(); }
@@ -293,7 +342,11 @@ export class Client {
   async forwardTo() {
     const draft = this.value.forward; if (this.disposed || !draft || draft.busy) return false;
     const { account, source, message, destination } = draft;
-    if (!this.value.accountStates.get(account)?.chats.some((chat) => chat.id === destination && chat.can_write && !chat.forum)) { draft.error = 'Выберите доступный чат без тем'; this.notify(); return false; }
+    let address;
+    try { address = conversation(destination); } catch { draft.error = 'Выберите доступный чат и тему'; this.notify(); return false; }
+    const destinationChat = this.value.accountStates.get(account)?.chats.find((chat) => chat.id === address.chat);
+    const topic = address.topic === null ? null : this.forum(account, address.chat).items.get(address.topic);
+    if (!destinationChat?.can_write || (destinationChat.forum ? !topic || topic.closed : address.topic !== null)) { draft.error = 'Выберите доступный чат и тему'; this.notify(); return false; }
     const original = this.history(account, source); const target = this.history(account, destination);
     if (target.sending) { draft.error = 'Дождитесь текущей отправки в этот чат'; this.notify(); return false; }
     const identity = JSON.stringify([account, source, message.id, destination]);
@@ -308,7 +361,7 @@ export class Client {
     try {
       const response = await this.call({ kind: 'forward_message', account, source, message: message.id, destination, nonce });
       if (!this.owns(account, source, original) || !this.owns(account, destination, target)) return false;
-      if (response.kind !== 'forwarded' || response.account !== account || response.source !== source || response.original !== message.id || response.destination !== destination || response.nonce !== nonce) throw new Error('Некорректный ответ пересылки');
+      if (response.kind !== 'forwarded' || response.account !== account || response.source !== source || response.original !== message.id || response.destination !== destination || response.nonce !== nonce || response.message.topic !== address.topic) throw new Error('Некорректный ответ пересылки');
       if (!target.deleted.has(response.message.id)) target.messages.set(response.message.id, overlay(response.message, target.changes.get(response.message.id)));
       target.sendVersion++; target.error = '';
       if (this.forwardAttempts.get(identity) === attempt) this.forwardAttempts.delete(identity);
@@ -329,7 +382,7 @@ export class Client {
     try {
       const response = await this.call({ kind: 'edit_message', account, chat, message: id, body: { text: body.text, spans: normalizeSpans(body.text, body.spans) } });
       if (!this.owns(account, chat, history)) return false;
-      if (response.kind !== 'edited' || response.account !== account || response.chat !== chat || response.message.id !== id) throw new Error('Некорректный ответ редактирования');
+      if (response.kind !== 'edited' || response.account !== account || response.chat !== chat || response.message.id !== id || response.message.topic !== conversation(chat).topic) throw new Error('Некорректный ответ редактирования');
       if (!history.deleted.has(id)) {
         const current = history.messages.get(id) ?? overlay(response.message, history.changes.get(id));
         history.messages.set(id, { ...current, ...textFields(response.message) });
@@ -475,7 +528,7 @@ export class Client {
     try {
       const response = await this.call({ kind: 'send', account, chat, submission: { text, spans, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
       if (!this.owns(account, chat, history)) return;
-      if (response.kind !== 'sent' || response.account !== account || response.chat !== chat) throw new Error('Некорректный ответ отправки');
+      if (response.kind !== 'sent' || response.account !== account || response.chat !== chat || response.messages.some((message) => message.topic !== conversation(chat).topic)) throw new Error('Некорректный ответ отправки');
       for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, overlay(message, history.changes.get(message.id)));
       history.sendVersion++;
       if (history.draftVersion === draftVersion) { history.draft = ''; history.styles = []; history.draftVersion++; }
@@ -520,7 +573,7 @@ export class Client {
         if (state.failed) break;
         await this.refreshChats(account);
         const chat = this.value.account === account ? this.value.chat : '';
-        if (chat && !state.failed) await this.load(account, chat);
+        if (chat && !state.failed) await this.openConversation(account, chat);
       } while (this.dirty.has(account));
     } catch (error) { if (!state.failed && this.value.account === account) this.value.error = String(error); }
     finally { this.refreshing.delete(account); this.notify(); }

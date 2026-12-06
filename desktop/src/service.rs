@@ -16,6 +16,7 @@ use crate::media::MediaStore;
 
 mod actions;
 mod connections;
+mod topics;
 
 type Slot = Arc<connections::Slot>;
 
@@ -41,10 +42,11 @@ struct Demo {
     auth: LoginStep,
     history: HashMap<i64, BTreeMap<i32, model::Message>>,
     sent: HashMap<(i64, i64), model::Message>,
-    forwarded: HashMap<(i64, i64), (i64, i32)>,
+    forwarded: HashMap<(i64, i64), (model::Conversation, i32)>,
     next: i32,
     attachments: BTreeMap<i32, (i64, model::Upload)>,
-    deleted: HashSet<(i64, i32)>,
+    deleted: HashSet<(model::Conversation, i32)>,
+    forums: HashMap<i64, demo::ForumTopics>,
 }
 
 impl Demo {
@@ -134,11 +136,21 @@ impl Service {
             }
     }
 
-    pub fn local_upload_owner(&self, key: &str, chat: i64) -> Result<crate::uploads::Owner> {
-        ensure!(self.valid_account(key), "Некорректный аккаунт");
+    pub fn local_upload_owner(
+        &self,
+        key: &str,
+        chat: impl Into<model::Conversation>,
+    ) -> Result<crate::uploads::Owner> {
+        let target = chat.into();
+        ensure!(
+            self.valid_account(key)
+                && target.chat != 0
+                && target.topic.is_none_or(|topic| topic > 0),
+            "Некорректный аккаунт или беседа"
+        );
         Ok(crate::uploads::Owner {
             account: key.into(),
-            chat,
+            target,
         })
     }
 
@@ -273,6 +285,7 @@ impl Service {
                             next: 10_000,
                             attachments: BTreeMap::new(),
                             deleted: HashSet::new(),
+                            forums: HashMap::new(),
                         }))
                     })
                     .clone(),
@@ -381,14 +394,20 @@ impl Service {
     pub async fn history(
         &self,
         key: &str,
-        chat: i64,
+        chat: impl Into<model::Conversation>,
         before: Option<i32>,
     ) -> Result<api::Response> {
-        let session = self.authorized(key).await?;
+        let target = chat.into();
+        let chat = target.chat;
+        let (session, topic_state) = self.target_status(key, target, false).await?;
         let (messages, has_older, revision) = match &session.backend {
             Backend::Telegram(client) => {
                 let revision = client.changes().borrow().revision;
-                let (messages, older) = client.history(chat, before).await?;
+                let (messages, older) = if let Some(topic) = target.topic {
+                    client.forum_history(chat, topic, before, None).await?
+                } else {
+                    client.history(chat, before).await?
+                };
                 (messages, older, revision.to_string())
             }
             Backend::Demo(demo) => {
@@ -398,6 +417,7 @@ impl Service {
                 let messages: Vec<_> = history
                     .range(..end)
                     .rev()
+                    .filter(|(_, message)| message.topic == target.topic)
                     .take(model::HISTORY_PAGE_SIZE + 1)
                     .map(|(_, message)| message.clone())
                     .collect();
@@ -412,24 +432,32 @@ impl Service {
         };
         Ok(api::Response::History {
             account: key.into(),
-            chat: chat.to_string(),
+            chat: target.into(),
             messages: messages.into_iter().map(Into::into).collect(),
             has_older,
             revision,
+            topic_state: topic_state.map(Into::into),
         })
     }
 
-    pub async fn upload_owner(&self, key: &str, chat: i64) -> Result<crate::uploads::Owner> {
-        self.authorized(key).await?;
-        self.local_upload_owner(key, chat)
+    pub async fn upload_owner(
+        &self,
+        key: &str,
+        chat: impl Into<model::Conversation>,
+    ) -> Result<crate::uploads::Owner> {
+        let target = chat.into();
+        self.check_target(key, target, true).await?;
+        self.local_upload_owner(key, target)
     }
 
     pub async fn send(
         &self,
         key: &str,
-        chat: i64,
+        chat: impl Into<model::Conversation>,
         submission: api::Submission,
     ) -> Result<api::Response> {
+        let target = chat.into();
+        let chat = target.chat;
         let api::Submission {
             text,
             spans,
@@ -445,7 +473,7 @@ impl Service {
         let session = self.authorized(key).await?;
         let owner = crate::uploads::Owner {
             account: key.into(),
-            chat,
+            target,
         };
         let uploads = self.uploads.get(&owner, &tokens)?;
         ensure!(
@@ -471,20 +499,30 @@ impl Service {
             "Повтор идентификатора в альбоме"
         );
         let _sending = session.send.lock().await;
+        self.check_target(key, target, true).await?;
         if let Some(id) = reply_to {
             ensure!(id > 0, "Некорректный источник ответа");
         }
         let messages = match &session.backend {
             Backend::Telegram(client) => {
+                if let Some(id) = reply_to {
+                    ensure!(
+                        self.message(key, target, id).await?.can_reply,
+                        "На это сообщение нельзя ответить"
+                    );
+                }
                 client
                     .send(model::OutgoingMessage {
-                        target: model::Conversation { chat, topic: None },
+                        target,
                         text,
                         uploads,
                         reply_to,
                         random_ids,
                     })
                     .await?
+                    .into_iter()
+                    .map(|message| scoped_message(message, target))
+                    .collect::<Result<Vec<_>>>()?
             }
             Backend::Demo(demo) => {
                 let mut demo = demo.lock().await;
@@ -497,7 +535,9 @@ impl Service {
                         demo.history
                             .get(&chat)
                             .and_then(|history| history.get(&id))
-                            .is_some_and(|message| message.can_reply),
+                            .is_some_and(
+                                |message| message.can_reply && message.topic == target.topic
+                            ),
                         "На это сообщение нельзя ответить"
                     );
                 }
@@ -505,11 +545,16 @@ impl Service {
                 let mut messages = Vec::with_capacity(random_ids.len());
                 for (index, random_id) in random_ids.into_iter().enumerate() {
                     let message = if let Some(message) = demo.sent.get(&(chat, random_id)) {
+                        ensure!(
+                            message.topic == target.topic,
+                            "Идентификатор отправки относится к другой теме"
+                        );
                         message.clone()
                     } else {
                         demo.next += 1;
                         let mut message = tgrust::demo::history(2).remove(0);
                         message.id = demo.next;
+                        message.topic = target.topic;
                         message.text = if index == 0 {
                             text.text.clone()
                         } else {
@@ -546,22 +591,35 @@ impl Service {
         };
         Ok(api::Response::Sent {
             account: key.into(),
-            chat: chat.to_string(),
+            chat: target.into(),
             messages: messages.into_iter().map(Into::into).collect(),
         })
     }
 
-    pub async fn attachment_name(&self, key: &str, chat: i64, id: i32) -> Result<String> {
+    pub async fn attachment_name(
+        &self,
+        key: &str,
+        chat: impl Into<model::Conversation>,
+        id: i32,
+    ) -> Result<String> {
+        let target = chat.into();
         // Check the model before opening a native picker, then Telegram checks again at save time.
-        let message = self.message(key, chat, id).await?;
+        let message = self.message(key, target, id).await?;
         message
             .attachment
             .context("В сообщении нет доступного вложения")
     }
 
-    async fn message(&self, key: &str, chat: i64, id: i32) -> Result<model::Message> {
-        let session = self.authorized(key).await?;
-        match &session.backend {
+    async fn message(
+        &self,
+        key: &str,
+        chat: impl Into<model::Conversation>,
+        id: i32,
+    ) -> Result<model::Message> {
+        let target = chat.into();
+        let chat = target.chat;
+        let session = self.check_target(key, target, false).await?;
+        let message = match &session.backend {
             Backend::Telegram(client) => client
                 .history_around(chat, id)
                 .await?
@@ -576,16 +634,20 @@ impl Service {
                 .and_then(|history| history.get(&id))
                 .cloned(),
         }
-        .context("Сообщение больше недоступно")
+        .context("Сообщение больше недоступно")?;
+        scoped_message(message, target)
     }
 
     pub async fn save(
         &self,
         key: &str,
-        chat: i64,
+        chat: impl Into<model::Conversation>,
         id: i32,
         path: std::path::PathBuf,
     ) -> Result<()> {
+        let target = chat.into();
+        let chat = target.chat;
+        self.attachment_name(key, target, id).await?;
         let session = self.authorized(key).await?;
         match &session.backend {
             Backend::Telegram(client) => client.save(chat, id, path).await,
@@ -610,7 +672,7 @@ impl Service {
                     }
                     output.finish(Some(upload.size())).await
                 } else {
-                    let name = self.attachment_name(key, chat, id).await?;
+                    let name = self.attachment_name(key, target, id).await?;
                     let bytes = demo_attachment(&name).context("Демо-вложение недоступно")?;
                     output.write(&bytes).await?;
                     output.finish(Some(bytes.len())).await
@@ -619,8 +681,15 @@ impl Service {
         }
     }
 
-    pub async fn preview(&self, key: &str, chat: i64, id: i32) -> Result<api::Response> {
-        let message = self.message(key, chat, id).await?;
+    pub async fn preview(
+        &self,
+        key: &str,
+        chat: impl Into<model::Conversation>,
+        id: i32,
+    ) -> Result<api::Response> {
+        let target = chat.into();
+        let chat = target.chat;
+        let message = self.message(key, target, id).await?;
         ensure!(
             !message.ephemeral && message.photo_preview,
             "Предпросмотр недоступен"
@@ -661,6 +730,20 @@ impl Service {
         let token = self.media.insert(bytes)?;
         Ok(api::Response::Preview { token })
     }
+}
+
+fn scoped_message(
+    mut message: model::Message,
+    target: model::Conversation,
+) -> Result<model::Message> {
+    let actual = if target.topic.is_some() {
+        message.topic.or(Some(model::GENERAL_TOPIC))
+    } else {
+        message.topic
+    };
+    ensure!(actual == target.topic, "Сообщение относится к другой теме");
+    message.topic = target.topic;
+    Ok(message)
 }
 
 impl Session {
@@ -838,7 +921,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!((account.as_str(), chat.as_str()), ("demo-work", "1"));
+        assert_eq!((account.as_str(), chat.chat.as_str()), ("demo-work", "1"));
         assert!(
             !messages
                 .iter()

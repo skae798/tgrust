@@ -552,7 +552,7 @@ mod tests {
         service.demo_disconnect("demo").await.unwrap();
         let request = api::Request::ReleaseUploads {
             account: "demo".into(),
-            chat: "1".into(),
+            chat: model::Conversation::from(1_i64).into(),
             tokens: vec![files[0].token.clone()],
         };
         let _cleanup = service.admit(&request).unwrap();

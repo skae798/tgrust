@@ -4,6 +4,87 @@ pub use text::{FormattedText, TextLink, TextSpan};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Conversation {
+    pub chat: String,
+    pub topic: Option<i32>,
+}
+impl TryFrom<Conversation> for tgrust::model::Conversation {
+    type Error = anyhow::Error;
+    fn try_from(value: Conversation) -> Result<Self, Self::Error> {
+        use anyhow::{Context, ensure};
+        let chat = value.chat.parse::<i64>().context("Некорректный чат")?;
+        ensure!(
+            chat != 0
+                && chat.to_string() == value.chat
+                && value.topic.is_none_or(|topic| topic > 0),
+            "Некорректная беседа"
+        );
+        Ok(Self {
+            chat,
+            topic: value.topic,
+        })
+    }
+}
+impl From<tgrust::model::Conversation> for Conversation {
+    fn from(target: tgrust::model::Conversation) -> Self {
+        Self {
+            chat: target.chat.to_string(),
+            topic: target.topic,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct TopicCursor {
+    pub date: i32,
+    pub message: i32,
+    pub topic: i32,
+}
+impl From<TopicCursor> for tgrust::model::ForumCursor {
+    fn from(c: TopicCursor) -> Self {
+        Self {
+            date: c.date,
+            message: c.message,
+            topic: c.topic,
+        }
+    }
+}
+impl From<tgrust::model::ForumCursor> for TopicCursor {
+    fn from(c: tgrust::model::ForumCursor) -> Self {
+        Self {
+            date: c.date,
+            message: c.message,
+            topic: c.topic,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Topic {
+    pub id: i32,
+    pub title: String,
+    pub unread: i32,
+    pub closed: bool,
+    pub hidden: bool,
+    pub pinned: bool,
+    pub mine: bool,
+}
+impl From<tgrust::model::ForumTopic> for Topic {
+    fn from(t: tgrust::model::ForumTopic) -> Self {
+        Self {
+            id: t.id,
+            title: t.title,
+            unread: t.unread,
+            closed: t.closed,
+            hidden: t.hidden,
+            pinned: t.pinned,
+            mine: t.mine,
+        }
+    }
+}
+
 // Identifiers that can exceed JavaScript's safe integer range cross IPC as strings.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
@@ -208,70 +289,75 @@ pub enum Request {
     Chats {
         account: String,
     },
+    Topics {
+        account: String,
+        forum: String,
+        cursor: Option<TopicCursor>,
+    },
     History {
         account: String,
-        chat: String,
+        chat: Conversation,
         before: Option<i32>,
     },
     Send {
         account: String,
-        chat: String,
+        chat: Conversation,
         submission: Submission,
     },
     ChooseUploads {
         account: String,
-        chat: String,
+        chat: Conversation,
         request: String,
         upload_kind: UploadKind,
     },
     CancelUploadPreparation {
         account: String,
-        chat: String,
+        chat: Conversation,
         request: String,
     },
     ReleaseUploads {
         account: String,
-        chat: String,
+        chat: Conversation,
         tokens: Vec<String>,
     },
     ForwardMessage {
         account: String,
-        source: String,
+        source: Conversation,
         message: i32,
-        destination: String,
+        destination: Conversation,
         nonce: String,
     },
     SetMessagePinned {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
         pinned: bool,
     },
     ToggleReaction {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
         emoji: String,
     },
     DeleteMessage {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
     },
     EditMessage {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
         body: FormattedText,
     },
     Save {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
     },
     Preview {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
     },
 }
@@ -298,6 +384,7 @@ impl Request {
             Self::Login { account, .. }
             | Self::RestartLogin { account }
             | Self::Chats { account }
+            | Self::Topics { account, .. }
             | Self::History { account, .. }
             | Self::Send { account, .. }
             | Self::ChooseUploads { account, .. }
@@ -332,52 +419,60 @@ pub enum Response {
         account: String,
         chats: Vec<Chat>,
     },
+    Topics {
+        account: String,
+        forum: String,
+        cursor: Option<TopicCursor>,
+        topics: Vec<Topic>,
+        next: Option<TopicCursor>,
+    },
     History {
         account: String,
-        chat: String,
+        chat: Conversation,
         messages: Vec<Message>,
         has_older: bool,
         revision: String,
+        topic_state: Option<Topic>,
     },
     Sent {
         account: String,
-        chat: String,
+        chat: Conversation,
         messages: Vec<Message>,
     },
     Prepared {
         account: String,
-        chat: String,
+        chat: Conversation,
         files: Vec<PreparedUpload>,
         cancelled: bool,
     },
     Forwarded {
         account: String,
-        source: String,
+        source: Conversation,
         original: i32,
-        destination: String,
+        destination: Conversation,
         nonce: String,
         message: Message,
     },
     MessagePinned {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
         pinned: bool,
     },
     Reactions {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
         reactions: Vec<Reaction>,
     },
     Deleted {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: i32,
     },
     Edited {
         account: String,
-        chat: String,
+        chat: Conversation,
         message: Message,
     },
     Saved {
