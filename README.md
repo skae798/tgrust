@@ -24,6 +24,8 @@ cargo run --locked -p tgrust-tauri --features custom-protocol -- --demo
 После включения переноса в `main`, `scripts/update.sh --tauri-preview` собирает и устанавливает Preview отдельным бинарником и ярлыком. Обычный скрипт и автообновление GTK продолжают обслуживать рабочий клиент; Preview не подключён к его каналу автообновлений. Пакет Preview собирается `scripts/build-tauri-flatpak.sh ./tgrust-preview.flatpak` из закоммиченного `HEAD`. Его отдельный ID `io.github.skae798.tgrust.preview` оставляет рабочий Flatpak установленным; данные этой песочницы изолированы, автоматический импорт прежней Flatpak-сессии пока не реализован. Проверка пакета без изменения рабочей установки: `scripts/test-installed-flatpak.sh --preview ./tgrust-preview.flatpak РЕВИЗИЯ`. Проверка готового каталога с `test-flatpak.sh --preview` также использует временный экспорт и отдельную установку: SVG-декодеру GNOME runtime нужен зарегистрированный ref приложения. Подробные команды разработки, проверки и отката — в матрице.
 
 
+Проверка IPC установленного Preview на Wayland: `scripts/test-installed-flatpak.sh --preview --ipc-wayland ./tgrust-preview.flatpak РЕВИЗИЯ`. Нужны Node.js 24+, tauri-driver 2.2.0, WebKitWebDriver и инструменты демопроверок из матрицы. Этот режим использует вымышленные данные; файловые диалоги и выдача доступа через портал проверяются отдельно.
+
 ## Быстрый старт
 
 Для Fedora 45 x86_64 скачайте `tgrust-fedora45-x86_64` из [последнего выпуска](https://github.com/skae798/tgrust/releases/latest). Из папки со скачанным файлом установите клиент и запустите деморежим.

@@ -1,28 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='Usage: scripts/test-installed-flatpak.sh [--preview] PACKAGE.flatpak [EXPECTED_REVISION]'
+usage='Usage: scripts/test-installed-flatpak.sh [--preview] [--ipc-wayland] PACKAGE.flatpak [EXPECTED_REVISION]'
 preview=0
-if [[ ${1:-} == --preview ]]; then preview=1; shift; fi
+ipc=0
+while (( $# )); do
+    case "$1" in
+        --preview) preview=1 ;;
+        --ipc-wayland) ipc=1 ;;
+        --help|-h) printf '%s\n' "$usage"; exit 0 ;;
+        --*) printf '%s\n' "$usage" >&2; exit 2 ;;
+        *) break ;;
+    esac
+    shift
+done
+if (( ipc && !preview )); then
+    printf '%s\n' 'Wayland IPC checks require --preview.' >&2
+    exit 2
+fi
+if (( $# < 1 || $# > 2 )); then printf '%s\n' "$usage" >&2; exit 2; fi
+if (( ipc && $# != 2 )); then
+    printf '%s\n' 'IPC checks require the expected source revision.' >&2
+    exit 2
+fi
+export TGRUST_FLATPAK_TEST_IPC=$ipc
 export TGRUST_FLATPAK_TEST_APP_ID=io.github.skae798.tgrust
 export TGRUST_FLATPAK_TEST_BINARY=tgrust
 if (( preview )); then TGRUST_FLATPAK_TEST_APP_ID+=.preview; TGRUST_FLATPAK_TEST_BINARY=tgrust-tauri; fi
-if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    printf '%s\n' "$usage"
-    exit 0
-fi
-if (( $# < 1 || $# > 2 )); then
-    printf '%s\n' "$usage" >&2
-    exit 2
-fi
 export TGRUST_FLATPAK_EXPECT_REVISION=${2:-}
 if [[ -n $TGRUST_FLATPAK_EXPECT_REVISION && ! $TGRUST_FLATPAK_EXPECT_REVISION =~ ^[0-9a-f]{12,40}$ ]]; then
     printf '%s\n' 'Expected a 12–40 character lowercase source revision.' >&2
     exit 2
 fi
-for tool in bwrap flatpak python3 realpath desktop-file-validate dbus-run-session; do
+for tool in bwrap flatpak python3 realpath readlink desktop-file-validate dbus-run-session; do
     command -v "$tool" >/dev/null || { printf 'Required: %s\n' "$tool" >&2; exit 1; }
 done
+if (( ipc )); then
+    for tool in node tauri-driver WebKitWebDriver mutter xvfb-run timeout; do
+        command -v "$tool" >/dev/null || { printf 'Required for IPC: %s\n' "$tool" >&2; exit 1; }
+    done
+fi
+export TGRUST_FLATPAK_TEST_HOST_NETNS
+TGRUST_FLATPAK_TEST_HOST_NETNS=$(readlink /proc/self/ns/net)
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 bundle=$(realpath -e -- "$1")
 # Only reuse runtime files. Never install into or modify this installation.
@@ -105,8 +124,41 @@ if [[ -n ${TGRUST_FLATPAK_EXPECT_REVISION:-} ]]; then
 fi
 exec "${launch[@]}" --demo
 DEMO
+if (( TGRUST_FLATPAK_TEST_IPC )); then
+    # WebKit automation uses TCP, shared only within this private network namespace.
+    # Refuse to open an automation listener on the owner's host network.
+    export TGRUST_FLATPAK_TEST_PRIVATE_NETNS
+    TGRUST_FLATPAK_TEST_PRIVATE_NETNS=$(readlink /proc/self/ns/net)
+    [[ $TGRUST_FLATPAK_TEST_PRIVATE_NETNS != "$TGRUST_FLATPAK_TEST_HOST_NETNS" ]] || {
+        printf '%s\n' 'IPC test requires an isolated network namespace.' >&2; exit 1;
+    }
+    cat > "$profile/webdriver-app" <<'AUTOMATION'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 1 && $1 == --demo ]] || exit 2
+[[ $(readlink /proc/self/ns/net) == "${TGRUST_FLATPAK_TEST_PRIVATE_NETNS:-}" ]] || exit 2
+automation=(--env=TAURI_WEBVIEW_AUTOMATION=true --env=TAURI_AUTOMATION=true)
+for key in WEBKIT_INSPECTOR_SERVER WEBKIT_INSPECTOR_HTTP_SERVER; do
+    if [[ -v $key ]]; then automation+=("--env=$key=${!key}"); fi
+done
+exec flatpak --user run --die-with-parent --share=network --nodevice=all \
+    --nofilesystem=host --nofilesystem=home --socket=wayland --socket=x11 \
+    --socket=session-bus --nosocket=pulseaudio --no-a11y-bus \
+    --filesystem="$XDG_RUNTIME_DIR" --env=HOME="$HOME" \
+    --env=XDG_DATA_HOME="$XDG_DATA_HOME" --env=XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+    --env=XDG_CACHE_HOME="$XDG_CACHE_HOME" --env=XDG_STATE_HOME="$XDG_STATE_HOME" \
+    --env=LIBGL_ALWAYS_SOFTWARE=1 --env=GTK_A11Y=none --env=GIO_USE_VFS=local \
+    --env=GSETTINGS_BACKEND=memory --env=WAYLAND_DEBUG=client "${automation[@]}" \
+    "$TGRUST_FLATPAK_TEST_APP_ID" --demo
+AUTOMATION
+    chmod 700 "$profile/webdriver-app"
+fi
 chmod 700 "$profile/demo"
 "$root/scripts/test-ui.sh" --wayland --demo --binary "$profile/demo" > "$profile/wayland.log" 2>&1
+if (( TGRUST_FLATPAK_TEST_IPC )); then
+    "$root/scripts/test-tauri.sh" --wayland "$profile/webdriver-app" > "$profile/wayland-ipc.log" 2>&1
+    printf '%s\n' 'Installed Preview WebKit IPC passed on Wayland (native picker automation excluded).'
+fi
 cat "$profile/bundle.json" "$profile/installed.txt"
 printf '%s\n' 'Installed bundle preferred Wayland with X11 available.'
 if [[ -n $TGRUST_FLATPAK_EXPECT_REVISION ]]; then
