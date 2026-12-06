@@ -4,11 +4,15 @@ impl Service {
     pub async fn forward_message(
         &self,
         key: &str,
-        source: i64,
+        source: impl Into<model::Conversation>,
         id: i32,
-        destination: i64,
+        destination: impl Into<model::Conversation>,
         nonce: String,
     ) -> Result<api::Response> {
+        let source_target = source.into();
+        let destination_target = destination.into();
+        let source = source_target.chat;
+        let destination = destination_target.chat;
         ensure!(id > 0, "Некорректное сообщение");
         let random_id: i64 = nonce
             .parse()
@@ -17,40 +21,20 @@ impl Service {
             .context("Некорректный идентификатор пересылки")?;
         let session = self.authorized(key).await?;
         let _sending = session.send.lock().await;
-        let original = self.message(key, source, id).await?;
+        self.check_target(key, destination_target, true).await?;
+        let original = self.message(key, source_target, id).await?;
         ensure!(
-            original.can_forward && !original.ephemeral,
+            original.can_forward && !original.ephemeral && original.topic == source_target.topic,
             "Это сообщение нельзя переслать"
         );
         let message = match &session.backend {
-            Backend::Telegram(client) => {
-                ensure!(
-                    client
-                        .chats()
-                        .await?
-                        .iter()
-                        .any(|chat| chat.id == destination && chat.can_write && !chat.forum),
-                    "Выберите доступный чат без тем"
-                );
+            Backend::Telegram(client) => scoped_message(
                 client
-                    .forward_message_with_random_id(
-                        source,
-                        id,
-                        model::Conversation {
-                            chat: destination,
-                            topic: None,
-                        },
-                        Some(random_id),
-                    )
-                    .await?
-            }
+                    .forward_message_with_random_id(source, id, destination_target, Some(random_id))
+                    .await?,
+                destination_target,
+            )?,
             Backend::Demo(demo) => {
-                ensure!(
-                    demo::chats()
-                        .iter()
-                        .any(|chat| chat.id == destination && chat.can_write && !chat.forum),
-                    "Выберите доступный чат без тем"
-                );
                 let mut demo = demo.lock().await;
                 let original = demo
                     .history
@@ -58,14 +42,20 @@ impl Service {
                     .and_then(|h| h.get(&id))
                     .context("Сообщение больше недоступно")?;
                 ensure!(
-                    original.can_forward && !original.ephemeral,
+                    original.can_forward
+                        && !original.ephemeral
+                        && original.topic == source_target.topic,
                     "Это сообщение нельзя переслать"
                 );
                 let identity = (destination, random_id);
                 if let Some(sent) = demo.sent.get(&identity) {
                     ensure!(
-                        demo.forwarded.get(&identity) == Some(&(source, id)),
+                        demo.forwarded.get(&identity) == Some(&(source_target, id)),
                         "Идентификатор отправки уже использован"
+                    );
+                    ensure!(
+                        sent.topic == destination_target.topic,
+                        "Идентификатор пересылки относится к другой теме"
                     );
                     sent.clone()
                 } else {
@@ -74,7 +64,7 @@ impl Service {
                     demo.next += 1;
                     message.id = demo.next;
                     message.timestamp = demo::now();
-                    message.topic = None;
+                    message.topic = destination_target.topic;
                     message.sender = demo::OWN_NAME.into();
                     message.sender_peer = None;
                     message.self_authored = true;
@@ -105,7 +95,7 @@ impl Service {
                         .or_default()
                         .insert(message.id, message.clone());
                     demo.sent.insert(identity, message.clone());
-                    demo.forwarded.insert(identity, (source, id));
+                    demo.forwarded.insert(identity, (source_target, id));
                     demo.trim_attachments();
                     message
                 }
@@ -113,9 +103,9 @@ impl Service {
         };
         Ok(api::Response::Forwarded {
             account: key.into(),
-            source: source.to_string(),
+            source: source_target.into(),
             original: id,
-            destination: destination.to_string(),
+            destination: destination_target.into(),
             nonce,
             message: message.into(),
         })
@@ -124,16 +114,18 @@ impl Service {
     pub async fn set_message_pinned(
         &self,
         key: &str,
-        chat: i64,
+        chat: impl Into<model::Conversation>,
         id: i32,
         pinned: bool,
     ) -> Result<api::Response> {
+        let target = chat.into();
+        let chat = target.chat;
         ensure!(id > 0, "Некорректное сообщение");
-        let session = self.authorized(key).await?;
+        let session = self.check_target(key, target, false).await?;
         let _action = session.actions.lock().await;
-        let message = self.message(key, chat, id).await?;
+        let message = self.message(key, target, id).await?;
         ensure!(
-            message.can_reply && !message.ephemeral,
+            message.can_reply && !message.ephemeral && message.topic == target.topic,
             "Закрепление недоступно"
         );
         match &session.backend {
@@ -146,7 +138,7 @@ impl Service {
                     .and_then(|h| h.get_mut(&id))
                     .context("Сообщение больше недоступно")?;
                 ensure!(
-                    message.can_reply && !message.ephemeral,
+                    message.can_reply && !message.ephemeral && message.topic == target.topic,
                     "Закрепление недоступно"
                 );
                 message.pinned = pinned;
@@ -159,7 +151,7 @@ impl Service {
         }
         Ok(api::Response::MessagePinned {
             account: key.into(),
-            chat: chat.to_string(),
+            chat: target.into(),
             message: id,
             pinned,
         })
@@ -168,19 +160,21 @@ impl Service {
     pub async fn toggle_reaction(
         &self,
         key: &str,
-        chat: i64,
+        chat: impl Into<model::Conversation>,
         id: i32,
         emoji: String,
     ) -> Result<api::Response> {
+        let target = chat.into();
+        let chat = target.chat;
         ensure!(
             id > 0 && !emoji.is_empty() && emoji.len() <= 128,
             "Некорректная реакция"
         );
-        let session = self.authorized(key).await?;
+        let session = self.check_target(key, target, false).await?;
         let _action = session.actions.lock().await;
-        let message = self.message(key, chat, id).await?;
+        let message = self.message(key, target, id).await?;
         ensure!(
-            message.can_reply && !message.ephemeral,
+            message.can_reply && !message.ephemeral && message.topic == target.topic,
             "Реакции недоступны"
         );
         ensure!(
@@ -198,7 +192,7 @@ impl Service {
                     .and_then(|h| h.get_mut(&id))
                     .context("Сообщение больше недоступно")?;
                 ensure!(
-                    message.can_reply && !message.ephemeral,
+                    message.can_reply && !message.ephemeral && message.topic == target.topic,
                     "Реакции недоступны"
                 );
                 if let Some(reaction) = message.reactions.iter_mut().find(|r| r.emoji == emoji) {
@@ -223,7 +217,7 @@ impl Service {
         };
         Ok(api::Response::Reactions {
             account: key.into(),
-            chat: chat.to_string(),
+            chat: target.into(),
             message: id,
             reactions: reactions.into_iter().map(Into::into).collect(),
         })
@@ -232,16 +226,23 @@ impl Service {
     pub async fn edit_message(
         &self,
         key: &str,
-        chat: i64,
+        chat: impl Into<model::Conversation>,
         id: i32,
         body: api::FormattedText,
     ) -> Result<api::Response> {
+        let target = chat.into();
+        let chat = target.chat;
         let body: model::FormattedText = body.try_into()?;
         ensure!(
             id > 0 && !body.text.trim().is_empty(),
             "Введите текст сообщения"
         );
         let session = self.authorized(key).await?;
+        let original = self.message(key, target, id).await?;
+        ensure!(
+            original.can_edit && !original.ephemeral,
+            "Это сообщение нельзя изменить"
+        );
         match &session.backend {
             Backend::Telegram(client) => client.edit_text(chat, id, body).await?,
             Backend::Demo(demo) => {
@@ -252,7 +253,7 @@ impl Service {
                     .and_then(|history| history.get_mut(&id))
                     .context("Сообщение больше недоступно")?;
                 ensure!(
-                    message.can_edit && !message.ephemeral,
+                    message.can_edit && !message.ephemeral && message.topic == target.topic,
                     "Это сообщение нельзя изменить"
                 );
                 message.text = body.text;
@@ -269,36 +270,62 @@ impl Service {
         }
         Ok(api::Response::Edited {
             account: key.into(),
-            chat: chat.to_string(),
-            message: self.message(key, chat, id).await?.into(),
+            chat: target.into(),
+            message: self.message(key, target, id).await?.into(),
         })
     }
 
-    pub async fn delete_message(&self, key: &str, chat: i64, id: i32) -> Result<api::Response> {
+    pub async fn delete_message(
+        &self,
+        key: &str,
+        chat: impl Into<model::Conversation>,
+        id: i32,
+    ) -> Result<api::Response> {
+        let target = chat.into();
+        let chat = target.chat;
         ensure!(id > 0, "Некорректное сообщение");
-        let session = self.authorized(key).await?;
+        let session = self.check_target(key, target, false).await?;
         // The Telegram core re-fetches the source and checks current rights;
         // an already deleted message is an idempotent success.
         match &session.backend {
-            Backend::Telegram(client) => client.delete_message(chat, id).await?,
+            Backend::Telegram(client) => {
+                if let Some(message) = client
+                    .history_around(chat, id)
+                    .await?
+                    .0
+                    .into_iter()
+                    .find(|message| message.id == id)
+                {
+                    let actual = if target.topic.is_some() {
+                        message.topic.or(Some(model::GENERAL_TOPIC))
+                    } else {
+                        message.topic
+                    };
+                    ensure!(actual == target.topic, "Сообщение относится к другой теме");
+                }
+                client.delete_message(chat, id).await?;
+            }
             Backend::Demo(demo) => {
                 let mut demo = demo.lock().await;
-                if !demo.deleted.contains(&(chat, id)) {
+                if !demo.deleted.contains(&(target, id)) {
                     let message = demo
                         .history
                         .get(&chat)
                         .and_then(|history| history.get(&id))
                         .context("Сообщение больше недоступно")?;
-                    ensure!(message.can_delete, "Это сообщение нельзя удалить");
+                    ensure!(
+                        message.can_delete && message.topic == target.topic,
+                        "Это сообщение нельзя удалить"
+                    );
                     demo.history.get_mut(&chat).unwrap().remove(&id);
                     demo.attachments.remove(&id);
-                    demo.deleted.insert((chat, id));
+                    demo.deleted.insert((target, id));
                 }
             }
         }
         Ok(api::Response::Deleted {
             account: key.into(),
-            chat: chat.to_string(),
+            chat: target.into(),
             message: id,
         })
     }
@@ -350,7 +377,11 @@ mod tests {
         };
         assert!(first.forwarded && !first.can_edit);
         assert_eq!(
-            (source.as_str(), destination.as_str(), nonce.as_str()),
+            (
+                source.chat.as_str(),
+                destination.chat.as_str(),
+                nonce.as_str()
+            ),
             ("1", "2", "651")
         );
         assert_eq!(first.text, messages[0].text);

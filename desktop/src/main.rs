@@ -53,23 +53,28 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
         Request::Login { account, value } => state.login(&account, value).await,
         Request::RestartLogin { account } => state.restart_login(&account).await,
         Request::Chats { account } => state.chats(&account).await,
+        Request::Topics {
+            account,
+            forum,
+            cursor,
+        } => state.topics(&account, chat_id(&forum)?, cursor).await,
         Request::History {
             account,
             chat,
             before,
-        } => state.history(&account, chat_id(&chat)?, before).await,
+        } => state.history(&account, model_target(&chat)?, before).await,
         Request::Send {
             account,
             chat,
             submission,
-        } => state.send(&account, chat_id(&chat)?, submission).await,
+        } => state.send(&account, model_target(&chat)?, submission).await,
         Request::ChooseUploads {
             account,
             chat,
             request,
             upload_kind,
         } => {
-            let owner = state.upload_owner(&account, chat_id(&chat)?).await?;
+            let owner = state.upload_owner(&account, model_target(&chat)?).await?;
             let preparation = state.uploads.begin(owner, request)?;
             let mut dialog = app.dialog().file().set_title(match upload_kind {
                 api::UploadKind::File => "Выберите файлы",
@@ -113,7 +118,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             chat,
             request,
         } => {
-            let owner = state.local_upload_owner(&account, chat_id(&chat)?)?;
+            let owner = state.local_upload_owner(&account, model_target(&chat)?)?;
             state.uploads.cancel(&owner, &request);
             Ok(Response::Done)
         }
@@ -122,7 +127,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             chat,
             tokens,
         } => {
-            let owner = state.local_upload_owner(&account, chat_id(&chat)?)?;
+            let owner = state.local_upload_owner(&account, model_target(&chat)?)?;
             state.uploads.release(&owner, &tokens)?;
             Ok(Response::Done)
         }
@@ -131,7 +136,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             chat,
             message,
         } => {
-            let chat = chat_id(&chat)?;
+            let chat = model_target(&chat)?;
             let name = state.attachment_name(&account, chat, message).await?;
             // This dialog is invoked only by a user gesture. The network name is a suggestion.
             let (sender, selected) = tokio::sync::oneshot::channel();
@@ -163,9 +168,9 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             state
                 .forward_message(
                     &account,
-                    chat_id(&source)?,
+                    model_target(&source)?,
                     message,
-                    chat_id(&destination)?,
+                    model_target(&destination)?,
                     nonce,
                 )
                 .await
@@ -177,7 +182,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             pinned,
         } => {
             state
-                .set_message_pinned(&account, chat_id(&chat)?, message, pinned)
+                .set_message_pinned(&account, model_target(&chat)?, message, pinned)
                 .await
         }
         Request::ToggleReaction {
@@ -187,7 +192,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             emoji,
         } => {
             state
-                .toggle_reaction(&account, chat_id(&chat)?, message, emoji)
+                .toggle_reaction(&account, model_target(&chat)?, message, emoji)
                 .await
         }
         Request::DeleteMessage {
@@ -196,7 +201,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             message,
         } => {
             state
-                .delete_message(&account, chat_id(&chat)?, message)
+                .delete_message(&account, model_target(&chat)?, message)
                 .await
         }
         Request::EditMessage {
@@ -206,15 +211,19 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             body,
         } => {
             state
-                .edit_message(&account, chat_id(&chat)?, message, body)
+                .edit_message(&account, model_target(&chat)?, message, body)
                 .await
         }
         Request::Preview {
             account,
             chat,
             message,
-        } => state.preview(&account, chat_id(&chat)?, message).await,
+        } => state.preview(&account, model_target(&chat)?, message).await,
     }
+}
+
+fn model_target(value: &api::Conversation) -> Result<tgrust::model::Conversation> {
+    value.clone().try_into()
 }
 
 fn chat_id(value: &str) -> Result<i64> {

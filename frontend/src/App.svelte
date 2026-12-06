@@ -6,6 +6,8 @@
   import type { FormattedText } from './lib/generated/FormattedText';
   import type { Message } from './lib/generated/Message';
   import History from './History.svelte';
+  import Topics from './Topics.svelte';
+  import { parentChat, conversation, conversationKey } from './lib/conversation';
   import TextEditor from './TextEditor.svelte';
 
   const client = new Client(native);
@@ -33,8 +35,14 @@
 
   $: accountState = $view.accountStates.get($view.account);
   $: chats = (accountState?.chats ?? []).filter((chat) => chat.archived === archive && chat.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  $: chat = accountState?.chats.find((chat) => chat.id === $view.chat);
-  $: history = $view.chat ? client.history($view.account, $view.chat) : undefined;
+  $: chat = accountState?.chats.find((chat) => chat.id === parentChat($view.chat));
+  $: forumRoot = !!chat?.forum && conversation($view.chat).topic === null;
+  $: topics = chat?.forum ? client.forum($view.account, chat.id) : undefined;
+  $: history = $view.chat && !forumRoot ? client.history($view.account, $view.chat) : undefined;
+  $: forwardChat = $view.forward?.destination ? $view.accountStates.get($view.forward.account)?.chats.find((item) => item.id === parentChat($view.forward!.destination)) : undefined;
+  $: forwardTopics = forwardChat?.forum && $view.forward ? client.forum($view.forward.account, forwardChat.id) : undefined;
+  $: forwardTopic = $view.forward?.destination ? conversation($view.forward.destination).topic : null;
+  $: forwardReady = !!forwardChat && (!forwardChat.forum || (forwardTopic !== null && !!forwardTopics?.items.get(forwardTopic) && !forwardTopics.items.get(forwardTopic)?.closed));
   $: messages = history ? [...history.messages.values()].sort((a, b) => a.id - b.id) : [];
   $: deleteHistory = deleteTarget ? $view.histories.get(scope(deleteTarget.account, deleteTarget.chat)) : undefined;
   $: editHistory = editTarget ? $view.histories.get(scope(editTarget.account, editTarget.chat)) : undefined;
@@ -42,11 +50,18 @@
   $: authVisible = !!step && step !== 'authorized' && !accountsView;
   $: currentRealm = scope($view.account, String(accountState?.realm ?? 0));
   $: if (modalRealm !== currentRealm) { modalRealm = currentRealm; editTarget = null; deleteTarget = null; loginValue = ''; accountsView = false; }
-  $: canWrite = !!chat?.can_write && !chat?.forum && !accountState?.failed;
+  $: canWrite = !!chat?.can_write && (!chat.forum || (!!history?.topic && !history.topic.closed)) && !accountState?.failed;
 
   function notice(text: string) {
     toast = text; if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toast = '', 5000);
+  }
+  async function chooseTopic(id: number) { await client.selectTopic(id); await tick(); composer?.focus(); }
+  async function back() { await client.back(); await tick(); if (client.value.chat) document.querySelector<HTMLButtonElement>('.topic-button')?.focus(); else sidebar?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus(); }
+  function forwardDestination(id: string) {
+    const draft = $view.forward; if (!draft) return;
+    draft.destination = id; draft.error = ''; client.notify();
+    if ($view.accountStates.get(draft.account)?.chats.find((item) => item.id === id)?.forum) void client.loadTopics(draft.account, id);
   }
   function forward(message: Message) { client.beginForward(message); }
   function pin(message: Message) { void client.markMessage($view.account, $view.chat, message.id, { pinned: !message.pinned }); }
@@ -119,7 +134,7 @@
       else if (photo || $view.photoLoading) client.closePhoto();
       else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); }
       else if (credentialsOpen) { credentialsOpen = false; apiHash = ''; }
-      else if ($view.chat) { $view.chat = ''; client.notify(); void tick().then(() => sidebar?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus()); }
+      else if ($view.chat) void back();
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); search?.focus(); }
   }
@@ -172,7 +187,7 @@
     <nav class="chat-tabs" aria-label="Список чатов"><button class:active={!archive} aria-pressed={!archive} on:click={() => archive = false}>Все чаты</button><button class:active={archive} aria-pressed={archive} on:click={() => archive = true}>Архив</button></nav>
     <div class="chat-list" role="region" aria-label="Чаты" tabindex="-1">
       {#each chats as item (item.id)}
-        <button class="chat-button" on:keydown={chatKeys} class:selected={item.id === $view.chat} aria-current={item.id === $view.chat ? 'true' : undefined} on:click={() => chooseChat(item.id)}>
+        <button class="chat-button" on:keydown={chatKeys} class:selected={item.id === parentChat($view.chat)} aria-current={item.id === parentChat($view.chat) ? 'true' : undefined} on:click={() => chooseChat(item.id)}>
           <span class="avatar" aria-hidden="true">{item.title.slice(0, 1)}</span>
           <span class="chat-copy"><strong>{item.title}</strong><span>{item.preview || 'Нет сообщений'}</span></span>
           {#if item.unread > 0}<span class="unread" aria-label={`${item.unread} непрочитанных`}>{item.unread}</span>{/if}
@@ -185,8 +200,11 @@
   <main class="conversation">
     {#if $view.error}<div role="alert" class="error-banner"><span>{$view.error}</span><button on:click={() => $view.account ? client.reconnect() : retryStart()}>Повторить</button></div>{/if}
     {#if $view.connecting}<div role="status" class="progress-line">Подключение…</div>{/if}
-    {#if chat && history}
-      <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={() => { $view.chat = ''; client.notify(); }}>‹</button><span class="avatar small" aria-hidden="true">{chat.title.slice(0, 1)}</span><div><h2>{chat.title}</h2><p>{chat.forum ? 'Форум · темы ещё не перенесены' : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button></header>
+    {#if chat && forumRoot && topics}
+      <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={back}>‹</button><span class="avatar small" aria-hidden="true">#</span><div><h2>{chat.title}</h2><p>Форум · выберите тему</p></div><button class="refresh" on:click={() => client.loadTopics($view.account, chat.id)} disabled={topics.loading} aria-label="Обновить темы" title="Обновить темы">↻</button></header>
+      <Topics state={topics} select={(id) => void chooseTopic(id)} more={() => void client.loadTopics($view.account, chat.id, true)} retry={() => void client.loadTopics($view.account, chat.id)} />
+    {:else if chat && history}
+      <header class="conversation-header"><button class="back-button" class:topic-back={chat.forum} aria-label={chat.forum ? 'К списку тем' : 'К списку чатов'} on:click={back}>‹</button><span class="avatar small" aria-hidden="true">{chat.title.slice(0, 1)}</span><div><h2>{history.topic?.title ?? chat.title}</h2><p>{chat.forum ? `${chat.title}${history.topic?.closed ? ' · Тема закрыта' : ''}` : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button></header>
       {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
       {#if history.loading}<div class="progress-line" role="status">Загрузка истории…</div>{/if}
       {#key scope($view.account, $view.chat)}
@@ -202,7 +220,7 @@
       <form class="composer" on:submit|preventDefault={() => client.send()}>
         <details class="attach-menu"><summary aria-label="Прикрепить вложения" title="Прикрепить вложения">＋</summary><div><button type="button" disabled={!canWrite || history.preparing} on:click={(event) => chooseUploads('file', event)}>Файлы…</button><button type="button" disabled={!canWrite || history.preparing} on:click={(event) => chooseUploads('photo', event)}>Фотографии…</button><small>Выберите до 10 файлов. Новый выбор заменит прежние вложения.</small></div></details>
         <label class="sr-only" for="message">Сообщение</label>
-        <TextEditor id="message" bind:element={composer} value={{ text: history.draft, spans: history.styles }} change={(body) => client.setFormattedDraft(body)} disabled={!canWrite} placeholder={canWrite ? 'Написать сообщение…' : chat.forum ? 'Темы форума пока доступны в GTK-клиенте' : 'В этом чате нельзя отправлять сообщения'} sendOnEnter submit={() => client.send()} />
+        <TextEditor id="message" bind:element={composer} value={{ text: history.draft, spans: history.styles }} change={(body) => client.setFormattedDraft(body)} disabled={!canWrite} placeholder={canWrite ? 'Написать сообщение…' : chat.forum ? 'Тема закрыта или недоступна' : 'В этом чате нельзя отправлять сообщения'} sendOnEnter submit={() => client.send()} />
         <button class="primary send" type="submit" disabled={!canWrite || history.sending || history.preparing || (!history.draft.trim() && !history.uploads.length)} aria-label="Отправить сообщение">{history.sending ? '…' : '↑'}</button>
         <small>{history.attempt && !history.sending ? 'При повторной отправке сохраняется идентификатор сообщения.' : 'Enter — отправить · Shift+Enter — новая строка'}</small>
       </form>
@@ -231,5 +249,7 @@
 {/if}
 
 {#if $view.forward}
-  <dialog use:dialog class="modal forward-modal" aria-labelledby="forward-title" on:cancel={() => client.closeForward()}><h2 id="forward-title">Переслать сообщение</h2><p class="forward-summary">{$view.forward.message.sender}: {$view.forward.message.summary}</p><form on:submit|preventDefault={() => client.forwardTo()}><label for="forward-destination">Получатель</label><select id="forward-destination" bind:value={$view.forward.destination} disabled={$view.forward.busy} required><option value="" disabled>Выберите чат</option>{#each ($view.accountStates.get($view.forward.account)?.chats ?? []).filter((chat) => chat.can_write && !chat.forum) as destination}<option value={destination.id}>{destination.title}{destination.archived ? ' · Архив' : ''}</option>{/each}</select><p class="muted">Для чатов с темами пересылка пока недоступна.</p>{#if $view.forward.error}<p role="alert">{$view.forward.error}</p>{/if}<div class="dialog-actions"><button type="button" on:click={() => client.closeForward()}>{$view.forward.busy ? 'Закрыть' : 'Отмена'}</button><button type="submit" class="primary" disabled={$view.forward.busy || !$view.forward.destination || $view.connecting || !!accountState?.failed}>{$view.forward.busy ? 'Пересылка…' : 'Переслать'}</button></div></form></dialog>
+  <dialog use:dialog class="modal forward-modal" aria-labelledby="forward-title" on:cancel={() => client.closeForward()}><h2 id="forward-title">Переслать сообщение</h2><p class="forward-summary">{$view.forward.message.sender}: {$view.forward.message.summary}</p><form on:submit|preventDefault={() => client.forwardTo()}><label for="forward-destination">Получатель</label><select id="forward-destination" value={parentChat($view.forward.destination)} on:change={(event) => forwardDestination(event.currentTarget.value)} disabled={$view.forward.busy} required><option value="" disabled>Выберите чат</option>{#each ($view.accountStates.get($view.forward.account)?.chats ?? []).filter((chat) => chat.can_write) as destination}<option value={destination.id}>{destination.title}{destination.archived ? ' · Архив' : ''}</option>{/each}</select>
+    {#if forwardChat?.forum && forwardTopics}<label for="forward-topic">Тема</label><select id="forward-topic" value={forwardTopic ?? ''} on:change={(event) => { if ($view.forward && forwardChat) { $view.forward.destination = conversationKey({ chat: forwardChat.id, topic: Number(event.currentTarget.value) }); client.notify(); } }} disabled={$view.forward.busy || forwardTopics.loading} required><option value="" disabled>Выберите тему</option>{#each [...forwardTopics.items.values()] as topic}<option value={topic.id} disabled={topic.closed}>{topic.title}{topic.closed ? ' · Закрыта' : ''}</option>{/each}</select>{#if forwardTopics.error}<p role="alert">{forwardTopics.error}</p><button type="button" on:click={() => client.loadTopics($view.forward!.account, forwardChat!.id)}>Повторить загрузку тем</button>{/if}{#if forwardTopics.next}<button type="button" disabled={forwardTopics.paging} on:click={() => client.loadTopics($view.forward!.account, forwardChat!.id, true)}>Ещё темы</button>{/if}{/if}
+    {#if $view.forward.error}<p role="alert">{$view.forward.error}</p>{/if}<div class="dialog-actions"><button type="button" on:click={() => client.closeForward()}>{$view.forward.busy ? 'Закрыть' : 'Отмена'}</button><button type="submit" class="primary" disabled={$view.forward.busy || !forwardReady || $view.connecting || !!accountState?.failed}>{$view.forward.busy ? 'Пересылка…' : 'Переслать'}</button></div></form></dialog>
 {/if}
