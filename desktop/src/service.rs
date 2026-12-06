@@ -47,6 +47,8 @@ struct Demo {
     attachments: BTreeMap<i32, (i64, model::Upload)>,
     deleted: HashSet<(model::Conversation, i32)>,
     forums: HashMap<i64, demo::ForumTopics>,
+    topic_creations: HashMap<(i64, i64), String>,
+    topic_permissions: HashMap<i64, model::ForumPermissions>,
 }
 
 impl Demo {
@@ -286,6 +288,8 @@ impl Service {
                             attachments: BTreeMap::new(),
                             deleted: HashSet::new(),
                             forums: HashMap::new(),
+                            topic_creations: HashMap::new(),
+                            topic_permissions: HashMap::new(),
                         }))
                     })
                     .clone(),

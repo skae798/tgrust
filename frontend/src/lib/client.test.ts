@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Client, type Scheduler } from './client';
+import { Client, scope, type Scheduler } from './client';
 import { conversation as target } from './conversation';
 import type { Transport } from './transport';
 import type { Request } from './generated/Request';
@@ -467,7 +467,7 @@ describe('scoped forwarding and uncertain retries', () => {
 });
 
 const topic = (id: number, closed = false) => ({ id, title: `Synthetic topic ${id}`, unread: 0, closed, hidden: false, pinned: id === 1, mine: false });
-const topicPage = (ids: number[], next: Extract<Response, { kind: 'topics' }>['next'] = null): Extract<Response, { kind: 'topics' }> => ({ kind: 'topics', account: 'demo', forum: '5', cursor: null, topics: ids.map((id) => topic(id)), next });
+const topicPage = (ids: number[], next: Extract<Response, { kind: 'topics' }>['next'] = null): Extract<Response, { kind: 'topics' }> => ({ kind: 'topics', account: 'demo', forum: '5', cursor: null, topics: ids.map((id) => topic(id)), next, permissions: { create: true, manage: true, delete_messages: true } });
 const topicHistory = (key: string, ids: number[]): Extract<Response, { kind: 'history' }> => ({ ...page(key, ids), topic_state: topic(target(key).topic!), messages: ids.map((id) => ({ ...message(id), topic: target(key).topic })) });
 
 describe('forum conversation ownership', () => {
@@ -529,5 +529,73 @@ describe('topic upload and authorization races', () => {
     expect(client.value.forums.size).toBe(0);
     pending[0].result.resolve(topicPage([1, 100])); await loading;
     expect(client.value.forums.size).toBe(0); expect(client.value.chat).toBe('');
+  });
+});
+
+const manager = { create: true, manage: true, delete_messages: true };
+function writableForum(client: Client) { const state = client.forum('demo', '5'); state.permissions = manager; state.items = new Map([1, 100, 200].map((id) => [id, topic(id)])); return state; }
+function topicReceipt(request: Request, result: Extract<Response, { kind: 'topic_written' }>['result']): Extract<Response, { kind: 'topic_written' }> {
+  if (request.kind !== 'write_topic') throw new Error('Expected topic write'); return { kind: 'topic_written', account: request.account, forum: request.forum, write: request.write, result };
+}
+describe('forum writes and uncertain creation', () => {
+  it('retains create IDs across failures, other titles and account switches without retrying automatically', async () => {
+    const { client, pending, clock } = setup(); const state = writableForum(client);
+    const first = client.createTopic('demo', '5', ' Synthetic '); const a = pending[0].request;
+    expect(await client.createTopic('demo', '5', 'Synthetic')).toBeNull(); expect(pending).toHaveLength(1);
+    pending[0].result.reject(new Error('Lost receipt')); await first; expect(clock.jobs.size).toBe(0);
+    const other = client.createTopic('demo', '5', 'Other'); expect(pending[1].request).not.toEqual(a);
+    pending[1].result.resolve(topicReceipt(pending[1].request, { kind: 'created', topic: { ...topic(1001), title: 'Other' } })); await other;
+    client.value.account = 'demo-work'; const retry = client.createTopic('demo', '5', 'Synthetic'); expect(pending[2].request).toEqual(a);
+    pending[2].result.resolve(topicReceipt(a, { kind: 'unconfirmed' })); await retry; expect(state.error).toContain('пока не подтверждено');
+    const confirmed = client.createTopic('demo', '5', 'Synthetic'); expect(pending[3].request).toEqual(a);
+    pending[3].result.resolve(topicReceipt(a, { kind: 'created', topic: { ...topic(1000), title: 'Synthetic' } })); await confirmed;
+    expect(client.value.account).toBe('demo-work'); expect(state.items.get(1000)?.title).toBe('Synthetic');
+    const intentional = client.createTopic('demo', '5', 'Synthetic'); expect(pending[4].request).not.toEqual(a); pending[4].result.reject(new Error('Stop')); await intentional;
+  });
+  it('blocks stale pages after changes and updates only the captured topic without clearing drafts', async () => {
+    const { client, pending } = setup(); const state = writableForum(client); const h = client.history('demo', '5:100'); h.topic = topic(100); h.draft = 'Keep draft';
+    const old = client.loadTopics('demo', '5'); const change = client.changeTopic('demo', '5', topic(100), { kind: 'closed', closed: true }); client.value.chat = '5:200';
+    pending[1].result.resolve(topicReceipt(pending[1].request, { kind: 'updated', topic: { ...topic(100), closed: true } })); await change;
+    pending[0].result.resolve(topicPage([100])); await old;
+    expect(state.items.get(100)?.closed).toBe(true); expect(h.topic?.closed).toBe(true); expect(h.draft).toBe('Keep draft'); expect(client.value.chat).toBe('5:200');
+  });
+  it('tombstones a deleted topic, revokes its local files, ignores late history and preserves another topic', async () => {
+    const { client, pending } = setup(); const state = writableForum(client); client.value.chat = '5:100';
+    const h = client.history('demo', '5:100'); h.uploads = [upload('deleted-topic-file')]; client.history('demo', '5:200').draft = 'Other topic';
+    const old = client.load('demo', '5:100'); const change = client.changeTopic('demo', '5', topic(100), { kind: 'delete' });
+    pending[1].result.resolve(topicReceipt(pending[1].request, { kind: 'deleted', topic: 100 })); await change;
+    pending[0].result.resolve(topicHistory('5:100', [101])); await old;
+    expect(client.value.chat).toBe('5'); expect(client.value.histories.has(scope('demo', '5:100'))).toBe(false);
+    expect(pending[2].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: target('5:100'), tokens: ['deleted-topic-file'] });
+    expect(client.history('demo', '5:200').draft).toBe('Other topic');
+    const refresh = client.loadTopics('demo', '5'); pending[3].result.resolve(topicPage([1, 100, 200])); await refresh;
+    expect(state.items.has(100)).toBe(false);
+  });
+  it('rejects missing rights and malformed confirmations, and drops old-realm mutation replies', async () => {
+    const { client, pending } = await forwardSetup(); const state = writableForum(client);
+    state.permissions = null; expect(await client.createTopic('demo', '5', 'Synthetic')).toBeNull(); expect(await client.changeTopic('demo', '5', topic(1), { kind: 'delete' })).toBeNull(); expect(pending).toHaveLength(0);
+    state.permissions = manager; const wrong = client.changeTopic('demo', '5', topic(100), { kind: 'closed', closed: true }); pending[0].result.resolve(topicReceipt(pending[0].request, { kind: 'updated', topic: topic(100) })); expect(await wrong).toBeNull(); expect(state.items.get(100)?.closed).toBe(false);
+    const late = client.createTopic('demo', '5', 'Synthetic'); const connect = client.connect('demo'); pending[2].result.resolve(connection('2', 'phone')); await connect;
+    pending[1].result.resolve(topicReceipt(pending[1].request, { kind: 'created', topic: { ...topic(1000), title: 'Synthetic' } })); await late;
+    expect(client.value.forums.size).toBe(0);
+  });
+});
+
+describe('bounded forum intents and late deleted-topic preparation', () => {
+  it('bounds unconfirmed creation attempts while allowing an existing intent to retry at capacity', async () => {
+    const { client, pending } = setup(); writableForum(client);
+    for (let i = 0; i < 80; i++) { const create = client.createTopic('demo', '5', `Synthetic ${i}`); pending[i].result.reject(new Error('Unconfirmed')); await create; }
+    expect(await client.createTopic('demo', '5', 'Over capacity')).toBeNull(); expect(pending).toHaveLength(80);
+    const retry = client.createTopic('demo', '5', 'Synthetic 0'); expect(pending[80].request).toEqual(pending[0].request); pending[80].result.reject(new Error('Still unconfirmed')); await retry;
+  });
+  it('cancels a deleted topic preparation and releases its late files under the original account and topic', async () => {
+    const { client, pending } = setup(); writableForum(client); client.value.chat = '5:100';
+    const prepare = client.chooseUploads('file'); const remove = client.changeTopic('demo', '5', topic(100), { kind: 'delete' });
+    pending[1].result.resolve(topicReceipt(pending[1].request, { kind: 'deleted', topic: 100 })); await remove;
+    expect(pending[2].request).toMatchObject({ kind: 'cancel_upload_preparation', account: 'demo', chat: target('5:100') });
+    client.value.account = 'demo-work';
+    pending[0].result.resolve({ kind: 'prepared', account: 'demo', chat: target('5:100'), cancelled: false, files: [upload('late-deleted-topic')] }); await prepare;
+    expect(pending[3].request).toEqual({ kind: 'release_uploads', account: 'demo', chat: target('5:100'), tokens: ['late-deleted-topic'] });
+    expect(client.value.histories.has(scope('demo', '5:100'))).toBe(false); expect(client.value.account).toBe('demo-work');
   });
 });

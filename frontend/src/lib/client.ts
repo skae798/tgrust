@@ -11,6 +11,11 @@ import { adjustSpans, normalizeSpans } from './text';
 import type { CoreEvent } from './generated/CoreEvent';
 import type { Topic } from './generated/Topic';
 import type { TopicCursor } from './generated/TopicCursor';
+import type { TopicPermissions } from './generated/TopicPermissions';
+import type { TopicWrite } from './generated/TopicWrite';
+import type { TopicChange } from './generated/TopicChange';
+import type { TopicResult } from './generated/TopicResult';
+import { topicAllows, topicTitle, topicWriteKey } from './topics';
 import { encode, decode, conversation, conversationKey, parentChat, type LocalRequest, type LocalResponse } from './conversation';
 import type { Transport } from './transport';
 
@@ -24,7 +29,7 @@ function overlay(message: Message, changes?: Changes, since = -1): Message {
   for (const patch of Object.values(changes ?? {})) if (patch.version > since) result = { ...result, ...patch.value };
   return result;
 }
-export interface TopicList { items: Map<number, Topic>; next: TopicCursor | null; loading: boolean; paging: boolean; generation: number; seen: Set<string>; error: string }
+export interface TopicList { permissions: TopicPermissions | null; writing: boolean; deleted: Set<number>; items: Map<number, Topic>; next: TopicCursor | null; loading: boolean; paging: boolean; generation: number; seen: Set<string>; error: string }
 export interface History {
   topic: Topic | null;
   messages: Map<number, Message>;
@@ -90,6 +95,7 @@ export class Client {
   private cleanupHandle: unknown;
   private cleanup: Promise<void> | undefined;
   private releases = new Map<string, { account: string; chat: string; tokens: Set<string> }>();
+  private topicAttempts = new Map<string, { account: string; nonce: string }>();
   private forwardAttempts = new Map<string, { account: string; nonce: string; busy: boolean }>();
   private resyncing = false;
   private resyncAgain = false;
@@ -135,6 +141,7 @@ export class Client {
     if (state.step === 'authorized' && response.step !== 'authorized') {
       state.realm++; state.chats = [];
       if (this.value.forward?.account === response.account) this.closeForward();
+      for (const [key, entry] of this.topicAttempts) if (entry.account === response.account) this.topicAttempts.delete(key);
       for (const [key, entry] of this.forwardAttempts) if (entry.account === response.account) this.forwardAttempts.delete(key);
       for (const [key, entry] of this.releases) if (entry.account === response.account) this.releases.delete(key);
       for (const key of this.value.histories.keys()) if (JSON.parse(key)[0] === response.account) this.value.histories.delete(key);
@@ -221,7 +228,7 @@ export class Client {
   }
   forum(account: string, chat: string): TopicList {
     const key = scope(account, parentChat(chat)); let state = this.value.forums.get(key);
-    if (!state) { state = { items: new Map(), next: null, loading: false, paging: false, generation: 0, seen: new Set(), error: '' }; this.value.forums.set(key, state); }
+    if (!state) { state = { permissions: null, writing: false, deleted: new Set(), items: new Map(), next: null, loading: false, paging: false, generation: 0, seen: new Set(), error: '' }; this.value.forums.set(key, state); }
     return state;
   }
   isForumRoot(account: string, key: string) { return !!key && conversation(key).topic === null && !!this.account(account).chats.find((chat) => chat.id === key)?.forum; }
@@ -252,11 +259,72 @@ export class Client {
       if (this.disposed || this.value.forums.get(identity) !== state || state.generation !== generation) return;
       if (response.kind !== 'topics' || response.account !== account || response.forum !== forum || cursorKey(response.cursor) !== cursorKey(cursor)) throw new Error('Некорректная страница тем');
       if (!older) { state.items.clear(); state.seen.clear(); }
-      for (const topic of response.topics) state.items.set(topic.id, topic);
+      for (const topic of response.topics) if (!state.deleted.has(topic.id)) state.items.set(topic.id, topic);
+      if (!older || response.permissions !== null) state.permissions = response.permissions;
       if (cursor) state.seen.add(cursorKey(cursor));
       state.next = response.next && !state.seen.has(cursorKey(response.next)) ? response.next : null;
     } catch (error) { if (this.value.forums.get(identity) === state && generation === state.generation) state.error = String(error); }
     finally { if (generation === state.generation) { state.loading = false; state.paging = false; } this.notify(); }
+  }
+  async createTopic(account: string, forum: string, value: string): Promise<TopicResult | null> {
+    const state = this.forum(account, forum); if (state.writing || this.disposed) return null;
+    if (!state.permissions?.create) { state.error = 'Создание тем недоступно'; this.notify(); return null; }
+    let title; try { title = topicTitle(value); } catch (error) { state.error = String(error); this.notify(); return null; }
+    const identity = JSON.stringify([account, forum, title]); let attempt = this.topicAttempts.get(identity);
+    if (!attempt) {
+      if (this.topicAttempts.size >= 80) { state.error = 'Достигнут лимит неподтверждённых тем'; this.notify(); return null; }
+      attempt = { account, nonce: this.nonce() }; this.topicAttempts.set(identity, attempt);
+    }
+    const result = await this.writeTopic(account, forum, { kind: 'create', title, nonce: attempt.nonce });
+    if (result?.kind === 'created' && this.topicAttempts.get(identity) === attempt) this.topicAttempts.delete(identity);
+    return result;
+  }
+  async changeTopic(account: string, forum: string, original: Topic, change: TopicChange): Promise<TopicResult | null> {
+    const state = this.forum(account, forum);
+    if (state.writing || this.disposed) return null;
+    if (!topicAllows(state.permissions, original, change)) { state.error = 'У вас нет права менять эту тему'; this.notify(); return null; }
+    if (change.kind === 'rename') { try { change = { kind: 'rename', title: topicTitle(change.title) }; } catch (error) { state.error = String(error); this.notify(); return null; } }
+    return this.writeTopic(account, forum, { kind: 'change', original: { ...original }, change });
+  }
+  private async writeTopic(account: string, forum: string, write: TopicWrite): Promise<TopicResult | null> {
+    const state = this.forum(account, forum); if (state.writing || this.disposed) return null;
+    const owns = () => !this.disposed && this.value.forums.get(scope(account, forum)) === state;
+    state.writing = true; state.error = ''; this.notify();
+    try {
+      const response = await this.call({ kind: 'write_topic', account, forum, write });
+      if (!owns()) return null;
+      if (response.kind !== 'topic_written' || response.account !== account || response.forum !== forum || topicWriteKey(response.write) !== topicWriteKey(write)) throw new Error('Некорректный ответ изменения темы');
+      const result = response.result;
+      if (write.kind === 'create') {
+        if (result.kind === 'unconfirmed') { state.error = 'Создание пока не подтверждено. Проверьте список тем перед повтором. Повтор сохранит идентификатор.'; return result; }
+        if (result.kind !== 'created' || result.topic.id <= 1 || result.topic.title !== write.title) throw new Error('Некорректная созданная тема');
+      } else if (result.kind === 'updated') {
+        const change = write.change;
+        const applied = change.kind === 'rename' ? result.topic.title === change.title : change.kind === 'closed' ? result.topic.closed === change.closed : change.kind === 'hidden' ? result.topic.hidden === change.hidden : change.kind === 'pinned' ? result.topic.pinned === change.pinned : false;
+        if (result.topic.id !== write.original.id || !applied) throw new Error('Некорректная изменённая тема');
+      } else if (result.kind === 'deleted') {
+        if (result.topic !== write.original.id || result.topic === 1 || write.change.kind !== 'delete') throw new Error('Некорректная удалённая тема');
+      } else throw new Error('Некорректный результат изменения темы');
+      state.generation++; state.loading = false; state.paging = false;
+      if (result.kind === 'created' || result.kind === 'updated') {
+        if (state.deleted.has(result.topic.id)) throw new Error('Тема уже удалена');
+        state.items.set(result.topic.id, result.topic);
+        const history = this.value.histories.get(scope(account, conversationKey({ chat: forum, topic: result.topic.id })));
+        if (history) history.topic = result.topic;
+      } else if (result.kind === 'deleted') {
+        state.deleted.add(result.topic); state.items.delete(result.topic);
+        const key = conversationKey({ chat: forum, topic: result.topic }); const history = this.value.histories.get(scope(account, key));
+        if (history) {
+          this.value.histories.delete(scope(account, key));
+          if (history.preparation) void this.call({ kind: 'cancel_upload_preparation', account, chat: key, request: history.preparation }).catch(() => {});
+          void this.releaseUploads(account, key, history.uploads.map((file) => file.token));
+        }
+        if (this.value.forward?.account === account && (this.value.forward.source === key || this.value.forward.destination === key)) this.closeForward();
+        if (this.value.account === account && this.value.chat === key) { this.closePhoto(); this.value.chat = forum; }
+      }
+      return result;
+    } catch (error) { if (owns()) state.error = `Изменение не подтверждено. Обновите список перед повтором. ${String(error)}`; return null; }
+    finally { state.writing = false; this.notify(); }
   }
   async load(account: string, chat: string, older = false) {
     const history = this.history(account, chat);

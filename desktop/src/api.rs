@@ -85,6 +85,122 @@ impl From<tgrust::model::ForumTopic> for Topic {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct TopicPermissions {
+    pub create: bool,
+    pub manage: bool,
+    pub delete_messages: bool,
+}
+impl From<tgrust::model::ForumPermissions> for TopicPermissions {
+    fn from(p: tgrust::model::ForumPermissions) -> Self {
+        Self {
+            create: p.create,
+            manage: p.manage,
+            delete_messages: p.delete_messages,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum TopicChange {
+    Rename { title: String },
+    Closed { closed: bool },
+    Hidden { hidden: bool },
+    Pinned { pinned: bool },
+    Delete,
+}
+impl From<TopicChange> for tgrust::model::ForumTopicChange {
+    fn from(change: TopicChange) -> Self {
+        use tgrust::model::ForumTopicChange as C;
+        match change {
+            TopicChange::Rename { title } => C::Rename(title),
+            TopicChange::Closed { closed } => C::Closed(closed),
+            TopicChange::Hidden { hidden } => C::Hidden(hidden),
+            TopicChange::Pinned { pinned } => C::Pinned(pinned),
+            TopicChange::Delete => C::Delete,
+        }
+    }
+}
+impl From<Topic> for tgrust::model::ForumTopic {
+    fn from(t: Topic) -> Self {
+        Self {
+            id: t.id,
+            title: t.title,
+            unread: t.unread,
+            read_inbox_max_id: 0,
+            closed: t.closed,
+            hidden: t.hidden,
+            pinned: t.pinned,
+            mine: t.mine,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum TopicWrite {
+    Create {
+        title: String,
+        nonce: String,
+    },
+    Change {
+        original: Topic,
+        change: TopicChange,
+    },
+}
+impl TryFrom<TopicWrite> for tgrust::model::ForumWrite {
+    type Error = anyhow::Error;
+    fn try_from(write: TopicWrite) -> Result<Self, Self::Error> {
+        use anyhow::{Context, ensure};
+        Ok(match write {
+            TopicWrite::Create { title, nonce } => {
+                let random_id = nonce
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|id| *id != 0 && id.to_string() == nonce)
+                    .context("Некорректный идентификатор темы")?;
+                Self::Create {
+                    title: tgrust::model::forum_topic_title(&title)?,
+                    random_id,
+                }
+            }
+            TopicWrite::Change { original, change } => {
+                ensure!(original.id > 0, "Некорректная тема");
+                Self::Change {
+                    original: original.into(),
+                    change: change.into(),
+                }
+            }
+        })
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum TopicResult {
+    Created { topic: Topic },
+    Updated { topic: Topic },
+    Deleted { topic: i32 },
+    Unconfirmed,
+}
+impl From<tgrust::model::ForumWriteResult> for TopicResult {
+    fn from(result: tgrust::model::ForumWriteResult) -> Self {
+        use tgrust::model::ForumWriteResult as R;
+        match result {
+            R::Created(topic) => Self::Created {
+                topic: topic.into(),
+            },
+            R::Updated(topic) => Self::Updated {
+                topic: topic.into(),
+            },
+            R::Deleted(topic) => Self::Deleted { topic },
+            R::CreationUnconfirmed => Self::Unconfirmed,
+        }
+    }
+}
+
 // Identifiers that can exceed JavaScript's safe integer range cross IPC as strings.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
@@ -294,6 +410,11 @@ pub enum Request {
         forum: String,
         cursor: Option<TopicCursor>,
     },
+    WriteTopic {
+        account: String,
+        forum: String,
+        write: TopicWrite,
+    },
     History {
         account: String,
         chat: Conversation,
@@ -385,6 +506,7 @@ impl Request {
             | Self::RestartLogin { account }
             | Self::Chats { account }
             | Self::Topics { account, .. }
+            | Self::WriteTopic { account, .. }
             | Self::History { account, .. }
             | Self::Send { account, .. }
             | Self::ChooseUploads { account, .. }
@@ -425,6 +547,13 @@ pub enum Response {
         cursor: Option<TopicCursor>,
         topics: Vec<Topic>,
         next: Option<TopicCursor>,
+        permissions: Option<TopicPermissions>,
+    },
+    TopicWritten {
+        account: String,
+        forum: String,
+        write: TopicWrite,
+        result: TopicResult,
     },
     History {
         account: String,
