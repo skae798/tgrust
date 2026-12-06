@@ -77,12 +77,16 @@ impl Service {
                         .any(|chat| chat.id == forum && chat.forum),
                     "Форум недоступен"
                 );
-                demo.lock()
-                    .await
+                let mut demo = demo.lock().await;
+                let mut page = demo
                     .forums
                     .entry(forum)
                     .or_insert_with(|| demo::ForumTopics::for_chat(forum))
-                    .page(offset)
+                    .page(offset);
+                if let Some(permissions) = demo.topic_permissions.get(&forum) {
+                    page.permissions = Some(*permissions);
+                }
+                page
             }
         };
         Ok(api::Response::Topics {
@@ -91,6 +95,121 @@ impl Service {
             cursor,
             topics: page.topics.into_iter().map(Into::into).collect(),
             next: page.next.map(Into::into),
+            permissions: page.permissions.map(Into::into),
+        })
+    }
+    pub async fn write_topic(
+        &self,
+        key: &str,
+        forum: i64,
+        write: api::TopicWrite,
+    ) -> Result<api::Response> {
+        let command: model::ForumWrite = write.clone().try_into()?;
+        let session = self.authorized(key).await?;
+        let _writing = session.send.lock().await;
+        let result = match &session.backend {
+            Backend::Telegram(client) => client.write_forum_topic(forum, command).await?,
+            Backend::Demo(demo) => {
+                ensure!(
+                    demo::chats()
+                        .iter()
+                        .any(|chat| chat.id == forum && chat.forum),
+                    "Форум недоступен"
+                );
+                let mut demo = demo.lock().await;
+                let permissions = demo.topic_permissions.get(&forum).copied().unwrap_or(
+                    model::ForumPermissions {
+                        create: true,
+                        manage: true,
+                        delete_messages: true,
+                    },
+                );
+                match &command {
+                    model::ForumWrite::Create { random_id, title } => {
+                        ensure!(permissions.create, "Создание тем запрещено в этой группе");
+                        ensure!(
+                            demo.topic_creations.contains_key(&(forum, *random_id))
+                                || demo.topic_creations.len() < 128,
+                            "Достигнут лимит демотем"
+                        );
+                        if let Some(previous) = demo.topic_creations.get(&(forum, *random_id)) {
+                            ensure!(
+                                previous == title,
+                                "Идентификатор создания относится к другой теме"
+                            );
+                        }
+                        demo.topic_creations
+                            .insert((forum, *random_id), title.clone());
+                    }
+                    model::ForumWrite::Change { original, change } => {
+                        let current = demo
+                            .forums
+                            .entry(forum)
+                            .or_insert_with(|| demo::ForumTopics::for_chat(forum))
+                            .topic(original.id);
+                        if let Some(current) = current {
+                            ensure!(
+                                permissions.allows(&current, change),
+                                "У вас нет права менять эту тему"
+                            );
+                            if matches!(change, model::ForumTopicChange::Delete)
+                                && !permissions.delete_messages
+                            {
+                                let messages: Vec<_> = demo
+                                    .history
+                                    .get(&forum)
+                                    .into_iter()
+                                    .flat_map(|history| history.values())
+                                    .filter(|message| {
+                                        message.topic == Some(current.id)
+                                            && message.id != current.id
+                                    })
+                                    .collect();
+                                ensure!(
+                                    messages.len() <= 10
+                                        && messages.iter().all(|message| message.outgoing),
+                                    "Для удаления этой темы нужно право удалять сообщения участников"
+                                );
+                            }
+                        }
+                    }
+                }
+                let result = demo
+                    .forums
+                    .entry(forum)
+                    .or_insert_with(|| demo::ForumTopics::for_chat(forum))
+                    .write(command)?;
+                if let model::ForumWriteResult::Deleted(id) = &result {
+                    let removed: HashSet<_> = demo
+                        .history
+                        .entry(forum)
+                        .or_default()
+                        .values()
+                        .filter(|message| message.topic == Some(*id))
+                        .map(|message| message.id)
+                        .collect();
+                    demo.history
+                        .get_mut(&forum)
+                        .unwrap()
+                        .retain(|id, _| !removed.contains(id));
+                    for id in &removed {
+                        demo.attachments.remove(id);
+                    }
+                    for ((chat, _), message) in &mut demo.sent {
+                        if *chat == forum && removed.contains(&message.id) {
+                            message.attachment = None;
+                            message.photo_preview = false;
+                        }
+                    }
+                }
+                result
+            }
+        };
+        Ok(api::Response::TopicWritten {
+            account: key.into(),
+            forum: forum.to_string(),
+            write,
+            result: result.into(),
         })
     }
 }
@@ -436,3 +555,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod write_tests;

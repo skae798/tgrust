@@ -58,6 +58,11 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             forum,
             cursor,
         } => state.topics(&account, chat_id(&forum)?, cursor).await,
+        Request::WriteTopic {
+            account,
+            forum,
+            write,
+        } => state.write_topic(&account, chat_id(&forum)?, write).await,
         Request::History {
             account,
             chat,
