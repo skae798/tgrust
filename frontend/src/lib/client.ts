@@ -1,3 +1,4 @@
+import { Images } from './images';
 import { writable } from 'svelte/store';
 import { Player, type PlayerView } from './playback';
 import type { Account } from './generated/Account';
@@ -125,10 +126,15 @@ export class Client {
   private forwardAttempts = new Map<string, { account: string; nonce: string; busy: boolean }>();
   private resyncing = false;
   private resyncAgain = false;
+  readonly images: Images;
   constructor(readonly transport: Transport, readonly nonce = () => {
     const array = crypto.getRandomValues(new BigInt64Array(1));
     return (array[0] || 1n).toString();
   }, readonly scheduler: Scheduler = timers) {
+    this.images = new Images((account, connection, reference) => this.transport.call({kind:'load_image',account,reference},connection), account => {
+      const state=this.value.accountStates.get(account);
+      return !this.disposed && state?.step === 'authorized' && !state.failed ? {connection:state.connection,realm:state.realm} : null;
+    });
     this.player = new Player((request) => this.call(request), () => {
       const { account, chat } = this.value; const state = this.value.accountStates.get(account);
       return !this.disposed && chat && state?.step === 'authorized' && !state.failed ? { account, chat, connection: state.connection, realm: state.realm } : null;
@@ -156,6 +162,7 @@ export class Client {
   }
   private owns(account: string, chat: string, history: History) { return !this.disposed && this.value.histories.get(scope(account, chat)) === history; }
   private invalidateConnection(account: string) {
+    this.images.invalidate(account);
     if (this.value.qr?.account === account) this.dismissQr();
     if (this.value.account === account) this.closePhoto();
     for (const map of [this.readVersions, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === account) map.delete(key);
@@ -173,7 +180,7 @@ export class Client {
     if (next === current && state.failed) throw new Error('Соединение аккаунта завершено');
     if (next !== current) { state.connection = response.connection; state.failed = false; state.reconnecting = false; this.invalidateConnection(response.account); }
     if (state.step === 'authorized' && response.step !== 'authorized') {
-      state.realm++; state.chats = [];
+      state.realm++; state.chats = []; this.images.invalidate(response.account);
       if (this.value.forward?.account === response.account) this.closeForward();
       for (const map of [this.readVersions, this.manualReads, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === response.account) map.delete(key);
       for (const [key, entry] of this.topicAttempts) if (entry.account === response.account) this.topicAttempts.delete(key);
@@ -198,7 +205,7 @@ export class Client {
       if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
     }, delay);
   }
-  dispose() { this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
+  dispose() { this.images.dispose(); this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
   async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {

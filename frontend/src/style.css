@@ -57,3 +57,7 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 .wave-seek { display: block; position: relative; margin-block: .3rem; border-radius: .3rem; }
 .wave-seek input { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .wave-seek:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.chat-copy .chat-thumbnail { display:inline-block; width:20px; height:20px; margin-inline-end:5px; vertical-align:middle; border-radius:3px; overflow:hidden; }
+.sender-avatar { width:24px; height:24px; flex:0 0 24px; }
+.attachment-thumbnail { width:160px; height:100px; max-width:100%; overflow:hidden; border-radius:8px; background:var(--bubble); }

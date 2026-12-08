@@ -35,6 +35,7 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::LoadImage { account, reference } => state.load_image(&account, &reference).await,
         Request::Startup => state.startup().await,
         Request::OpenLink { uri } => links::open(uri, state.demo).await,
         Request::DemoDisconnect { account } => state.demo_disconnect(&account).await,
@@ -363,12 +364,11 @@ fn main() {
             let token = request.uri().path().trim_start_matches('/');
             let data = media.get(token);
             let (status, mime, body) = match data {
-                Some(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
-                    (200, "image/png", bytes.as_ref().clone())
-                }
-                Some(bytes) if bytes.starts_with(b"\xff\xd8\xff") => {
-                    (200, "image/jpeg", bytes.as_ref().clone())
-                }
+                Some(bytes) if media::mime(&bytes).is_some() => (
+                    200,
+                    media::mime(&bytes).unwrap_or("application/octet-stream"),
+                    bytes.as_ref().clone(),
+                ),
                 _ => (404, "text/plain", Vec::new()),
             };
             tauri::http::Response::builder()

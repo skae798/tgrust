@@ -107,7 +107,13 @@ impl Service {
             original: id,
             destination: destination_target.into(),
             nonce,
-            message: message.into(),
+            message: self.project_message(
+                key,
+                &session,
+                destination_target,
+                message,
+                self.media.next_epoch(),
+            ),
         })
     }
 
@@ -271,7 +277,13 @@ impl Service {
         Ok(api::Response::Edited {
             account: key.into(),
             chat: target.into(),
-            message: self.message(key, target, id).await?.into(),
+            message: self.project_message(
+                key,
+                &session,
+                target,
+                self.message(key, target, id).await?,
+                self.media.next_epoch(),
+            ),
         })
     }
 
@@ -323,6 +335,7 @@ impl Service {
                 }
             }
         }
+        self.media.clear_target(key, target, Some(id));
         self.playback.clear_target(
             &crate::uploads::Owner {
                 account: key.into(),
