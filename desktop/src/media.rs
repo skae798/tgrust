@@ -55,6 +55,21 @@ pub struct MediaStore {
 struct Versions {
     owners: VecDeque<(Owner, u64)>,
     floor: u64,
+    accounts: VecDeque<(String, u64)>,
+}
+
+impl Versions {
+    fn advance_account(&mut self, account: &str, epoch: u64) {
+        if let Some(index) = self.accounts.iter().position(|(key, _)| key == account) {
+            self.accounts.remove(index);
+        }
+        while self.accounts.len() >= 64 {
+            if let Some((_, removed)) = self.accounts.pop_front() {
+                self.floor = self.floor.max(removed);
+            }
+        }
+        self.accounts.push_back((account.into(), epoch));
+    }
 }
 
 impl MediaStore {
@@ -68,7 +83,15 @@ impl MediaStore {
         }
         let owner = &canonical;
         let mut versions = self.versions.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(epoch > versions.floor, "Ответ изображения устарел");
+        ensure!(
+            epoch > versions.floor
+                && versions
+                    .accounts
+                    .iter()
+                    .find(|(account, _)| account == &owner.account)
+                    .is_none_or(|(_, barrier)| epoch > *barrier),
+            "Ответ изображения устарел"
+        );
         if let Some(index) = versions.owners.iter().position(|(key, _)| key == owner) {
             ensure!(
                 versions.owners[index].1 <= epoch,
@@ -319,7 +342,7 @@ impl MediaStore {
     }
     pub fn clear_account(&self, account: &str) {
         let mut barrier = self.versions.lock().unwrap_or_else(|e| e.into_inner());
-        barrier.floor = barrier.floor.max(self.next_epoch());
+        barrier.advance_account(account, self.next_epoch());
 
         self.entries
             .lock()
@@ -328,7 +351,7 @@ impl MediaStore {
     }
     pub fn clear_connection(&self, account: &str, connection: u64) {
         let mut barrier = self.versions.lock().unwrap_or_else(|e| e.into_inner());
-        barrier.floor = barrier.floor.max(self.next_epoch());
+        barrier.advance_account(account, self.next_epoch());
 
         self.entries
             .lock()
@@ -337,7 +360,7 @@ impl MediaStore {
     }
     pub fn clear_target(&self, account: &str, target: Conversation, message: Option<i32>) {
         let mut barrier = self.versions.lock().unwrap_or_else(|e| e.into_inner());
-        barrier.floor = barrier.floor.max(self.next_epoch());
+        barrier.advance_account(account, self.next_epoch());
 
         self.entries
             .lock()
@@ -593,6 +616,26 @@ mod tests {
         assert!(
             store
                 .insert_at(owner(Role::Preview, 999), png(20), live, a)
+                .is_err()
+        );
+    }
+    #[test]
+    fn one_account_retirement_cannot_reject_another_accounts_pending_projection() {
+        let store = MediaStore::default();
+        let (_stop, live) = watch::channel(false);
+        let before = store.next_epoch();
+        let mut other = owner(Role::Thumbnail, 9);
+        other.account = "other".into();
+        store.clear_account("fictional");
+        let reference = store
+            .project(other, Some(source(9)), live.clone(), before)
+            .unwrap()
+            .unwrap();
+        store.finish("other", 1, &reference, png(20)).unwrap();
+        assert!(store.get(&reference).is_some());
+        assert!(
+            store
+                .project(owner(Role::Thumbnail, 9), Some(source(9)), live, before)
                 .is_err()
         );
     }
