@@ -366,6 +366,7 @@ pub struct Message {
     pub outgoing: bool,
     pub attachment: Option<String>,
     pub photo: bool,
+    pub dimensions: Option<(u32, u32)>,
     pub avatar: Option<String>,
     pub thumbnail: Option<String>,
     pub playback: Option<PlaybackKind>,
@@ -390,6 +391,20 @@ impl From<tgrust::model::Message> for Message {
         let summary = tgrust::model::redact_spoilers(&message.text, &message.styles).into_owned();
         let spans = text::spans(&message.text, &message.styles);
         let links = text::links(&message.text, &message.links, &message.styles);
+        let dimensions = if message.ephemeral {
+            None
+        } else {
+            message
+                .media_dimensions
+                .or(match message.playback {
+                    Some(tgrust::model::PlayableMedia::Video { width, height, .. }) => {
+                        Some((width, height))
+                    }
+                    _ => None,
+                })
+                .filter(|(w, h)| *w > 0 && *h > 0)
+                .map(|(w, h)| (w as u32, h as u32))
+        };
         Self {
             id: message.id,
             sender: message.sender,
@@ -402,6 +417,7 @@ impl From<tgrust::model::Message> for Message {
             attachment: message.attachment,
             avatar: None,
             thumbnail: None,
+            dimensions,
             photo: !message.ephemeral && message.photo_preview,
             playback: if message.ephemeral {
                 None
@@ -506,6 +522,10 @@ pub enum Request {
     },
     DemoExpire {
         account: String,
+    },
+    DemoAlbums {
+        account: String,
+        latest: bool,
     },
     DemoMedia {
         account: String,
@@ -706,6 +726,7 @@ impl Request {
             | Self::Topics { account, .. }
             | Self::WriteTopic { account, .. }
             | Self::History { account, .. }
+            | Self::DemoAlbums { account, .. }
             | Self::DemoMedia { account, .. }
             | Self::DemoUnread { account, .. }
             | Self::HistoryWindow { account, .. }
@@ -875,6 +896,19 @@ pub struct CoreEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dimensions_use_visual_metadata_and_never_expose_timed_sizes() {
+        let mut video = tgrust::demo::history(5).remove(1);
+        video.media_dimensions = None;
+        assert_eq!(Message::from(video.clone()).dimensions, Some((960, 540)));
+        video.media_dimensions = Some((600, 1000));
+        assert_eq!(Message::from(video.clone()).dimensions, Some((600, 1000)));
+        video.media_dimensions = Some((0, -2));
+        assert!(Message::from(video.clone()).dimensions.is_none());
+        video.media_dimensions = Some((600, 1000));
+        video.ephemeral = true;
+        assert!(Message::from(video).dimensions.is_none());
+    }
     #[test]
     fn audio_projection_preserves_unpacked_waveform_and_bounds_untrusted_metadata() {
         let mut voice = tgrust::demo::history(5).remove(2);
