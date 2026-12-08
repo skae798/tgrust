@@ -234,6 +234,8 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub preview: String,
+    pub avatar: Option<String>,
+    pub thumbnail: Option<String>,
     pub unread: i32,
     pub unread_mark: bool,
     pub last_message_id: i32,
@@ -364,6 +366,8 @@ pub struct Message {
     pub outgoing: bool,
     pub attachment: Option<String>,
     pub photo: bool,
+    pub avatar: Option<String>,
+    pub thumbnail: Option<String>,
     pub playback: Option<PlaybackKind>,
     pub audio: Option<AudioInfo>,
     pub spoiler: bool,
@@ -396,6 +400,8 @@ impl From<tgrust::model::Message> for Message {
             timestamp: message.timestamp as f64,
             outgoing: message.outgoing,
             attachment: message.attachment,
+            avatar: None,
+            thumbnail: None,
             photo: !message.ephemeral && message.photo_preview,
             playback: if message.ephemeral {
                 None
@@ -430,6 +436,8 @@ impl From<tgrust::model::Chat> for Chat {
             id: chat.id.to_string(),
             title: chat.title,
             preview: chat.preview,
+            avatar: None,
+            thumbnail: None,
             unread: chat.unread,
             unread_mark: chat.unread_mark,
             last_message_id: chat.last_message_id,
@@ -650,6 +658,10 @@ pub enum Request {
         chat: Conversation,
         message: i32,
     },
+    LoadImage {
+        account: String,
+        reference: String,
+    },
     Preview {
         account: String,
         chat: Conversation,
@@ -707,6 +719,7 @@ impl Request {
             | Self::DeleteMessage { account, .. }
             | Self::EditMessage { account, .. }
             | Self::Save { account, .. }
+            | Self::LoadImage { account, .. }
             | Self::Preview { account, .. } => Some(account),
         }
     }
@@ -833,6 +846,10 @@ pub enum Response {
     },
     Saved {
         saved: bool,
+    },
+    ImageLoaded {
+        account: String,
+        reference: String,
     },
     Preview {
         token: String,

@@ -1,0 +1,240 @@
+use super::*;
+use crate::media::{Owner, Role};
+impl Service {
+    pub(super) fn project_message(
+        &self,
+        key: &str,
+        session: &Session,
+        target: model::Conversation,
+        message: model::Message,
+        epoch: u64,
+    ) -> api::Message {
+        let owner = |role| Owner {
+            account: key.into(),
+            connection: session.connection,
+            target,
+            message: Some(message.id),
+            role,
+        };
+        let project = |role, source| {
+            self.media
+                .project(owner(role), source, session.stop.subscribe(), epoch)
+                .ok()
+                .flatten()
+        };
+        let avatar = project(
+            Role::Sender,
+            message.sender_avatar.map(model::ChatImage::Avatar),
+        );
+        let thumbnail = project(Role::Thumbnail, message.preview_image(target.chat));
+        if message.ephemeral || !message.photo_preview {
+            project(Role::Preview, None);
+        }
+        let mut view: api::Message = message.into();
+        view.avatar = avatar;
+        view.thumbnail = thumbnail;
+        view
+    }
+    pub(super) fn project_chat(
+        &self,
+        key: &str,
+        session: &Session,
+        chat: model::Chat,
+        epoch: u64,
+    ) -> api::Chat {
+        let project = |role, source| {
+            self.media
+                .project(
+                    Owner {
+                        account: key.into(),
+                        connection: session.connection,
+                        target: chat.id.into(),
+                        message: if role == Role::ChatAvatar {
+                            None
+                        } else {
+                            Some(chat.last_message_id)
+                        },
+                        role,
+                    },
+                    source,
+                    session.stop.subscribe(),
+                    epoch,
+                )
+                .ok()
+                .flatten()
+        };
+        let avatar = project(Role::ChatAvatar, chat.avatar.map(model::ChatImage::Avatar));
+        let thumbnail = project(Role::ChatPreview, chat.preview_image);
+        let mut view: api::Chat = chat.into();
+        view.avatar = avatar;
+        view.thumbnail = thumbnail;
+        view
+    }
+    pub async fn load_image(&self, key: &str, reference: &str) -> Result<api::Response> {
+        let session = self.authorized(key).await?;
+        let crate::media::Registered {
+            image,
+            owner,
+            mut stopped,
+            gate,
+        } = self.media.source(key, session.connection, reference)?;
+        let _permit = self
+            .image_slots
+            .try_acquire()
+            .context("Загрузка изображений занята")?;
+        let work = async {
+            let _source = gate.lock().await;
+            // Re-resolve message content before fetching a delayed attachment thumbnail.
+            if let Some(id) = owner.message.filter(|_| owner.role != Role::Sender) {
+                let message = match &session.backend {
+                    Backend::Telegram(client) => client
+                        .history_around(owner.target.chat, id)
+                        .await?
+                        .0
+                        .into_iter()
+                        .find(|m| m.id == id),
+                    Backend::Demo(demo) => demo
+                        .lock()
+                        .await
+                        .history
+                        .get(&owner.target.chat)
+                        .and_then(|h| h.get(&id))
+                        .cloned(),
+                };
+                let Some(message) = message else {
+                    self.media.revoke(key, session.connection, reference);
+                    anyhow::bail!("Сообщение больше недоступно");
+                };
+                let expected = message.preview_image(owner.target.chat);
+                if expected != Some(image) {
+                    self.media.revoke(key, session.connection, reference);
+                    anyhow::bail!("Изображение сообщения изменилось");
+                }
+            }
+            if self.media.copy_cached(key, session.connection, reference)? {
+                return Ok(api::Response::ImageLoaded {
+                    account: key.into(),
+                    reference: reference.into(),
+                });
+            }
+            let bytes = match &session.backend {
+                Backend::Telegram(client) => client.chat_image(image).await?,
+                Backend::Demo(_) => match image {
+                    model::ChatImage::Attachment {
+                        media: model::AttachmentThumbnail::Document(9999),
+                        ..
+                    } => include_bytes!("../../../data/demo-sticker.webp").to_vec(),
+                    _ => include_bytes!("../../../data/demo-sticker.png").to_vec(),
+                },
+            };
+            self.media
+                .finish(key, session.connection, reference, bytes)?;
+            Ok(api::Response::ImageLoaded {
+                account: key.into(),
+                reference: reference.into(),
+            })
+        };
+        tokio::select! { biased; _ = stopped.wait_for(|stopped| *stopped) => anyhow::bail!("Соединение закрыто"), result = work => result }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn thumbnails_are_stamped_block_timed_spoilers_and_revoke_on_auth_or_deletion() {
+        let service = Service::new(true);
+        service.connect("demo").await.unwrap();
+        let api::Response::Chats { chats, .. } = service.chats("demo").await.unwrap() else {
+            panic!()
+        };
+        let avatar = chats.iter().find_map(|c| c.avatar.clone()).unwrap();
+        assert!(service.load_image("demo-work", &avatar).await.is_err());
+        service.load_image("demo", &avatar).await.unwrap();
+        assert!(service.media.get(&avatar).is_some());
+        let session = service.authorized("demo").await.unwrap();
+        let Backend::Demo(demo) = &session.backend else {
+            panic!()
+        };
+        let mut message = demo::history(5).remove(0);
+        message.id = 99;
+        message.can_delete = true;
+        message.thumbnail = Some(model::AttachmentThumbnail::Photo(999));
+        demo.lock()
+            .await
+            .history
+            .get_mut(&5)
+            .unwrap()
+            .insert(99, message.clone());
+        let projected = service.project_message(
+            "demo",
+            &session,
+            5_i64.into(),
+            message.clone(),
+            service.media.next_epoch(),
+        );
+        let reference = projected.thumbnail.unwrap();
+        service.load_image("demo", &reference).await.unwrap();
+        assert!(service.media.get(&reference).is_some());
+        demo.lock()
+            .await
+            .history
+            .get_mut(&5)
+            .unwrap()
+            .get_mut(&99)
+            .unwrap()
+            .ephemeral = true;
+        assert!(service.load_image("demo", &reference).await.is_err());
+        assert!(service.media.get(&reference).is_none());
+        message.ephemeral = true;
+        assert!(
+            service
+                .project_message(
+                    "demo",
+                    &session,
+                    5_i64.into(),
+                    message.clone(),
+                    service.media.next_epoch()
+                )
+                .thumbnail
+                .is_none()
+        );
+        message.ephemeral = false;
+        message.media_spoiler = message.thumbnail;
+        assert!(
+            service
+                .project_message(
+                    "demo",
+                    &session,
+                    5_i64.into(),
+                    message.clone(),
+                    service.media.next_epoch()
+                )
+                .thumbnail
+                .is_none()
+        );
+        message.media_spoiler = None;
+        demo.lock()
+            .await
+            .history
+            .get_mut(&5)
+            .unwrap()
+            .insert(99, message.clone());
+        let reference = service
+            .project_message(
+                "demo",
+                &session,
+                5_i64.into(),
+                message,
+                service.media.next_epoch(),
+            )
+            .thumbnail
+            .unwrap();
+        service.load_image("demo", &reference).await.unwrap();
+        service.delete_message("demo", 5_i64, 99).await.unwrap();
+        assert!(service.media.get(&reference).is_none());
+        service.demo_disconnect("demo").await.unwrap();
+        assert!(service.load_image("demo", &avatar).await.is_err());
+        assert!(service.media.get(&avatar).is_none());
+    }
+}

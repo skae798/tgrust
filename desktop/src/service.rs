@@ -16,6 +16,7 @@ use crate::media::MediaStore;
 
 mod actions;
 mod connections;
+mod images;
 mod playback;
 mod qr;
 mod reading;
@@ -35,6 +36,7 @@ pub struct Service {
     // Bound aggregate network/IPC work; reject overload instead of queuing bodies.
     pub slots: Semaphore,
     cleanup_slots: Semaphore,
+    image_slots: Semaphore,
 }
 
 enum Backend {
@@ -120,6 +122,7 @@ impl Service {
             next_connection: AtomicU64::new(0),
             events: broadcast::channel(64).0,
             media: MediaStore::default(),
+            image_slots: Semaphore::new(4),
             playback: crate::playback::Playback::default(),
             uploads: crate::uploads::Uploads::default(),
             slots: Semaphore::new(16),
@@ -229,6 +232,7 @@ impl Service {
         if step != LoginStep::Authorized {
             self.uploads.clear_account(key);
             self.playback.clear_account(key);
+            self.media.clear_account(key);
         }
         api::Response::Connection {
             account: key.into(),
@@ -392,12 +396,18 @@ impl Service {
 
     pub async fn chats(&self, key: &str) -> Result<api::Response> {
         let session = self.authorized(key).await?;
+        let image_epoch = self.media.next_epoch();
         let chats = match &session.backend {
             Backend::Telegram(client) => client.chats().await?,
             Backend::Demo(demo) => {
                 let demo = demo.lock().await;
                 let mut chats = demo::chats();
                 for chat in &mut chats {
+                    chat.preview_image = demo
+                        .history
+                        .get(&chat.id)
+                        .and_then(|h| h.last_key_value())
+                        .and_then(|(_, m)| m.preview_image(chat.id));
                     chat.last_message_id = demo
                         .history
                         .get(&chat.id)
@@ -411,7 +421,10 @@ impl Service {
         };
         Ok(api::Response::Chats {
             account: key.into(),
-            chats: chats.into_iter().map(Into::into).collect(),
+            chats: chats
+                .into_iter()
+                .map(|chat| self.project_chat(key, &session, chat, image_epoch))
+                .collect(),
         })
     }
 
@@ -433,6 +446,7 @@ impl Service {
         let target = chat.into();
         let chat = target.chat;
         let (session, topic_state) = self.target_status(key, target, false).await?;
+        let image_epoch = self.media.next_epoch();
         let (messages, has_older, revision) = match &session.backend {
             Backend::Telegram(client) => {
                 let revision = client.changes().borrow().revision;
@@ -466,7 +480,10 @@ impl Service {
         Ok(api::Response::History {
             account: key.into(),
             chat: target.into(),
-            messages: messages.into_iter().map(Into::into).collect(),
+            messages: messages
+                .into_iter()
+                .map(|message| self.project_message(key, &session, target, message, image_epoch))
+                .collect(),
             has_older,
             revision,
             topic_state: topic_state.map(Into::into),
@@ -622,10 +639,14 @@ impl Service {
                 messages
             }
         };
+        let image_epoch = self.media.next_epoch();
         Ok(api::Response::Sent {
             account: key.into(),
             chat: target.into(),
-            messages: messages.into_iter().map(Into::into).collect(),
+            messages: messages
+                .into_iter()
+                .map(|message| self.project_message(key, &session, target, message, image_epoch))
+                .collect(),
         })
     }
 
@@ -721,6 +742,7 @@ impl Service {
         id: i32,
     ) -> Result<api::Response> {
         let target = chat.into();
+        let image_epoch = self.media.next_epoch();
         let chat = target.chat;
         let message = self.message(key, target, id).await?;
         ensure!(
@@ -760,7 +782,18 @@ impl Service {
                 }
             }
         };
-        let token = self.media.insert(bytes)?;
+        let token = self.media.insert_at(
+            crate::media::Owner {
+                account: key.into(),
+                connection: session.connection,
+                target,
+                message: Some(id),
+                role: crate::media::Role::Preview,
+            },
+            bytes,
+            session.stop.subscribe(),
+            image_epoch,
+        )?;
         Ok(api::Response::Preview { token })
     }
 }

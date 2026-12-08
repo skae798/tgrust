@@ -78,6 +78,13 @@ try {
   await until(async () => (await text()).includes('Демонстрационные данные') && (await script('return document.querySelectorAll(".chat-button").length;')) > 0, 'Synthetic accounts/chats did not load through IPC');
   await click('.chat-button');
   await until(async () => (await script('return document.querySelectorAll(".message").length')) > 0, 'History did not render');
+  await until(()=>script('const image=document.querySelector(".conversation-header .avatar img");return image?.complete && image.naturalWidth>0;'),'Header avatar was not decoded');
+  const originalAvatar = await script('return document.querySelector(".conversation-header .avatar img").src;');
+  async function imageProbe(uri, tag) {
+    await script('window.__imageProbe=null;const i=new Image();i.onload=()=>window.__imageProbe=true;i.onerror=()=>window.__imageProbe=false;i.src=arguments[0]+"?probe="+arguments[1];',[uri,tag]);
+    await until(()=>script('return window.__imageProbe!==null;'),'Image probe did not complete'); return script('return window.__imageProbe;');
+  }
+  assert.equal(await imageProbe(originalAvatar,'live'),true,'Live image capability failed');
   await screenshot('tauri-wide.png');
   const rendered = await script('return document.querySelectorAll(".message").length;');
   assert(rendered < 40, `Expected windowed history, rendered ${rendered} rows`);
@@ -149,8 +156,12 @@ try {
   await until(() => script('return [...document.querySelectorAll(".message-actions button")].some(n=>n.textContent.includes("фото"));'), 'Photo action did not appear');
   await script('[...document.querySelectorAll(".message-actions button")].find(n=>n.textContent.includes("фото")).click();');
   await until(() => script('const img=document.querySelector(".photo-modal img");return img?.complete && img.naturalWidth>0;'), 'Photo protocol failed');
+  // The inline thumbnail uses its own scoped binary resource.
   await screenshot('tauri-photo.png');
   await click('.photo-modal button');
+  await script('document.querySelector(".attachment-thumbnail")?.scrollIntoView({block:"center"});');
+  await until(()=>script('const image=document.querySelector(".attachment-thumbnail img");return image?.complete && image.naturalWidth>0;'),'Inline attachment thumbnail was not decoded');
+  await screenshot('tauri-inline-thumbnail.png');
   if (process.env.GDK_BACKEND === 'x11') {
     await script('[...document.querySelectorAll(".message-actions")].find(n=>n.textContent.includes("фото")).querySelectorAll("button")[1].click();');
     const dialog = await until(() => {
@@ -236,6 +247,9 @@ try {
   await command('POST', `/session/${session}/window/rect`, { width: 1120, height: 780 });
   await until(() => script('return window.innerWidth >= 680;'), 'Window did not restore after editing');
   await recoverDemo();
+  await until(()=>script('const image=document.querySelector(".conversation-header .avatar img");return image?.complete && image.naturalWidth>0;'),'Replacement connection avatar unavailable');
+  assert.notEqual(await script('return document.querySelector(".conversation-header .avatar img").src;'),originalAvatar,'Reconnect reused an old image capability');
+  assert.equal(await imageProbe(originalAvatar,'retired'),false,'Retired connection still exposes an image');
   await screenshot('tauri-reconnected.png');
   if (process.env.GDK_BACKEND === 'x11') {
     const original = resolve(output, 'synthetic-upload.txt');
@@ -443,8 +457,12 @@ try {
   await until(() => script('return document.body.innerText.includes("Synthetic unread message 240") && !document.querySelector(".history-newer");'), 'Explicit jump to latest failed');
   await script('window.__mediaReady=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_media",account:"demo-work"},connection:document.querySelector(".sidebar-footer").dataset.connection}).then(()=>window.__mediaReady=true);');
   await until(()=>script('return window.__mediaReady;'),'Codec fixtures were not seeded');
+  await script('const select=document.querySelector(".account-bar select");select.dispatchEvent(new Event("change",{bubbles:true}));');
+  await until(()=>script('const item=[...document.querySelectorAll(".chat-button")].find(n=>n.querySelector("strong")?.textContent==="Демомедиа");return !!item?.querySelector(".chat-thumbnail");'),'Chat preview thumbnail was not projected');
+  // Account refresh above returns to the list. Decode its last-message miniature.
   // Real demux/decoding/seek through the native loopback binary transport.
-  await click('.back-button');
+  await until(()=>script('const item=[...document.querySelectorAll(".chat-button")].find(n=>n.querySelector("strong")?.textContent==="Демомедиа");const image=item?.querySelector(".chat-thumbnail img");return image?.complete && image.naturalWidth>0;'),'Chat preview thumbnail was not decoded');
+  await screenshot('tauri-chat-thumbnails.png');
   await script('[...document.querySelectorAll(".chat-button")].find(n=>n.querySelector("strong")?.textContent==="Демомедиа").click();');
   await until(() => script('return document.querySelectorAll(".open-playback").length===6 && !document.querySelector(".progress-line");'), 'Playback demo messages unavailable');
   const frame = () => script('const v=document.querySelector("video");if(!v || v.readyState<2 || !v.videoWidth) return null; const c=document.createElement("canvas");c.width=160;c.height=90;const x=c.getContext("2d");x.drawImage(v,0,0,160,90);const d=x.getImageData(0,0,160,90).data;let h=0;for(let i=0;i<d.length;i+=4)h=(Math.imul(h,31)+d[i]+d[i+1]*3+d[i+2]*7)|0;return h;');
@@ -508,7 +526,7 @@ try {
     if (id === 1) assert.equal(await script('return document.activeElement?.matches(".open-playback") && document.activeElement.closest(".message")?.dataset.messageId==="1" && document.querySelector(".conversation-header h2").textContent==="Демомедиа";'), true, 'Escape lost the playback opener or chat');
     await until(async () => (await fetch(uri)).status === 410, 'Closed playback capability remained readable');
   }
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', 'scoped avatars and inline/chat thumbnails', 'image revocation on reconnect', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

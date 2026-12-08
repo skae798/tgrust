@@ -180,6 +180,7 @@ impl Service {
             _ => {}
         }
         let session = self.authorized(key).await?;
+        let image_epoch = self.media.next_epoch();
         let reservation = match &session.backend {
             Backend::Telegram(client) => {
                 if matches!(query, Q::Open) {
@@ -274,7 +275,10 @@ impl Service {
         Ok(api::Response::HistoryWindow {
             account: key.into(),
             chat: target.into(),
-            messages: messages.into_iter().map(Into::into).collect(),
+            messages: messages
+                .into_iter()
+                .map(|message| self.project_message(key, &session, target, message, image_epoch))
+                .collect(),
             has_older: older,
             has_newer: newer,
             anchor,

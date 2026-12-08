@@ -37,6 +37,7 @@ impl Service {
         });
         let mut rotated = video.clone();
         rotated.id = 6;
+        rotated.thumbnail = Some(model::AttachmentThumbnail::Document(9999));
         rotated.attachment = Some("demo-rotated.mp4".into());
         history.insert(4, video);
         history.insert(5, audio);

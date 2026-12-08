@@ -214,6 +214,14 @@ impl Service {
             }
         };
         if let model::ForumWriteResult::Deleted(topic) = &result {
+            self.media.clear_target(
+                key,
+                model::Conversation {
+                    chat: forum,
+                    topic: Some(*topic),
+                },
+                None,
+            );
             self.playback.clear_target(
                 &crate::uploads::Owner {
                     account: key.into(),
