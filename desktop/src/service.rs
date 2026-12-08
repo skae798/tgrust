@@ -16,6 +16,7 @@ use crate::media::MediaStore;
 
 mod actions;
 mod connections;
+mod reading;
 mod topics;
 
 type Slot = Arc<connections::Slot>;
@@ -49,6 +50,9 @@ struct Demo {
     forums: HashMap<i64, demo::ForumTopics>,
     topic_creations: HashMap<(i64, i64), String>,
     topic_permissions: HashMap<i64, model::ForumPermissions>,
+    reads: Arc<tgrust::read_state::ReadState>,
+    read_cursors: HashMap<model::Conversation, i32>,
+    unread_marks: HashMap<i64, bool>,
 }
 
 impl Demo {
@@ -290,6 +294,9 @@ impl Service {
                             forums: HashMap::new(),
                             topic_creations: HashMap::new(),
                             topic_permissions: HashMap::new(),
+                            reads: Arc::default(),
+                            read_cursors: HashMap::new(),
+                            unread_marks: HashMap::new(),
                         }))
                     })
                     .clone(),
@@ -378,7 +385,20 @@ impl Service {
         let session = self.authorized(key).await?;
         let chats = match &session.backend {
             Backend::Telegram(client) => client.chats().await?,
-            Backend::Demo(_) => demo::chats(),
+            Backend::Demo(demo) => {
+                let demo = demo.lock().await;
+                let mut chats = demo::chats();
+                for chat in &mut chats {
+                    chat.last_message_id = demo
+                        .history
+                        .get(&chat.id)
+                        .and_then(|history| history.last_key_value())
+                        .map_or(0, |(id, _)| *id);
+                    chat.unread = demo.dialog_unread(chat.id);
+                    chat.unread_mark = demo.unread_marks.get(&chat.id).copied().unwrap_or(false);
+                }
+                chats
+            }
         };
         Ok(api::Response::Chats {
             account: key.into(),

@@ -374,13 +374,66 @@ try {
     await input('#login-value', value); await script('document.querySelector(".login-form").requestSubmit();');
   }
   await until(() => script('return !document.querySelector("#login-value") && document.querySelector(".sidebar-footer").textContent.includes("Подключено") && document.querySelectorAll(".chat-button").length>0;'), 'Explicit demo login did not restore chats');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout'] }, null, 2));
+  // A large unread window must keep its gap until the user pages or explicitly jumps.
+  await script('window.__unreadReady=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_unread",account:"demo-work"},connection:document.querySelector(".sidebar-footer").dataset.connection}).then(()=>window.__unreadReady=true);');
+  await until(() => script('return window.__unreadReady;'), 'Unread fixture did not initialize');
+  await script('const select=document.querySelector("select[aria-label=Аккаунт]");select.dispatchEvent(new Event("change",{bubbles:true}));');
+  await until(() => script('return document.querySelector(".chat-button .unread")?.textContent === "230";'), 'Unread fixture counts did not load');
+  await command('POST', `/session/${session}/window/rect`, { width: 1120, height: 780 });
+  await command('POST', `/session/${session}/window`, { handle: await command('GET', `/session/${session}/window`) });
+  await click('.chat-button');
+  await script('document.querySelector(".history")?.focus();');
+  await until(() => script('return document.hasFocus();'), 'Unread conversation did not receive native foreground focus');
+  await until(() => script('return !!document.querySelector(".unread-boundary") && !!document.querySelector(".history-newer");'), 'Unread window did not anchor before a newer-history gap');
+  await until(() => script('return Number(document.querySelector(".chat-button.selected .unread")?.textContent)<230;'), 'Visible foreground messages were not acknowledged');
+  const beforeBackground = await script('return Number(document.querySelector(".chat-button.selected .unread")?.textContent);');
+  assert(beforeBackground>0, 'Opening the unread window acknowledged the whole chat');
+  const focus = spawn('python3', [new URL('./test-focus-probe.py', import.meta.url).pathname], { env: { ...process.env, GDK_BACKEND: process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11' }, stdio: ['pipe', 'ignore', 'ignore'] });
+  focus.stdin.on('error', ()=>{});
+  try {
+    await until(() => script('return !document.hasFocus();'), 'Synthetic focus window did not take native focus');
+    await script('const history=document.querySelector(".history");history.scrollTop=history.scrollHeight;');
+    await new Promise((yes) => setTimeout(yes, 450));
+    assert.equal(await script('return Number(document.querySelector(".chat-button.selected .unread")?.textContent);'), beforeBackground, 'An unfocused conversation acknowledged a newly visible row');
+    focus.stdin.end('close\n');
+    await until(() => focus.exitCode !== null || focus.signalCode !== null, 'Synthetic focus probe did not close');
+    if (process.env.GDK_BACKEND === 'x11') {
+      const found = spawnSync('xdotool', ['search', '--onlyvisible', '--name', '^tgrust Preview$'], { encoding: 'utf8' }); assert.equal(found.status, 0, found.stderr);
+      const focused = spawnSync('xdotool', ['windowfocus', '--sync', found.stdout.trim().split('\n')[0]], { encoding: 'utf8' }); assert.equal(focused.status, 0, focused.stderr);
+    }
+    await until(() => script('return document.hasFocus();'), 'Conversation did not regain native focus');
+    await until(() => script('return Number(document.querySelector(".chat-button.selected .unread")?.textContent)<arguments[0];', [beforeBackground]), 'Regaining focus did not acknowledge the visible range');
+  } finally { focus.kill('SIGTERM'); }
+  await screenshot('tauri-unread-window.png');
+  await command('POST', `/session/${session}/window/rect`, { width: 390, height: 760 });
+  await until(() => script('return window.innerWidth < 680;'), 'Unread window did not resize');
+  assert.equal(await script('return document.documentElement.scrollWidth > window.innerWidth;'), false, 'Unread controls overflow a narrow window');
+  await screenshot('tauri-unread-narrow.png');
+  await script('document.querySelector(".history-newer button").click();');
+  await until(() => script('return Number(document.querySelector(".history").dataset.historyThrough)>60 && !document.querySelector(".history-newer button").disabled;'), 'Forward history page did not append to the loaded range');
+  await script('const history=document.querySelector(".history");history.scrollTop+=history.clientHeight*2;');
+  await until(() => script('return [...document.querySelectorAll(".message")].some(n=>Number(n.dataset.messageId)>60);'), 'Appended history could not be reached by scrolling');
+  assert.equal(await script('return document.body.innerText.includes("Synthetic unread message 240");'), false, 'Forward paging skipped to the latest message');
+  await click('.chat-read-menu summary'); await script('document.querySelector(".chat-read-menu button").click();');
+  await until(() => script('return document.querySelector(".chat-button.selected .unread")?.getAttribute("aria-label")?.includes("Отмечено непрочитанным");'), 'Manual unread marker was not acknowledged');
+  await new Promise((yes) => setTimeout(yes, 350));
+  await click('.chat-read-menu summary'); await script('document.querySelectorAll(".chat-read-menu button")[1].click();');
+  await until(() => script('return !!document.querySelector("#read-all-title");'), 'Read-all skipped its confirmation');
+  await command('POST', `/session/${session}/window/rect`, { width: 340, height: 760 });
+  await until(() => script('return window.innerWidth <= 340;'), 'Read-all confirmation did not reach the minimum width');
+  assert.equal(await script('return document.documentElement.scrollWidth > window.innerWidth || [...document.querySelectorAll("dialog button")].some(n=>n.getBoundingClientRect().right>innerWidth);'), false, 'Read-all actions overflow the minimum window width');
+  await screenshot('tauri-read-all-confirmation.png');
+  await script('document.querySelector("dialog .primary").click();');
+  await until(() => script('return !document.querySelector("#read-all-title") && !document.querySelector(".chat-button.selected .unread");'), 'Confirmed read-all failed');
+  await script('document.querySelectorAll(".history-newer button")[1].click();');
+  await until(() => script('return document.body.innerText.includes("Synthetic unread message 240") && !document.querySelector(".history-newer");'), 'Explicit jump to latest failed');
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {
     spawnSync('import', ['-window', 'root', resolve(output, 'native-windows.png')]);
     await screenshot('failure.png').catch(() => {});
-    await writeFile(resolve(output, 'failure.json'), JSON.stringify({ text: await text().catch(String), page: await script('return {url:location.href, ready:document.readyState, html:document.documentElement.outerHTML, ipc:typeof window.__TAURI_INTERNALS__};').catch(String) }, null, 2)).catch(() => {});
+    await writeFile(resolve(output, 'failure.json'), JSON.stringify({ text: await text().catch(String), page: await script('return {url:location.href, ready:document.readyState, focus:document.hasFocus(), visibility:document.visibilityState, active:document.activeElement?.outerHTML, html:document.documentElement.outerHTML, ipc:typeof window.__TAURI_INTERNALS__};').catch(String) }, null, 2)).catch(() => {});
   }
   throw error;
 } finally {
