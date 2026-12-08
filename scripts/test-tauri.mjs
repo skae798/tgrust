@@ -448,7 +448,8 @@ try {
   assert.equal(await script('return document.documentElement.scrollWidth > window.innerWidth;'), false, 'Unread controls overflow a narrow window');
   await screenshot('tauri-unread-narrow.png');
   await script('document.querySelector(".history-newer button").click();');
-  await until(() => script('return Number(document.querySelector(".history").dataset.historyThrough)>60 && !document.querySelector(".history-newer button").disabled;'), 'Forward history page did not append to the loaded range');
+  // Model arrival precedes bounded anchor restoration; let it settle before scripted scrolling.
+  await until(() => script('return Number(document.querySelector(".history").dataset.historyThrough)>60 && document.querySelector(".history").dataset.positioning==="false" && !document.querySelector(".history-newer button").disabled;'), 'Forward history page did not append to the loaded range');
   await script('const history=document.querySelector(".history");history.scrollTop+=history.clientHeight*2;');
   await until(() => script('return [...document.querySelectorAll(".message")].some(n=>Number(n.dataset.messageId)>60);'), 'Appended history could not be reached by scrolling');
   assert.equal(await script('return document.body.innerText.includes("Synthetic unread message 240");'), false, 'Forward paging skipped to the latest message');
