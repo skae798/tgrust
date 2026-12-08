@@ -46,6 +46,8 @@ export interface History {
   read: ReadState | null;
   reading: boolean;
   readGeneration: number;
+  failedRead?: string;
+  readError?: string;
   loading: boolean;
   paging: boolean;
   refresh: number;
@@ -144,7 +146,7 @@ export class Client {
     for (const map of [this.readVersions, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === account) map.delete(key);
     for (const [key, history] of this.value.histories) if (JSON.parse(key)[0] === account) {
       history.refresh++; history.loading = false; history.paging = false;
-      history.readGeneration++; history.read = null; history.reading = false;
+      history.readGeneration++; history.read = null; history.reading = false; history.failedRead = undefined; history.readError = '';
       history.uploadGeneration++; history.preparing = false; history.preparation = undefined;
     }
     for (const [key, state] of this.value.forums) if (JSON.parse(key)[0] === account) { state.generation++; state.loading = false; state.paging = false; }
@@ -368,7 +370,7 @@ export class Client {
     const topicVersion = history.topicVersion;
     const through = history.messages.size ? Math.max(...history.messages.keys()) : null;
     if (paged) history.paging = true; else { history.loading = true; history.paging = false; }
-    history.error = ''; this.notify();
+    history.error = ''; history.readError = ''; history.failedRead = undefined; this.notify();
     try {
       const response = await this.call({ kind: 'history_window', account, chat, query });
       if (!this.owns(account, chat, history)) return;
@@ -439,17 +441,21 @@ export class Client {
     const read = history.read;
     if (through <= read.cursor && !read.marked) return;
     if (through > read.cursor && (!history.messages.has(through) || history.messages.get(through)!.outgoing)) return;
-    const generation = history.readGeneration;
-    const current = () => this.owns(account, chat, history) && history.readGeneration === generation;
-    history.reading = true;
+    const attempt = JSON.stringify([read.revision, through, read.marked]); if (history.failedRead === attempt) return;
+    const generation = history.readGeneration; const frame = history.refresh;
+    const live = () => this.owns(account, chat, history) && history.readGeneration === generation;
+    const current = () => live() && history.refresh === frame;
+    history.reading = true; this.notify();
     try {
       const response = await this.call({ kind: 'read_visible', account, chat, through, revision: read.revision, clear_mark: read.marked });
       if (!current()) return;
       if (response.kind !== 'read_updated' || response.account !== account || response.chat !== chat) throw new Error('Некорректное подтверждение чтения');
+      if (!response.accepted || response.read.revision !== read.revision) { history.failedRead = attempt; return; }
       const applied = this.applyRead(account, chat, response.read);
+      if (applied) { history.failedRead = undefined; history.readError = ''; } else history.failedRead = attempt;
       const revision = sequence(response.read.revision); if (applied && revision !== undefined && revision === this.readVersions.get(parent) && !this.manualBusy.has(parent)) this.updateUnread(account, parentChat(chat), response.dialog_unread, response.marked);
-    } catch (error) { if (current()) history.error = String(error); }
-    finally { if (current()) history.reading = false; this.notify(); }
+    } catch (error) { if (current()) { history.readError = String(error); history.failedRead = attempt; } }
+    finally { if (live()) history.reading = false; this.notify(); }
   }
   private updateUnread(account: string, chat: string, unread: number, marked: boolean) {
     const state = this.value.accountStates.get(account); if (!state) return;

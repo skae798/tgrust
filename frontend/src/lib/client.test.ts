@@ -710,3 +710,28 @@ it('preserves manual intent through reconnect while rejecting the old manual rep
   expect(await client.markUnread('demo', '1', true)).toBe(false); expect(pending).toHaveLength(6);
   pending[5].result.resolve(readReceipt('1', 10, 2, true)); expect(await fresh).toBe(true); expect(client.history('demo', '1').read?.marked).toBe(true);
 });
+
+it('does not roll back a forum badge with a rejected or superseded receipt from another topic', async () => {
+  for (const accepted of [false, true]) {
+    const { client, pending } = await forwardSetup();
+    const open = client.selectChat('5:100'); pending[0].result.resolve({ ...topicHistory('5:100', [101]), read: { revision: '1', cursor: 100, unread: 5, marked: false } }); await open;
+    const old = client.readVisible('demo', '5:100', 101);
+    const other = client.selectChat('5:200'); pending[2].result.resolve({ ...topicHistory('5:200', [201]), read: { revision: '2', cursor: 200, unread: 1, marked: false } }); await other;
+    const current = client.readVisible('demo', '5:200', 201); pending[3].result.resolve({ ...readReceipt('2', 201, 0), chat: target('5:200') }); await current;
+    pending[1].result.resolve({ ...readReceipt('2', 101, 7), chat: target('5:100'), accepted }); await old;
+    expect(client.value.accountStates.get('demo')?.chats.find((chat) => chat.id === '5')?.unread).toBe(0);
+  }
+});
+
+it('publishes receipt busy state and isolates a failed read from an uncertain outgoing message', async () => {
+  const { client, pending } = setup(); const open = client.selectChat('1'); pending[0].result.resolve(readPage([10, 11])); await open;
+  const history = client.history('demo', '1'); history.error = 'Synthetic unconfirmed send'; const states: boolean[] = [];
+  const unsubscribe = client.store.subscribe(() => states.push(history.reading));
+  const reading = client.readVisible('demo', '1', 11); expect(states).toContain(true);
+  pending[1].result.reject(new Error('Synthetic failed read')); await reading;
+  expect(history.error).toBe('Synthetic unconfirmed send'); expect(history.readError).toContain('Synthetic failed read');
+  await client.readVisible('demo', '1', 11); expect(pending).toHaveLength(2);
+  const refresh = client.load('demo', '1'); pending[2].result.resolve(readPage([10, 11])); await refresh;
+  const retry = client.readVisible('demo', '1', 11); pending[3].result.resolve(readReceipt('1', 11, 89)); await retry;
+  expect(history.readError).toBe(''); expect(states.at(-1)).toBe(false); unsubscribe();
+});
