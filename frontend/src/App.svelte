@@ -10,6 +10,7 @@
   import TopicEditor from './TopicEditor.svelte';
   import ChatReadMenu from './ChatReadMenu.svelte';
   import LoginQr from './LoginQr.svelte';
+  import MediaPlayer from './MediaPlayer.svelte';
   import type { Topic } from './lib/generated/Topic';
   import { topicEditable } from './lib/topics';
   import { parentChat, conversation, conversationKey } from './lib/conversation';
@@ -143,6 +144,7 @@
       else if (topicTarget) topicTarget = null;
       else if (editTarget) editTarget = null;
       else if (deleteTarget) deleteTarget = null;
+      else if ($view.playback) { event.preventDefault(); client.player.close(); }
       else if (photo || $view.photoLoading) client.closePhoto();
       else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open], .chat-read-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open], .chat-read-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); }
       else if (credentialsOpen) { credentialsOpen = false; apiHash = ''; }
@@ -223,7 +225,7 @@
       {#key scope($view.account, $view.chat)}
         {@const ownerAccount = $view.account}
         {@const ownerChat = $view.chat}
-        <History {messages} hasOlder={history.hasOlder} hasNewer={history.hasNewer} anchor={history.anchor} position={history.position} readCursor={history.read?.cursor ?? 0} marked={history.read?.marked ?? false} readingEnabled={history.loaded && !history.loading && !history.paging && !history.reading && !accountState?.failed && step === 'authorized'} readVisible={(through) => void client.readVisible(ownerAccount, ownerChat, through)} loadNewer={() => client.loadNewer(ownerAccount, ownerChat)} jumpLatest={() => client.latest(ownerAccount, ownerChat)} paging={history.paging} loadOlder={() => client.load(ownerAccount, ownerChat, true)} {save} {preview} {reply} {remove} {edit} {pin} {react} {forward} {openLink} marking={history.marking} commonReactions={$view.commonReactions} canAct={!accountState?.failed && step === 'authorized'} canReply={canWrite} />
+        <History {messages} hasOlder={history.hasOlder} hasNewer={history.hasNewer} anchor={history.anchor} position={history.position} readCursor={history.read?.cursor ?? 0} marked={history.read?.marked ?? false} readingEnabled={history.loaded && !history.loading && !history.paging && !history.reading && !accountState?.failed && step === 'authorized'} readVisible={(through) => void client.readVisible(ownerAccount, ownerChat, through)} loadNewer={() => client.loadNewer(ownerAccount, ownerChat)} jumpLatest={() => client.latest(ownerAccount, ownerChat)} paging={history.paging} loadOlder={() => client.load(ownerAccount, ownerChat, true)} {save} {preview} play={(message) => void client.play(message)} {reply} {remove} {edit} {pin} {react} {forward} {openLink} marking={history.marking} commonReactions={$view.commonReactions} canAct={!accountState?.failed && step === 'authorized'} canReply={canWrite} />
       {/key}
       {#if history.reply}<div class="reply-draft"><span><strong>Ответ · {history.reply.sender}</strong><small>{history.reply.summary || history.reply.attachment || 'Сообщение'}</small></span><button on:click={() => client.replyTo(null)} aria-label="Отменить ответ">×</button></div>{/if}
       <div class="upload-draft" aria-label="Вложения черновика">
@@ -268,6 +270,13 @@
 {/if}
 {#if photo}
   <dialog use:dialog class="modal photo-modal" aria-label={photoName} on:cancel={() => client.closePhoto()}><header><strong>{photoName}</strong><button on:click={() => client.closePhoto()} aria-label="Закрыть фото">×</button></header><img src={photo} alt={photoName} on:error={() => notice('Предпросмотр устарел. Откройте фото заново.')} /></dialog>
+{/if}
+
+{#if $view.playback}
+  {#key $view.playback.request}
+    {@const playing = $view.playback}
+    <MediaPlayer view={playing} close={() => client.player.close()} retry={(whole) => void client.play(playing.message, whole)} save={() => void save(playing.message)} />
+  {/key}
 {/if}
 
 {#if deleteTarget}

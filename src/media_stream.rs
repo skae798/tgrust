@@ -83,26 +83,66 @@ impl StreamSource {
 
     pub fn input(&self, runtime: Handle) -> gio::InputStream {
         use glib::subclass::prelude::ObjectSubclassIsExt;
-        self.data.start_prefetch(&runtime);
+        let reader = self.reader(runtime);
         let stream: MediaInput = glib::Object::new();
         stream
             .imp()
             .source
-            .set(InputSource {
-                data: self.data.clone(),
-                lifetime: self.data.lifetime.clone(),
-                runtime,
-            })
+            .set(reader)
             .ok()
             .expect("new input has no source");
         glib::prelude::Cast::upcast(stream)
     }
+    /// Independent-position async reader for native binary range protocols.
+    /// The same cache, prefetch and cancellation contract backs the GIO stream.
+    pub fn reader(&self, runtime: Handle) -> StreamReader {
+        self.data.start_prefetch(&runtime);
+        StreamReader {
+            data: self.data.clone(),
+            lifetime: self.data.lifetime.clone(),
+            runtime,
+        }
+    }
 }
 
-struct InputSource {
+pub struct StreamReader {
     data: Arc<Source>,
     lifetime: watch::Receiver<()>,
     runtime: Handle,
+}
+
+impl StreamReader {
+    pub fn size(&self) -> u64 {
+        self.data.size
+    }
+    pub async fn read_range(&self, offset: u64, count: usize) -> Result<Vec<u8>> {
+        ensure!(
+            offset <= self.size() && count <= 4 * 1024 * 1024,
+            "Неверный диапазон медиа"
+        );
+        ensure!(
+            !self.lifetime.has_changed().unwrap_or(true),
+            "Чтение медиа отменено"
+        );
+        let length = count.min((self.size() - offset) as usize);
+        let mut result = Vec::with_capacity(length);
+        while result.len() < length {
+            let cursor = offset + result.len() as u64;
+            let index = (cursor / self.data.block_size as u64) as i32;
+            let start = (cursor % self.data.block_size as u64) as usize;
+            self.data.read_at(index);
+            let mut lifetime = self.lifetime.clone();
+            let bytes = tokio::select! {
+                biased;
+                _ = lifetime.changed() => anyhow::bail!("Чтение медиа отменено"),
+                bytes = self.data.block(index) => bytes?,
+            };
+            ensure!(start < bytes.len(), "Неполный фрагмент медиа");
+            let take = (length - result.len()).min(bytes.len() - start);
+            result.extend_from_slice(&bytes[start..start + take]);
+        }
+        Ok(result)
+    }
 }
 
 impl Drop for Source {
@@ -329,7 +369,7 @@ mod input {
 
     #[derive(Default)]
     pub struct MediaInput {
-        pub(super) source: OnceLock<InputSource>,
+        pub(super) source: OnceLock<StreamReader>,
         position: AtomicU64,
     }
 
@@ -358,15 +398,14 @@ mod input {
                 .get()
                 .expect("stream initialized before playback");
             let offset = self.position.load(Ordering::Relaxed);
-            if buffer.is_empty() || offset >= source.data.size {
+            if buffer.is_empty() || offset >= source.size() {
                 return Ok(0);
             }
             if let Some(cancellable) = cancellable {
                 cancellable.set_error_if_cancelled()?;
             }
-            let index = (offset / source.data.block_size as u64) as i32;
             let start = (offset % source.data.block_size as u64) as usize;
-            source.data.read_at(index);
+            let length = buffer.len().min(source.data.block_size as usize - start);
             let mut lifetime = source.lifetime.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
             let handler = cancellable.and_then(|cancel| {
@@ -381,7 +420,7 @@ mod input {
                     biased;
                     _ = lifetime.changed() => Err(cancelled()),
                     _ = rx, if cancellable.is_some() => Err(cancelled()),
-                    block = source.data.block(index) => block.map_err(|error| {
+                    block = source.read_range(offset, length) => block.map_err(|error| {
                         glib::Error::new(gio::IOErrorEnum::Failed, &format!("{error:#}"))
                     }),
                 }
@@ -390,7 +429,7 @@ mod input {
                 cancellable.disconnect_cancelled(handler);
             }
             let data = data?;
-            let length = buffer.len().min(data.len() - start);
+            let length = data.len();
             self.position
                 .compare_exchange(
                     offset,
@@ -399,7 +438,7 @@ mod input {
                     Ordering::Relaxed,
                 )
                 .map_err(|_| cancelled())?;
-            buffer[..length].copy_from_slice(&data[start..start + length]);
+            buffer[..length].copy_from_slice(&data);
             Ok(length)
         }
     }
@@ -465,6 +504,31 @@ glib::wrapper! {
 mod tests {
     use super::*;
     use gio::prelude::*;
+
+    #[tokio::test]
+    async fn async_range_reader_crosses_blocks_seeks_and_cancels_without_fetching_all_media() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let size = 8 * 128 * 1024;
+        let source = StreamSource::new(size, PlayableMedia::Audio, move |index, block| {
+            let counted = counted.clone();
+            Box::pin(async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(Bytes::from(vec![index as u8; block as usize]))
+            })
+        })
+        .unwrap();
+        let reader = source.reader(Handle::current());
+        let bytes = reader.read_range(128 * 1024 - 2, 4).await.unwrap();
+        assert_eq!(bytes, [0, 0, 1, 1]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(reader.read_range(2, 4).await.unwrap(), [0; 4]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(reader.read_range(size + 1, 1).await.is_err());
+        assert!(reader.read_range(0, 4 * 1024 * 1024 + 1).await.is_err());
+        source.cancel();
+        assert!(reader.read_range(0, 1).await.is_err());
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

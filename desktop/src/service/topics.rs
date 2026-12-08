@@ -213,6 +213,18 @@ impl Service {
                 result
             }
         };
+        if let model::ForumWriteResult::Deleted(topic) = &result {
+            self.playback.clear_target(
+                &crate::uploads::Owner {
+                    account: key.into(),
+                    target: model::Conversation {
+                        chat: forum,
+                        topic: Some(*topic),
+                    },
+                },
+                None,
+            );
+        }
         Ok(api::Response::TopicWritten {
             account: key.into(),
             forum: forum.to_string(),

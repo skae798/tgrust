@@ -323,6 +323,13 @@ impl Service {
                 }
             }
         }
+        self.playback.clear_target(
+            &crate::uploads::Owner {
+                account: key.into(),
+                target,
+            },
+            Some(id),
+        );
         Ok(api::Response::Deleted {
             account: key.into(),
             chat: target.into(),
