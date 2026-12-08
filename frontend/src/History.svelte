@@ -3,6 +3,8 @@
   import { get } from 'svelte/store';
   import { tick, onMount, onDestroy } from 'svelte';
   import MessageText from './MessageText.svelte';
+  import Waveform from './Waveform.svelte';
+  import { mediaTitle, mediaTime } from './lib/audio';
   import type { Message } from './lib/generated/Message';
   export let messages: Message[] = [];
   export let hasOlder = false;
@@ -150,6 +152,9 @@
             <p class="message-text" dir="auto"><MessageText text={message.text} spans={message.spans} links={message.links} identity={message.id} {openLink} /></p>
             {#if message.attachment}
               <div class="attachment"><span aria-hidden="true">↧</span><span>{message.attachment}</span></div>
+              {#if message.audio && !message.ephemeral && !message.spoiler}
+                <div class="audio-details" dir="auto"><strong>{mediaTitle(message)}</strong>{#if message.audio.performer}<span class="audio-performer">{message.audio.performer}</span>{/if}{#if message.audio.duration !== null}<span>{mediaTime(message.audio.duration)}</span>{/if}{#if message.playback === 'voice' && message.audio.waveform.length}<Waveform values={message.audio.waveform} />{/if}</div>
+              {/if}
               <div class="message-actions">
                 {#if message.playback && !message.ephemeral}<button class="open-playback" on:click={() => play(message)}>{message.spoiler ? 'Показать скрытое медиа' : message.playback === 'video' ? 'Открыть видео' : message.playback === 'voice' ? 'Воспроизвести голосовое' : 'Воспроизвести аудио'}</button>{/if}
                 {#if message.photo}<button on:click={() => preview(message)}>{message.spoiler ? 'Показать скрытое фото' : 'Открыть фото'}</button>{/if}

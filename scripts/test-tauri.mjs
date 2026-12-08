@@ -446,13 +446,16 @@ try {
   // Real demux/decoding/seek through the native loopback binary transport.
   await click('.back-button');
   await script('[...document.querySelectorAll(".chat-button")].find(n=>n.querySelector("strong")?.textContent==="Демомедиа").click();');
-  await until(() => script('return document.querySelectorAll(".open-playback").length===5 && !document.querySelector(".progress-line");'), 'Playback demo messages unavailable');
+  await until(() => script('return document.querySelectorAll(".open-playback").length===6 && !document.querySelector(".progress-line");'), 'Playback demo messages unavailable');
   const frame = () => script('const v=document.querySelector("video");if(!v || v.readyState<2 || !v.videoWidth) return null; const c=document.createElement("canvas");c.width=160;c.height=90;const x=c.getContext("2d");x.drawImage(v,0,0,160,90);const d=x.getImageData(0,0,160,90).data;let h=0;for(let i=0;i<d.length;i+=4)h=(Math.imul(h,31)+d[i]+d[i+1]*3+d[i+2]*7)|0;return h;');
-  for (const [id, kind] of [[1, 'audio'], [2, 'video'], [3, 'audio'], [4, 'video'], [5, 'audio']]) {
+  for (const [id, kind] of [[1, 'audio'], [2, 'video'], [3, 'audio'], [4, 'video'], [5, 'audio'], [6, 'video']]) {
     await script('document.querySelector(arguments[0]).focus();', [`.message[data-message-id="${id}"] .open-playback`]);
     await click(`.message[data-message-id="${id}"] .open-playback`);
     await until(() => script('const m=document.querySelector(".media-modal audio, .media-modal video");return m && m.duration>1 && !document.querySelector(".playback-toggle").disabled;'), `Media metadata did not load for ${id}`);
     assert.equal(await script('return document.querySelector(".media-modal audio, .media-modal video").tagName.toLowerCase();'), kind);
+    if (id === 1) assert.equal(await script('return document.querySelector("#media-title").textContent === "Пробный тон" && document.querySelector(".media-modal .audio-performer").textContent === "Демозапись";'), true, 'Audio metadata was lost');
+    if (id === 5) assert.equal(await script('return document.querySelector("#media-title").textContent === "<b>Синтетический тон</b>" && !document.querySelector("#media-title b, .audio-performer script");'), true, 'Untrusted audio metadata was interpreted as markup');
+    if (id === 3) assert.equal(await script('return document.querySelectorAll(".media-modal .voice-waveform rect").length === 48 && document.querySelector("#media-title").textContent === "Голосовое сообщение";'), true, 'Voice waveform was lost');
     let uri = await script('return document.querySelector(".media-modal audio, .media-modal video").src;');
     const range = await fetch(uri, { headers: { Range: 'bytes=8-23' }, signal: AbortSignal.timeout(5000) });
     assert.equal(range.status, 206); assert.equal((await range.arrayBuffer()).byteLength, 16); assert(range.headers.get('content-range')?.startsWith('bytes 8-23/'));
@@ -467,7 +470,24 @@ try {
     if (kind === 'video') await until(async () => { const pixels = await frame(); return pixels !== null && pixels !== initialFrame; }, 'Video pixels did not change after a forward seek');
     await script('const slider=document.querySelector(".playback-seek");slider.value="0.5";slider.dispatchEvent(new Event("input",{bubbles:true}));');
     await until(() => script('const m=document.querySelector(".media-modal audio, .media-modal video");return !m.seeking && m.currentTime<0.7;'), `Backward seek failed for ${id}`);
+    if (id === 3) {
+      await script('document.querySelector(".playback-seek").focus();');
+      await keys('\uE014');
+      await until(()=>script('return !document.querySelector("audio").seeking && document.querySelector("audio").currentTime > .55 && document.querySelector(".wave-seek").matches(":focus-within") && document.querySelectorAll(".media-modal .voice-waveform .played").length > 0;'), 'Voice waveform keyboard seek/progress failed');
+      await keys('\uE011');
+      await until(()=>script('return !document.querySelector("audio").seeking && document.querySelector("audio").currentTime < .15;'), 'Voice Home seek failed');
+      const slider = await command('POST', `/session/${session}/element`, {using:'css selector',value:'.playback-seek'});
+      await command('POST', `/session/${session}/element/${slider['element-6066-11e4-a52e-4f735466cecf']}/click`, {});
+      await until(()=>script('const a=document.querySelector("audio");return !a.seeking && a.paused && a.currentTime > a.duration*.35 && a.currentTime < a.duration*.65 && document.querySelectorAll(".media-modal .voice-waveform .played").length > 16;'), 'Voice waveform pointer seek failed');
+    }
+    if (id === 4) await script('const c=document.createElement("canvas"); c.width=18;c.height=32; const x=c.getContext("2d");x.translate(0,32);x.rotate(-Math.PI/2);x.drawImage(document.querySelector("video"),0,0,32,18); window.__rotatedReference=Array.from(x.getImageData(0,0,18,32).data);');
+    if (id === 6) {
+      await until(()=>script('const v=document.querySelector("video");const c=document.createElement("canvas");c.width=18;c.height=32;const x=c.getContext("2d");x.drawImage(v,0,0,18,32);const p=x.getImageData(0,0,18,32).data;let error=0;for(let i=0;i<p.length;i++) error+=Math.abs(p[i]-window.__rotatedReference[i]);window.__rotationError=error/p.length;return v.videoWidth===180 && v.videoHeight===320 && window.__rotationError<12;'), 'Display matrix did not rotate the decoded pixels');
+      assert.equal(await script('const v=document.querySelector("video"),r=v.getBoundingClientRect();return Math.abs(r.width/r.height-180/320)<.01 && r.right<=innerWidth && r.height<=innerHeight*.61;'), true, 'Portrait video was distorted or clipped');
+    }
     assert.equal(await script('return document.documentElement.scrollWidth > innerWidth;'), false, 'Media controls overflow the narrow window');
+    await script('window.__mediaPainted=false;requestAnimationFrame(()=>requestAnimationFrame(()=>window.__mediaPainted=true));');
+    await until(()=>script('return window.__mediaPainted;'), 'Media controls were not painted');
     await screenshot(`tauri-playback-${id}.png`);
     if (kind === 'video') assert.notEqual(await frame(), null, 'Video did not provide decoded pixels');
     if (id === 2) {
@@ -488,7 +508,7 @@ try {
     if (id === 1) assert.equal(await script('return document.activeElement?.matches(".open-playback") && document.activeElement.closest(".message")?.dataset.messageId==="1" && document.querySelector(".conversation-header h2").textContent==="Демомедиа";'), true, 'Escape lost the playback opener or chat');
     await until(async () => (await fetch(uri)).status === 410, 'Closed playback capability remained readable');
   }
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

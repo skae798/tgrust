@@ -44,10 +44,16 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 .media-modal { width: min(900px, calc(100vw - 2rem)); }
 .media-modal header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .media-modal h2 { overflow-wrap: anywhere; font-size: 1.1rem; }
-.media-modal video { display: block; width: 100%; max-height: 60vh; background: black; }
+.media-modal video { display: block; width: auto; height: auto; max-width: 100%; max-height: 60vh; margin-inline: auto; object-fit: contain; background: black; }
 .playback-controls { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; margin: 1rem 0; }
 .playback-controls label { font-size: .8rem; }
 .playback-controls input { display: block; width: 100%; }
 .seek-label { flex: 1 1 180px; }
 .volume-label { flex: 0 1 100px; }
 .playback-time { font-variant-numeric: tabular-nums; }
+
+.audio-details { display: flex; flex-direction: column; gap: .25rem; margin-block: .5rem; }
+.audio-performer { color: var(--muted); overflow-wrap: anywhere; }
+.wave-seek { display: block; position: relative; margin-block: .3rem; border-radius: .3rem; }
+.wave-seek input { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.wave-seek:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }

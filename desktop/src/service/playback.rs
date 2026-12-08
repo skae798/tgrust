@@ -29,8 +29,18 @@ impl Service {
             .clone();
         audio.id = 5;
         audio.attachment = Some("demo-aac.m4a".into());
+        audio.audio = Some(model::AudioInfo {
+            title: Some("<b>Синтетический тон</b>".into()),
+            performer: Some("Вымышленный <script>исполнитель</script>".into()),
+            duration: Some(4),
+            waveform: Vec::new(),
+        });
+        let mut rotated = video.clone();
+        rotated.id = 6;
+        rotated.attachment = Some("demo-rotated.mp4".into());
         history.insert(4, video);
         history.insert(5, audio);
+        history.insert(6, rotated);
         Ok(api::Response::Done)
     }
     pub async fn prepare_playback(
@@ -78,6 +88,15 @@ impl Service {
                                 preparation.progress.clone(),
                                 whole,
                                 include_bytes!("../../../data/demo-h264.mp4"),
+                            )
+                            .await?
+                        }
+                        Some("demo-rotated.mp4") => {
+                            demo::playback_bytes(
+                                kind,
+                                preparation.progress.clone(),
+                                whole,
+                                include_bytes!("../../../data/demo-rotated.mp4"),
                             )
                             .await?
                         }
@@ -298,6 +317,10 @@ mod tests {
         for (id, bytes) in [
             (4, include_bytes!("../../../data/demo-h264.mp4").as_slice()),
             (5, include_bytes!("../../../data/demo-aac.m4a").as_slice()),
+            (
+                6,
+                include_bytes!("../../../data/demo-rotated.mp4").as_slice(),
+            ),
         ] {
             let chosen = directory.path().join(format!("chosen-{id}.bin"));
             service.save("demo", 5, id, chosen.clone()).await.unwrap();

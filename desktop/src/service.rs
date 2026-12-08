@@ -796,6 +796,7 @@ fn demo_attachment(name: &str) -> Option<Vec<u8>> {
         "demo-video.webm" => Some(include_bytes!("../../data/demo-video.webm").to_vec()),
         "demo-voice.ogg" => Some(include_bytes!("../../data/demo-voice.ogg").to_vec()),
         "demo-h264.mp4" => Some(include_bytes!("../../data/demo-h264.mp4").to_vec()),
+        "demo-rotated.mp4" => Some(include_bytes!("../../data/demo-rotated.mp4").to_vec()),
         "demo-aac.m4a" => Some(include_bytes!("../../data/demo-aac.m4a").to_vec()),
         name if name.starts_with("sticker-") && name.ends_with(".webp") => {
             Some(include_bytes!("../../data/demo-sticker.webp").to_vec())

@@ -10,7 +10,7 @@ import type { Message } from './generated/Message';
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 // Drain the transport codec and follow-up command continuations without advancing timers.
 async function microtasks() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, playback: null, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, playback: null, audio: null, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history_window' }> => ({ kind: 'history_window', account: 'demo', chat: target(chat), messages: ids.map((id) => message(id)), has_older: older, has_newer: false, anchor: null, read: { revision: '1', cursor: 0, unread: 0, marked: false }, topic_state: null });
 class ManualScheduler implements Scheduler {
   next = 0;

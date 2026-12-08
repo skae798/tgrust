@@ -10,3 +10,6 @@ ffmpeg -v error -n -f lavfi -i testsrc2=size=320x180:rate=24:duration=4 \
     -movflags +faststart -shortest "$output/demo-h264.mp4"
 ffmpeg -v error -n -f lavfi -i sine=frequency=660:sample_rate=48000:duration=4 \
     -c:a aac -b:a 48k -movflags +faststart "$output/demo-aac.m4a"
+# Keep encoded samples identical; only change the container display matrix.
+ffmpeg -v error -n -display_rotation:v:0 90 -i "$output/demo-h264.mp4" \
+    -c copy -movflags +faststart "$output/demo-rotated.mp4"
