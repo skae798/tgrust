@@ -8,6 +8,7 @@
   import History from './History.svelte';
   import Topics from './Topics.svelte';
   import TopicEditor from './TopicEditor.svelte';
+  import ChatReadMenu from './ChatReadMenu.svelte';
   import type { Topic } from './lib/generated/Topic';
   import { topicEditable } from './lib/topics';
   import { parentChat, conversation, conversationKey } from './lib/conversation';
@@ -16,6 +17,7 @@
   const client = new Client(native);
   const view = client.store;
   let query = '';
+  let readTarget: { account: string; chat: string; title: string; forum: boolean; through: number } | null = null;
   let topicTarget: { account: string; forum: string; original: Topic | null } | null = null;
   let archive = false;
   let loginValue = '';
@@ -53,7 +55,7 @@
   $: step = accountState?.step;
   $: authVisible = !!step && step !== 'authorized' && !accountsView;
   $: currentRealm = scope($view.account, String(accountState?.realm ?? 0));
-  $: if (modalRealm !== currentRealm) { modalRealm = currentRealm; editTarget = null; deleteTarget = null; topicTarget = null; loginValue = ''; accountsView = false; }
+  $: if (modalRealm !== currentRealm) { modalRealm = currentRealm; editTarget = null; deleteTarget = null; topicTarget = null; readTarget = null; loginValue = ''; accountsView = false; }
   $: canWrite = !!chat?.can_write && (!chat.forum || (!!history?.topic && !history.topic.closed)) && !accountState?.failed;
 
   function notice(text: string) {
@@ -62,6 +64,8 @@
   }
   async function chooseTopic(id: number) { await client.selectTopic(id); await tick(); composer?.focus(); }
   async function back() { await client.back(); await tick(); if (client.value.chat) document.querySelector<HTMLButtonElement>('.topic-button')?.focus(); else sidebar?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus(); }
+  function confirmReadAll() { if (chat) readTarget = { account: $view.account, chat: chat.id, title: chat.title, forum: chat.forum, through: chat.last_message_id }; }
+  async function readAll() { const target = readTarget; if (!target) return; if (await client.markUnread(target.account, target.chat, false, target.through)) { if (readTarget === target) readTarget = null; } }
   function editTopic(topic: Topic | null) { if (chat) { const state = client.forum($view.account, chat.id); state.error = ''; topicTarget = { account: $view.account, forum: chat.id, original: topic ? { ...topic } : null }; client.notify(); } }
   function forwardDestination(id: string) {
     const draft = $view.forward; if (!draft) return;
@@ -134,11 +138,12 @@
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
       if ($view.forward) client.closeForward();
+      else if (readTarget) readTarget = null;
       else if (topicTarget) topicTarget = null;
       else if (editTarget) editTarget = null;
       else if (deleteTarget) deleteTarget = null;
       else if (photo || $view.photoLoading) client.closePhoto();
-      else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); }
+      else if (document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open], .chat-read-menu[open]')) { const menu = document.querySelector<HTMLDetailsElement>('.attach-menu[open], .message-menu[open], .chat-read-menu[open]')!; menu.open = false; menu.querySelector<HTMLElement>('summary')?.focus(); event.preventDefault(); }
       else if (credentialsOpen) { credentialsOpen = false; apiHash = ''; }
       else if ($view.chat) void back();
     }
@@ -196,7 +201,7 @@
         <button class="chat-button" on:keydown={chatKeys} class:selected={item.id === parentChat($view.chat)} aria-current={item.id === parentChat($view.chat) ? 'true' : undefined} on:click={() => chooseChat(item.id)}>
           <span class="avatar" aria-hidden="true">{item.title.slice(0, 1)}</span>
           <span class="chat-copy"><strong>{item.title}</strong><span>{item.preview || 'Нет сообщений'}</span></span>
-          {#if item.unread > 0}<span class="unread" aria-label={`${item.unread} непрочитанных`}>{item.unread}</span>{/if}
+          {#if item.unread > 0 || item.unread_mark}<span class="unread" aria-label={[item.unread > 0 ? `${item.unread} непрочитанных` : '', item.unread_mark ? 'Отмечено непрочитанным' : ''].filter(Boolean).join(' · ')}>{item.unread || '•'}</span>{/if}
         </button>
       {/each}
       {#if !chats.length && step === 'authorized' && !$view.connecting}<p class="empty-hint">{query ? 'Чаты не найдены. Измените запрос.' : 'В этом списке пока нет чатов.'}</p>{/if}
@@ -207,14 +212,16 @@
     {#if $view.error}<div role="alert" class="error-banner"><span>{$view.error}</span><button on:click={() => $view.account ? client.reconnect() : retryStart()}>Повторить</button></div>{/if}
     {#if $view.connecting}<div role="status" class="progress-line">Подключение…</div>{/if}
     {#if chat && forumRoot && topics}
-      <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={back}>‹</button><span class="avatar small" aria-hidden="true">#</span><div><h2>{chat.title}</h2><p>Форум · выберите тему</p></div>{#if topics.permissions?.create}<button class="new-topic" disabled={topics.writing} on:click={() => editTopic(null)}>Новая тема</button>{/if}<button class="refresh" on:click={() => client.loadTopics($view.account, chat.id)} disabled={topics.loading} aria-label="Обновить темы" title="Обновить темы">↻</button></header>
+      <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={back}>‹</button><span class="avatar small" aria-hidden="true">#</span><div><h2>{chat.title}</h2><p>Форум · выберите тему</p></div>{#if topics.permissions?.create}<button class="new-topic" disabled={topics.writing} on:click={() => editTopic(null)}>Новая тема</button>{/if}<button class="refresh" on:click={() => client.loadTopics($view.account, chat.id)} disabled={topics.loading} aria-label="Обновить темы" title="Обновить темы">↻</button><ChatReadMenu disabled={!!accountState?.failed || $view.connecting} unread={chat.unread > 0 || chat.unread_mark} mark={() => void client.markUnread($view.account, chat.id, true)} all={confirmReadAll} /></header>
       <Topics state={topics} edit={editTopic} select={(id) => void chooseTopic(id)} more={() => void client.loadTopics($view.account, chat.id, true)} retry={() => void client.loadTopics($view.account, chat.id)} />
     {:else if chat && history}
-      <header class="conversation-header"><button class="back-button" class:topic-back={chat.forum} aria-label={chat.forum ? 'К списку тем' : 'К списку чатов'} on:click={back}>‹</button><span class="avatar small" aria-hidden="true">{chat.title.slice(0, 1)}</span><div><h2>{history.topic?.title ?? chat.title}</h2><p>{chat.forum ? `${chat.title}${history.topic?.closed ? ' · Тема закрыта' : ''}` : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button>{#if history.topic && topicEditable(topics?.permissions ?? null, history.topic)}<button aria-label="Управлять темой" title="Управление темой" on:click={() => editTopic(history!.topic)}>⋯</button>{/if}</header>
+      <header class="conversation-header"><button class="back-button" class:topic-back={chat.forum} aria-label={chat.forum ? 'К списку тем' : 'К списку чатов'} on:click={back}>‹</button><span class="avatar small" aria-hidden="true">{chat.title.slice(0, 1)}</span><div><h2>{history.topic?.title ?? chat.title}</h2><p>{chat.forum ? `${chat.title}${history.topic?.closed ? ' · Тема закрыта' : ''}` : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button>{#if history.topic && topicEditable(topics?.permissions ?? null, history.topic)}<button aria-label="Управлять темой" title="Управление темой" on:click={() => editTopic(history!.topic)}>⋯</button>{/if}<ChatReadMenu disabled={!!accountState?.failed || $view.connecting} unread={chat.unread > 0 || chat.unread_mark} mark={() => void client.markUnread($view.account, chat.id, true)} all={confirmReadAll} /></header>
       {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
       {#if history.loading}<div class="progress-line" role="status">Загрузка истории…</div>{/if}
       {#key scope($view.account, $view.chat)}
-        <History {messages} hasOlder={history.hasOlder} paging={history.paging} loadOlder={() => client.load($view.account, $view.chat, true)} {save} {preview} {reply} {remove} {edit} {pin} {react} {forward} {openLink} marking={history.marking} commonReactions={$view.commonReactions} canAct={!accountState?.failed && step === 'authorized'} canReply={canWrite} />
+        {@const ownerAccount = $view.account}
+        {@const ownerChat = $view.chat}
+        <History {messages} hasOlder={history.hasOlder} hasNewer={history.hasNewer} anchor={history.anchor} position={history.position} readCursor={history.read?.cursor ?? 0} marked={history.read?.marked ?? false} readingEnabled={history.loaded && !history.loading && !history.paging && !accountState?.failed && step === 'authorized'} readVisible={(through) => void client.readVisible(ownerAccount, ownerChat, through)} loadNewer={() => client.loadNewer(ownerAccount, ownerChat)} jumpLatest={() => client.latest(ownerAccount, ownerChat)} paging={history.paging} loadOlder={() => client.load(ownerAccount, ownerChat, true)} {save} {preview} {reply} {remove} {edit} {pin} {react} {forward} {openLink} marking={history.marking} commonReactions={$view.commonReactions} canAct={!accountState?.failed && step === 'authorized'} canReply={canWrite} />
       {/key}
       {#if history.reply}<div class="reply-draft"><span><strong>Ответ · {history.reply.sender}</strong><small>{history.reply.summary || history.reply.attachment || 'Сообщение'}</small></span><button on:click={() => client.replyTo(null)} aria-label="Отменить ответ">×</button></div>{/if}
       <div class="upload-draft" aria-label="Вложения черновика">
@@ -261,3 +268,5 @@
 {/if}
 
 {#if topicTarget}{#key JSON.stringify([topicTarget.account, topicTarget.forum, topicTarget.original?.id ?? null])}<TopicEditor {client} account={topicTarget.account} forum={topicTarget.forum} original={topicTarget.original} close={() => topicTarget = null} />{/key}{/if}
+
+{#if readTarget}<dialog use:dialog class="modal" aria-labelledby="read-all-title" on:cancel={() => readTarget = null}><h2 id="read-all-title">Прочитать весь чат?</h2><p>Все известные сообщения в «{readTarget.title}»{readTarget.forum ? ', включая все темы форума,' : ''} будут отмечены прочитанными.</p><div class="dialog-actions"><button on:click={() => readTarget = null}>Отмена</button><button class="primary" on:click={readAll}>Отметить прочитанным</button></div></dialog>{/if}

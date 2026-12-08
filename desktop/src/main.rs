@@ -38,6 +38,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
         Request::OpenLink { uri } => links::open(uri, state.demo).await,
         Request::DemoDisconnect { account } => state.demo_disconnect(&account).await,
         Request::DemoExpire { account } => state.demo_expire(&account).await,
+        Request::DemoUnread { account } => state.demo_unread(&account).await,
         Request::Connect { account } => state.connect(&account).await,
         Request::AddAccount => state.add_account().await,
         Request::SaveCredentials { api_id, api_hash } => {
@@ -63,6 +64,42 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             forum,
             write,
         } => state.write_topic(&account, chat_id(&forum)?, write).await,
+        Request::HistoryWindow {
+            account,
+            chat,
+            query,
+        } => {
+            state
+                .history_window(&account, model_target(&chat)?, query)
+                .await
+        }
+        Request::ReadVisible {
+            account,
+            chat,
+            through,
+            revision,
+            clear_mark,
+        } => {
+            state
+                .read_visible(
+                    &account,
+                    model_target(&chat)?,
+                    through,
+                    revision,
+                    clear_mark,
+                )
+                .await
+        }
+        Request::MarkUnread {
+            account,
+            dialog,
+            unread,
+            through,
+        } => {
+            state
+                .mark_unread(&account, chat_id(&dialog)?, unread, through)
+                .await
+        }
         Request::History {
             account,
             chat,

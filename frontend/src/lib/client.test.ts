@@ -11,7 +11,7 @@ function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: 
 // Drain the transport codec and follow-up command continuations without advancing timers.
 async function microtasks() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
-const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history' }> => ({ kind: 'history', account: 'demo', chat: target(chat), messages: ids.map((id) => message(id)), has_older: older, revision: '0', topic_state: null });
+const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history_window' }> => ({ kind: 'history_window', account: 'demo', chat: target(chat), messages: ids.map((id) => message(id)), has_older: older, has_newer: false, anchor: null, read: { revision: '1', cursor: 0, unread: 0, marked: false }, topic_state: null });
 class ManualScheduler implements Scheduler {
   next = 0;
   jobs = new Map<number, { work: () => Promise<void>; delay: number }>();
@@ -287,7 +287,7 @@ describe('formatted drafts and acknowledged edits', () => {
 
 
 const connection = (id: string, step: 'authorized' | 'phone' = 'authorized'): Response => ({ kind: 'connection', account: 'demo', connection: id, step });
-const chatsResponse: Response = { kind: 'chats', account: 'demo', chats: [{ id: '1', title: 'Synthetic', preview: '', unread: 0, archived: false, can_write: true, forum: false, pinned: false }] };
+const chatsResponse: Response = { kind: 'chats', account: 'demo', chats: [{ id: '1', title: 'Synthetic', preview: '', unread: 0, unread_mark: false, last_message_id: 0, archived: false, can_write: true, forum: false, pinned: false }] };
 const failure = (id: string) => ({ account: 'demo', connection: id, failed: true, reconnecting: false, revision: '0', error: 'synthetic disconnect' });
 
 describe('connection generations and bounded automatic retries', () => {
@@ -468,7 +468,7 @@ describe('scoped forwarding and uncertain retries', () => {
 
 const topic = (id: number, closed = false) => ({ id, title: `Synthetic topic ${id}`, unread: 0, closed, hidden: false, pinned: id === 1, mine: false });
 const topicPage = (ids: number[], next: Extract<Response, { kind: 'topics' }>['next'] = null): Extract<Response, { kind: 'topics' }> => ({ kind: 'topics', account: 'demo', forum: '5', cursor: null, topics: ids.map((id) => topic(id)), next, permissions: { create: true, manage: true, delete_messages: true } });
-const topicHistory = (key: string, ids: number[]): Extract<Response, { kind: 'history' }> => ({ ...page(key, ids), topic_state: topic(target(key).topic!), messages: ids.map((id) => ({ ...message(id), topic: target(key).topic })) });
+const topicHistory = (key: string, ids: number[]): Extract<Response, { kind: 'history_window' }> => ({ ...page(key, ids), topic_state: topic(target(key).topic!), messages: ids.map((id) => ({ ...message(id), topic: target(key).topic })) });
 
 describe('forum conversation ownership', () => {
   it('opens a topic list with explicit General and routes late histories and drafts to distinct topics', async () => {
@@ -476,7 +476,7 @@ describe('forum conversation ownership', () => {
     const root = client.selectChat('5'); expect(pending[0].request.kind).toBe('topics'); pending[0].result.resolve(topicPage([1, 100, 200])); await root;
     const general = client.selectTopic(1); client.setDraft('General draft');
     const other = client.selectChat('5:100'); client.setDraft('Other draft');
-    expect(pending[1].request).toEqual({ kind: 'history', account: 'demo', chat: target('5:1'), before: null });
+    expect(pending[1].request).toEqual({ kind: 'history_window', account: 'demo', chat: target('5:1'), query: { kind: 'open' } });
     pending[2].result.resolve(topicHistory('5:100', [1001])); await other;
     pending[1].result.resolve(topicHistory('5:1', [1002])); await general;
     expect(client.value.chat).toBe('5:100'); expect(client.history('demo', '5:100').draft).toBe('Other draft');
@@ -617,4 +617,96 @@ it('keeps a confirmed close through a late history page, then accepts a later fr
   expect(history.messages.has(101)).toBe(true); expect(history.topic?.closed).toBe(true);
   const fresh = client.load('demo', '5:100'); pending[2].result.resolve(topicHistory('5:100', [101])); await fresh;
   expect(history.topic?.closed).toBe(false);
+});
+
+const readPage = (ids: number[], more = false): Extract<Response, { kind: 'history_window' }> => ({ ...page('1', ids), has_newer: more, anchor: 10, read: { revision: '1', cursor: 10, unread: 90, marked: false } });
+const readReceipt = (revision: string, cursor: number, unread: number, marked = false): Extract<Response, { kind: 'read_updated' }> => ({ kind: 'read_updated', account: 'demo', chat: target('1'), read: { revision, cursor, unread, marked }, accepted: true, dialog_unread: unread, marked });
+describe('unread windows and visible receipt ownership', () => {
+  it('opens at the unread boundary without an implicit receipt and preserves forward-page continuity when sending', async () => {
+    const { client, pending } = setup(); const opening = client.selectChat('1');
+    expect(pending[0].request).toEqual({ kind: 'history_window', account: 'demo', chat: target('1'), query: { kind: 'open' } });
+    pending[0].result.resolve(readPage(Array.from({ length: 60 }, (_, i) => i + 1), true)); await opening;
+    expect(pending).toHaveLength(1); expect(client.history('demo', '1').anchor).toBe(10);
+    client.setDraft('Synthetic outgoing beyond the gap'); const send = client.send();
+    pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [{ ...message(10001), outgoing: true }] }); await send;
+    const history = client.history('demo', '1'); expect(history.messages.has(10001)).toBe(false); expect(history.pendingTail.has(10001)).toBe(true);
+    const next = client.loadNewer('demo', '1'); expect(pending[2].request).toMatchObject({ kind: 'history_window', query: { kind: 'after', after: 60 } });
+    pending[2].result.resolve({ ...readPage(Array.from({ length: 40 }, (_, i) => i + 61)), anchor: null }); await next;
+    expect(history.messages.size).toBe(100); expect(history.messages.has(10001)).toBe(false); expect(history.pendingTail.size).toBe(1); expect(history.hasNewer).toBe(true);
+    const final = client.loadNewer('demo', '1'); expect(pending[3].request).toMatchObject({ query: { kind: 'after', after: 100 } });
+    pending[3].result.resolve({ ...readPage([101, 102, 10001]), anchor: null }); await final;
+    expect(history.messages.has(10001)).toBe(true); expect(history.pendingTail.size).toBe(0); expect(history.hasNewer).toBe(false);
+  });
+  it('keeps refreshes within the loaded window and discards obsolete forward pages after an explicit jump', async () => {
+    const { client, pending } = setup(); const opening = client.selectChat('1'); pending[0].result.resolve(readPage([10, 11, 12], true)); await opening;
+    const refresh = client.load('demo', '1'); expect(pending[1].request).toMatchObject({ kind: 'history_window', query: { kind: 'refresh', after: 9, through: 12 } }); pending[1].result.resolve(readPage([10, 11, 12, 13], true)); await refresh;
+    const next = client.loadNewer('demo', '1'); const jump = client.latest('demo', '1'); expect(pending[3].request).toMatchObject({ query: { kind: 'latest' } });
+    pending[3].result.resolve({ ...page('1', [99, 100]), anchor: null }); await jump;
+    pending[2].result.resolve(readPage([14, 15], true)); await next;
+    expect([...client.history('demo', '1').messages.keys()]).toEqual([99, 100]); expect(client.history('demo', '1').hasNewer).toBe(false);
+  });
+  it('rejects outgoing/unowned ranges and binds an in-flight visible receipt to its original conversation', async () => {
+    const { client, pending } = setup(); const opening = client.selectChat('1'); pending[0].result.resolve(readPage([10, 11])); await opening;
+    const history = client.history('demo', '1'); history.messages.set(12, { ...message(12), outgoing: true });
+    await client.readVisible('demo', '1', 12); await client.readVisible('demo', '1', 13); await client.readVisible('demo-work', '1', 11); expect(pending).toHaveLength(1);
+    const receipt = client.readVisible('demo', '1', 11); await client.readVisible('demo', '1', 11); expect(pending).toHaveLength(2);
+    client.value.chat = '2'; pending[1].result.resolve(readReceipt('1', 11, 89)); await receipt;
+    expect(history.read?.cursor).toBe(11); expect(client.value.chat).toBe('2'); expect(client.history('demo', '2').read).toBeNull();
+  });
+  it('preserves a manual unread marker through an older visible receipt and resumes only on explicit reopening', async () => {
+    const { client, pending } = await forwardSetup(); const opening = client.selectChat('1'); pending[0].result.resolve(readPage([10, 11])); await opening;
+    const receipt = client.readVisible('demo', '1', 11); const marker = client.markUnread('demo', '1', true);
+    pending[2].result.resolve(readReceipt('2', 10, 90, true)); expect(await marker).toBe(true);
+    pending[1].result.resolve(readReceipt('1', 11, 89)); await receipt;
+    expect(client.value.accountStates.get('demo')?.chats.find((c) => c.id === '1')?.unread_mark).toBe(true);
+    await client.readVisible('demo', '1', 11); expect(pending).toHaveLength(3);
+    const reopened = client.selectChat('1'); pending[3].result.resolve({ ...readPage([10, 11]), read: { revision: '3', cursor: 10, unread: 90, marked: true } }); await reopened;
+    const clear = client.readVisible('demo', '1', 11); expect(pending[4].request).toMatchObject({ kind: 'read_visible', clear_mark: true, revision: '3' }); pending[4].result.resolve(readReceipt('3', 11, 89)); await clear;
+    expect(client.history('demo', '1').read?.marked).toBe(false);
+  });
+});
+
+it('reveals an acknowledged own send at the known tail while keeping a gapped unread window anchored', async () => {
+  const { client, pending } = setup(); const open = client.selectChat('1'); pending[0].result.resolve(readPage([10, 11], false)); await open;
+  const history = client.history('demo', '1'); const position = history.position; client.setDraft('Synthetic reply at the tail'); const send = client.send();
+  pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [{ ...message(10001), outgoing: true }] }); await send;
+  expect(history.position).toBeGreaterThan(position); expect(history.anchor).toBeNull();
+  history.hasNewer = true; history.anchor = 10; const anchored = history.position; client.setDraft('Synthetic send with unread gap'); const gap = client.send();
+  pending[2].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [{ ...message(10002), outgoing: true }] }); await gap;
+  expect(history.position).toBe(anchored); expect(history.anchor).toBe(10); expect(history.pendingTail.has(10002)).toBe(true);
+});
+
+it('preserves scroll positioning on a routine tail refresh and resets it only for an explicit jump', async () => {
+  const { client, pending } = setup(); const open = client.selectChat('1'); pending[0].result.resolve(page('1', [10, 11])); await open;
+  const history = client.history('demo', '1'); const position = history.position;
+  const refresh = client.load('demo', '1'); pending[1].result.resolve(page('1', [10, 11, 12])); await refresh; expect(history.position).toBe(position);
+  const jump = client.latest('demo', '1'); pending[2].result.resolve(page('1', [10, 11, 12])); await jump; expect(history.position).toBeGreaterThan(position);
+});
+
+it('keeps a known unread gap when an old tail page does not yet include a confirmed pending send', async () => {
+  const { client, pending } = setup(); const open = client.selectChat('1'); pending[0].result.resolve(readPage([10, 11], true)); await open;
+  client.setDraft('Synthetic send after snapshot'); const send = client.send(); pending[1].result.resolve({ kind: 'sent', account: 'demo', chat: target('1'), messages: [{ ...message(10001), outgoing: true }] }); await send;
+  const next = client.loadNewer('demo', '1'); pending[2].result.resolve(readPage([12, 13], false)); await next;
+  const history = client.history('demo', '1'); expect(history.hasNewer).toBe(true); expect(history.messages.has(10001)).toBe(false); expect(history.pendingTail.has(10001)).toBe(true);
+});
+
+it('accepts reset backend read revisions after reconnect and fences the old receipt and its cleanup', async () => {
+  const { client, pending } = await forwardSetup(); const open = client.selectChat('1'); pending[0].result.resolve({ ...readPage([10, 11]), read: { revision: '99', cursor: 10, unread: 2, marked: false } }); await open;
+  const old = client.readVisible('demo', '1', 11); const reconnect = client.connect('demo', true, true); pending[2].result.resolve(connection('2')); await microtasks(); pending[3].result.resolve(chatsResponse); await microtasks(); await microtasks();
+  pending[4].result.resolve({ ...readPage([10, 11]), read: { revision: '0', cursor: 10, unread: 2, marked: false } }); await reconnect;
+  const history = client.history('demo', '1'); expect(history.read?.revision).toBe('0');
+  const fresh = client.readVisible('demo', '1', 11); expect(pending[5].request).toMatchObject({ kind: 'read_visible', revision: '0' });
+  pending[1].result.resolve(readReceipt('99', 11, 0)); await old; expect(history.read?.revision).toBe('0'); expect(history.reading).toBe(true);
+  pending[5].result.resolve(readReceipt('0', 11, 1)); await fresh; expect(history.read?.cursor).toBe(11); expect(history.read?.revision).toBe('0');
+});
+
+it('preserves manual intent through reconnect while rejecting the old manual reply and cleanup', async () => {
+  const { client, pending } = await forwardSetup(); const open = client.selectChat('1'); pending[0].result.resolve({ ...readPage([10, 11]), read: { revision: '98', cursor: 10, unread: 2, marked: false } }); await open;
+  const old = client.markUnread('demo', '1', true); const reconnect = client.connect('demo', true, true); pending[2].result.resolve(connection('2')); await microtasks(); pending[3].result.resolve(chatsResponse); await microtasks(); await microtasks();
+  pending[4].result.resolve({ ...readPage([10, 11]), read: { revision: '0', cursor: 10, unread: 2, marked: false } }); await reconnect;
+  await client.readVisible('demo', '1', 11); expect(pending).toHaveLength(5);
+  const fresh = client.markUnread('demo', '1', true); expect(pending[5].request).toMatchObject({ kind: 'mark_unread' });
+  pending[1].result.resolve(readReceipt('99', 10, 2, true)); expect(await old).toBe(false); expect(client.history('demo', '1').read?.revision).toBe('0');
+  expect(await client.markUnread('demo', '1', true)).toBe(false); expect(pending).toHaveLength(6);
+  pending[5].result.resolve(readReceipt('1', 10, 2, true)); expect(await fresh).toBe(true); expect(client.history('demo', '1').read?.marked).toBe(true);
 });

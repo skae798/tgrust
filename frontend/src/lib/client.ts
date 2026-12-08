@@ -10,6 +10,8 @@ import type { FormattedText } from './generated/FormattedText';
 import { adjustSpans, normalizeSpans } from './text';
 import type { CoreEvent } from './generated/CoreEvent';
 import type { Topic } from './generated/Topic';
+import type { ReadState } from './generated/ReadState';
+import type { WindowQuery } from './generated/WindowQuery';
 import type { TopicCursor } from './generated/TopicCursor';
 import type { TopicPermissions } from './generated/TopicPermissions';
 import type { TopicWrite } from './generated/TopicWrite';
@@ -35,7 +37,15 @@ export interface History {
   topicVersion: number;
   topicChanges: Partial<Record<TopicField, { version: number; value: string | boolean }>>;
   messages: Map<number, Message>;
+  pendingTail: Map<number, Message>;
   hasOlder: boolean;
+  hasNewer: boolean;
+  loaded: boolean;
+  anchor: number | null;
+  position: number;
+  read: ReadState | null;
+  reading: boolean;
+  readGeneration: number;
   loading: boolean;
   paging: boolean;
   refresh: number;
@@ -97,6 +107,9 @@ export class Client {
   private cleanupHandle: unknown;
   private cleanup: Promise<void> | undefined;
   private releases = new Map<string, { account: string; chat: string; tokens: Set<string> }>();
+  private readVersions = new Map<string, bigint>();
+  private manualReads = new Set<string>();
+  private manualBusy = new Map<string, symbol>();
   private topicAttempts = new Map<string, { account: string; nonce: string }>();
   private forwardAttempts = new Map<string, { account: string; nonce: string; busy: boolean }>();
   private resyncing = false;
@@ -110,7 +123,7 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { topic: null, topicVersion: 0, topicChanges: {}, messages: new Map(), hasOlder: false, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
+      history = { topic: null, topicVersion: 0, topicChanges: {}, messages: new Map(), pendingTail: new Map(), hasOlder: false, hasNewer: false, loaded: false, anchor: null, position: 0, read: null, reading: false, readGeneration: 0, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
@@ -128,8 +141,10 @@ export class Client {
   private owns(account: string, chat: string, history: History) { return !this.disposed && this.value.histories.get(scope(account, chat)) === history; }
   private invalidateConnection(account: string) {
     if (this.value.account === account) this.closePhoto();
+    for (const map of [this.readVersions, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === account) map.delete(key);
     for (const [key, history] of this.value.histories) if (JSON.parse(key)[0] === account) {
       history.refresh++; history.loading = false; history.paging = false;
+      history.readGeneration++; history.read = null; history.reading = false;
       history.uploadGeneration++; history.preparing = false; history.preparation = undefined;
     }
     for (const [key, state] of this.value.forums) if (JSON.parse(key)[0] === account) { state.generation++; state.loading = false; state.paging = false; }
@@ -143,6 +158,7 @@ export class Client {
     if (state.step === 'authorized' && response.step !== 'authorized') {
       state.realm++; state.chats = [];
       if (this.value.forward?.account === response.account) this.closeForward();
+      for (const map of [this.readVersions, this.manualReads, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === response.account) map.delete(key);
       for (const [key, entry] of this.topicAttempts) if (entry.account === response.account) this.topicAttempts.delete(key);
       for (const [key, entry] of this.forwardAttempts) if (entry.account === response.account) this.forwardAttempts.delete(key);
       for (const [key, entry] of this.releases) if (entry.account === response.account) this.releases.delete(key);
@@ -226,7 +242,8 @@ export class Client {
   async selectChat(chat: string) {
     this.closePhoto();
     this.value.chat = chat; this.notify();
-    await this.openConversation(this.value.account, chat);
+    this.manualReads.delete(scope(this.value.account, parentChat(chat)));
+    await this.openConversation(this.value.account, chat, true);
   }
   forum(account: string, chat: string): TopicList {
     const key = scope(account, parentChat(chat)); let state = this.value.forums.get(key);
@@ -234,15 +251,15 @@ export class Client {
     return state;
   }
   isForumRoot(account: string, key: string) { return !!key && conversation(key).topic === null && !!this.account(account).chats.find((chat) => chat.id === key)?.forum; }
-  private async openConversation(account: string, key: string) {
+  private async openConversation(account: string, key: string, explicit = false) {
     if (this.isForumRoot(account, key)) await this.loadTopics(account, key);
-    else await this.load(account, key);
+    else await this.load(account, key, false, explicit ? { kind: 'open' } : undefined);
   }
   async selectTopic(topic: number) {
     const { account, chat } = this.value; const parent = parentChat(chat); const metadata = this.forum(account, parent).items.get(topic);
     if (!metadata) return;
     const key = conversationKey({ chat: parent, topic }); this.closePhoto(); this.value.chat = key;
-    this.history(account,key).topic = metadata; this.notify(); await this.load(account,key);
+    this.history(account,key).topic = metadata; this.manualReads.delete(scope(account, parent)); this.notify(); await this.load(account,key,false,{ kind: 'open' });
   }
   async back() {
     this.closePhoto();
@@ -333,25 +350,32 @@ export class Client {
     } catch (error) { if (owns()) state.error = `Изменение не подтверждено. Обновите список перед повтором. ${String(error)}`; return null; }
     finally { state.writing = false; this.notify(); }
   }
-  async load(account: string, chat: string, older = false) {
+  async loadNewer(account: string, chat: string) {
     const history = this.history(account, chat);
-    if (older && (history.paging || !history.hasOlder || history.loading)) return;
-    const before = older ? Math.min(...history.messages.keys()) : null;
-    const generation = older ? history.refresh : ++history.refresh;
+    if (!history.hasNewer || !history.messages.size) return;
+    await this.load(account, chat, false, { kind: 'after', after: Math.max(...history.messages.keys()) });
+  }
+  async latest(account: string, chat: string) { await this.load(account, chat, false, { kind: 'latest' }); }
+  async load(account: string, chat: string, older = false, requested?: WindowQuery) {
+    const history = this.history(account, chat);
+    const query: WindowQuery = requested ?? (older ? { kind: 'before', before: Math.min(...history.messages.keys()) } : !history.loaded ? { kind: 'open' } : history.hasNewer && history.messages.size ? { kind: 'refresh', after: Math.max(0, Math.min(...history.messages.keys()) - 1), through: Math.max(...history.messages.keys()) } : { kind: 'latest' });
+    const paged = query.kind === 'before' || query.kind === 'after';
+    if (paged && (history.paging || history.loading || (older && !history.hasOlder))) return;
+    const generation = paged ? history.refresh : ++history.refresh;
     // Preserve sends that finish while the latest page request is in flight.
     const sendVersion = history.sendVersion;
     const actionVersion = history.actionVersion;
     const topicVersion = history.topicVersion;
     const through = history.messages.size ? Math.max(...history.messages.keys()) : null;
-    if (older) history.paging = true; else { history.loading = true; history.paging = false; }
+    if (paged) history.paging = true; else { history.loading = true; history.paging = false; }
     history.error = ''; this.notify();
     try {
-      const response = await this.call({ kind: 'history', account, chat, before });
+      const response = await this.call({ kind: 'history_window', account, chat, query });
       if (!this.owns(account, chat, history)) return;
-      if (response.kind !== 'history' || response.account !== account || response.chat !== chat || generation !== history.refresh) return;
+      if (response.kind !== 'history_window' || response.account !== account || response.chat !== chat || generation !== history.refresh) return;
       const topic = conversation(chat).topic;
       if ((response.topic_state?.id ?? null) !== topic || response.messages.some((message) => message.topic !== topic)) throw new Error('Некорректная тема истории');
-      if (older) {
+      if (paged) {
         for (const message of response.messages) if (!history.deleted.has(message.id) && !history.messages.has(message.id)) history.messages.set(message.id, message);
       } else {
         const oldest = response.messages[0]?.id;
@@ -366,7 +390,7 @@ export class Client {
       for (const [id, changes] of history.changes) {
         const current = history.messages.get(id);
         if (current && !history.deleted.has(id)) history.messages.set(id, overlay(current, changes, actionVersion));
-        if (!older) for (const field of Object.keys(changes) as ChangeField[]) {
+        if (!paged) for (const field of Object.keys(changes) as ChangeField[]) {
           const patch = changes[field]!;
           if (patch.version <= actionVersion) {
             if (history.sending && current) patch.value = Object.fromEntries(Object.keys(patch.value).map((key) => [key, current[key as keyof Message]]));
@@ -382,9 +406,72 @@ export class Client {
         else if (patch.version <= topicVersion) delete history.topicChanges[field];
       }
       history.topic = metadata;
-      history.hasOlder = response.has_older;
+      if (query.kind !== 'after') history.hasOlder = response.has_older;
+      if (query.kind !== 'before') history.hasNewer = response.has_newer;
+      if (query.kind === 'open' || requested?.kind === 'latest') { history.anchor = response.anchor; history.position++; }
+      history.loaded = true;
+      for (const id of history.messages.keys()) history.pendingTail.delete(id);
+      const confirmedThrough = response.messages.at(-1)?.id;
+      if (query.kind !== 'before' && confirmedThrough !== undefined) for (const id of history.pendingTail.keys()) if (id <= confirmedThrough) history.pendingTail.delete(id);
+      if ([...history.pendingTail.keys()].some((id) => id > Math.max(0, ...history.messages.keys()))) history.hasNewer = true;
+      this.applyRead(account, chat, response.read);
     } catch (error) { if (this.owns(account, chat, history) && generation === history.refresh) history.error = String(error); }
-    finally { if (older && generation === history.refresh) history.paging = false; else if (!older && generation === history.refresh) history.loading = false; this.notify(); }
+    finally { if (paged && generation === history.refresh) history.paging = false; else if (!paged && generation === history.refresh) history.loading = false; this.notify(); }
+  }
+  private insertSent(history: History, message: Message) {
+    if (history.hasNewer && message.id > Math.max(0, ...history.messages.keys())) history.pendingTail.set(message.id, message);
+    else history.messages.set(message.id, message);
+  }
+  private applyRead(account: string, chat: string, read: ReadState): boolean {
+    const revision = sequence(read.revision); if (revision === undefined) return false;
+    const parent = scope(account, parentChat(chat)); const known = this.readVersions.get(parent);
+    if (known !== undefined && revision < known) return false;
+    this.readVersions.set(parent, revision);
+    const history = this.value.histories.get(scope(account, chat)); if (!history) return false;
+    const previous = history.read;
+    if (previous && revision === sequence(previous.revision) && previous.cursor > read.cursor) return false;
+    history.read = read; return true;
+  }
+  async readVisible(account: string, chat: string, through: number) {
+    const history = this.value.histories.get(scope(account, chat)); const parent = scope(account, parentChat(chat));
+    if (!Number.isInteger(through) || through < 0) return;
+    if (this.disposed || this.value.account !== account || this.value.chat !== chat || !history?.loaded || history.loading || history.paging || history.reading || this.manualReads.has(parent) || this.manualBusy.has(parent) || !history.read) return;
+    const read = history.read;
+    if (through <= read.cursor && !read.marked) return;
+    if (through > read.cursor && (!history.messages.has(through) || history.messages.get(through)!.outgoing)) return;
+    const generation = history.readGeneration;
+    const current = () => this.owns(account, chat, history) && history.readGeneration === generation;
+    history.reading = true;
+    try {
+      const response = await this.call({ kind: 'read_visible', account, chat, through, revision: read.revision, clear_mark: read.marked });
+      if (!current()) return;
+      if (response.kind !== 'read_updated' || response.account !== account || response.chat !== chat) throw new Error('Некорректное подтверждение чтения');
+      const applied = this.applyRead(account, chat, response.read);
+      const revision = sequence(response.read.revision); if (applied && revision !== undefined && revision === this.readVersions.get(parent) && !this.manualBusy.has(parent)) this.updateUnread(account, parentChat(chat), response.dialog_unread, response.marked);
+    } catch (error) { if (current()) history.error = String(error); }
+    finally { if (current()) history.reading = false; this.notify(); }
+  }
+  private updateUnread(account: string, chat: string, unread: number, marked: boolean) {
+    const state = this.value.accountStates.get(account); if (!state) return;
+    state.chats = state.chats.map((item) => item.id === chat ? { ...item, unread, unread_mark: marked } : item);
+  }
+  async markUnread(account: string, chat: string, unread: boolean, through?: number) {
+    const parent = scope(account, chat); if (this.manualBusy.has(parent) || this.disposed) return false;
+    const state = this.value.accountStates.get(account); if (state?.failed) return false;
+    const realm = state?.realm; const connection = state?.connection; const token = Symbol(); this.manualBusy.set(parent, token); this.manualReads.add(parent);
+    const current = () => !this.disposed && this.value.accountStates.get(account) === state && state?.realm === realm && state?.connection === connection && !state?.failed;
+    try {
+      const response = await this.call({ kind: 'mark_unread', account, dialog: chat, unread, through: unread ? 0 : through ?? state?.chats.find((item) => item.id === chat)?.last_message_id ?? 0 });
+      if (!current()) return false;
+      if (response.kind !== 'read_updated' || response.account !== account || response.chat !== chat) throw new Error('Некорректная отметка чата');
+      const revision = sequence(response.read.revision); if (revision === undefined) throw new Error('Некорректная версия чтения');
+      if (revision >= (this.readVersions.get(parent) ?? 0n)) {
+        this.readVersions.set(parent, revision); this.updateUnread(account, chat, response.dialog_unread, response.marked);
+        for (const [key, history] of this.value.histories) if (JSON.parse(key)[0] === account && parentChat(JSON.parse(key)[1]) === chat && history.read) history.read = { ...history.read, revision: response.read.revision, marked: response.marked };
+      }
+      return response.accepted;
+    } catch (error) { if (current() && this.value.account === account) this.value.error = String(error); return false; }
+    finally { if (this.manualBusy.get(parent) === token) this.manualBusy.delete(parent); this.notify(); }
   }
   setDraft(text: string) {
     const history = this.history(this.value.account, this.value.chat);
@@ -444,7 +531,7 @@ export class Client {
       const response = await this.call({ kind: 'forward_message', account, source, message: message.id, destination, nonce });
       if (!this.owns(account, source, original) || !this.owns(account, destination, target)) return false;
       if (response.kind !== 'forwarded' || response.account !== account || response.source !== source || response.original !== message.id || response.destination !== destination || response.nonce !== nonce || response.message.topic !== address.topic) throw new Error('Некорректный ответ пересылки');
-      if (!target.deleted.has(response.message.id)) target.messages.set(response.message.id, overlay(response.message, target.changes.get(response.message.id)));
+      if (!target.deleted.has(response.message.id)) this.insertSent(target, overlay(response.message, target.changes.get(response.message.id)));
       target.sendVersion++; target.error = '';
       if (this.forwardAttempts.get(identity) === attempt) this.forwardAttempts.delete(identity);
       if (this.value.forward === draft) this.closeForward();
@@ -611,8 +698,9 @@ export class Client {
       const response = await this.call({ kind: 'send', account, chat, submission: { text, spans, nonces: attempt.nonces, uploads: files.map((file) => file.token), reply_to: reply?.id ?? null } });
       if (!this.owns(account, chat, history)) return;
       if (response.kind !== 'sent' || response.account !== account || response.chat !== chat || response.messages.some((message) => message.topic !== conversation(chat).topic)) throw new Error('Некорректный ответ отправки');
-      for (const message of response.messages) if (!history.deleted.has(message.id)) history.messages.set(message.id, overlay(message, history.changes.get(message.id)));
+      for (const message of response.messages) if (!history.deleted.has(message.id)) this.insertSent(history, overlay(message, history.changes.get(message.id)));
       history.sendVersion++;
+      if (!history.hasNewer) { history.anchor = null; history.position++; }
       if (history.draftVersion === draftVersion) { history.draft = ''; history.styles = []; history.draftVersion++; }
       if (history.uploadVersion === uploadVersion) { history.uploads = []; history.uploadVersion++; }
       if (history.replyVersion === replyVersion) { history.reply = null; history.replyVersion++; }

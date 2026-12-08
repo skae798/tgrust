@@ -86,6 +86,14 @@ impl Service {
                 if let Some(permissions) = demo.topic_permissions.get(&forum) {
                     page.permissions = Some(*permissions);
                 }
+                for topic in &mut page.topics {
+                    topic.unread = demo
+                        .read_view(model::Conversation {
+                            chat: forum,
+                            topic: Some(topic.id),
+                        })?
+                        .unread;
+                }
                 page
             }
         };

@@ -201,6 +201,25 @@ impl From<tgrust::model::ForumWriteResult> for TopicResult {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum WindowQuery {
+    Open,
+    Latest,
+    Before { before: i32 },
+    After { after: i32 },
+    Refresh { after: i32, through: i32 },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct ReadState {
+    pub revision: String,
+    pub cursor: i32,
+    pub unread: i32,
+    pub marked: bool,
+}
+
 // Identifiers that can exceed JavaScript's safe integer range cross IPC as strings.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
@@ -216,6 +235,8 @@ pub struct Chat {
     pub title: String,
     pub preview: String,
     pub unread: i32,
+    pub unread_mark: bool,
+    pub last_message_id: i32,
     pub archived: bool,
     pub can_write: bool,
     pub forum: bool,
@@ -334,6 +355,8 @@ impl From<tgrust::model::Chat> for Chat {
             title: chat.title,
             preview: chat.preview,
             unread: chat.unread,
+            unread_mark: chat.unread_mark,
+            last_message_id: chat.last_message_id,
             archived: chat.archived,
             can_write: chat.can_write,
             forum: chat.forum,
@@ -387,6 +410,9 @@ pub enum Request {
     DemoExpire {
         account: String,
     },
+    DemoUnread {
+        account: String,
+    },
     Connect {
         account: String,
     },
@@ -419,6 +445,24 @@ pub enum Request {
         account: String,
         chat: Conversation,
         before: Option<i32>,
+    },
+    HistoryWindow {
+        account: String,
+        chat: Conversation,
+        query: WindowQuery,
+    },
+    ReadVisible {
+        account: String,
+        chat: Conversation,
+        through: i32,
+        revision: String,
+        clear_mark: bool,
+    },
+    MarkUnread {
+        account: String,
+        dialog: String,
+        unread: bool,
+        through: i32,
     },
     Send {
         account: String,
@@ -508,6 +552,10 @@ impl Request {
             | Self::Topics { account, .. }
             | Self::WriteTopic { account, .. }
             | Self::History { account, .. }
+            | Self::DemoUnread { account, .. }
+            | Self::HistoryWindow { account, .. }
+            | Self::ReadVisible { account, .. }
+            | Self::MarkUnread { account, .. }
             | Self::Send { account, .. }
             | Self::ChooseUploads { account, .. }
             | Self::ForwardMessage { account, .. }
@@ -562,6 +610,24 @@ pub enum Response {
         has_older: bool,
         revision: String,
         topic_state: Option<Topic>,
+    },
+    HistoryWindow {
+        account: String,
+        chat: Conversation,
+        messages: Vec<Message>,
+        has_older: bool,
+        has_newer: bool,
+        anchor: Option<i32>,
+        read: ReadState,
+        topic_state: Option<Topic>,
+    },
+    ReadUpdated {
+        account: String,
+        chat: Conversation,
+        read: ReadState,
+        accepted: bool,
+        dialog_unread: i32,
+        marked: bool,
     },
     Sent {
         account: String,
