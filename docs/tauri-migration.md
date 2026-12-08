@@ -22,7 +22,7 @@ The shared Rust sources in `src/lib.rs` expose the existing grammers/Tokio imple
 | Chat folders, archive, pin/mute/read settings | Yes | Read/unread markers and archive filtering | Server folder/archive and pin/mute actions remain pending; preserve account and folder scope |
 | Global and in-chat search, contacts, profiles | Yes | Pending | Paginated search handles and stale response protection |
 | Desktop notifications, topic routing | Yes | Pending | Permission, mute/read filtering, activation routing |
-| Video/audio/voice, streaming and seek; `media_stream`, `media_viewer` | Yes | Binary loopback streams, anonymous whole-file playback, controls and Opus/WebM adaptation | Native X11/Wayland decode/seek checks pass with full libav codecs; installed runtime verification follows. Waveforms, rotation/other codecs and live Telegram remain pending |
+| Video/audio/voice, streaming and seek; `media_stream`, `media_viewer` | Yes | Binary loopback streams, anonymous whole-file playback, controls and Opus/WebM adaptation | Native X11/Wayland and installed GNOME 51 decode/seek checks pass for WAV, Opus/WebM, VP8, H.264 and AAC. Waveforms, rotation/other codecs and live Telegram remain pending |
 | Static/TGS/video stickers, packs/favorites/search | Yes | Pending | Existing GStreamer/rlottie behavior must be assessed individually |
 | Polls/quizzes and attached media; `poll_*`, `telegram/poll_*` | Yes | Pending | Preserve variants, votes, close, voters, timers and restrictions |
 | Bot commands, callbacks/password, reply keyboards/contact/poll requests | Partial | Pending | Existing Web Apps/payments/games/inline/location/user requests unavailable |
