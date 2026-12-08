@@ -10,6 +10,8 @@ import type { FormattedText } from './generated/FormattedText';
 import { adjustSpans, normalizeSpans } from './text';
 import type { CoreEvent } from './generated/CoreEvent';
 import type { Topic } from './generated/Topic';
+import type { LoginQr } from './generated/LoginQr';
+import { qrPath } from './qr';
 import type { ReadState } from './generated/ReadState';
 import type { WindowQuery } from './generated/WindowQuery';
 import type { TopicCursor } from './generated/TopicCursor';
@@ -77,7 +79,9 @@ export interface Scheduler { set(work: () => Promise<void>, delay: number): unkn
 const timers: Scheduler = { set: (work, delay) => setTimeout(() => { void work(); }, delay), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
 function sequence(value: string): bigint | undefined { if (!/^(0|[1-9][0-9]{0,19})$/.test(value)) return; const result = BigInt(value); return result <= 18446744073709551615n ? result : undefined; }
 export interface ForwardDraft { account: string; source: string; message: Message; destination: string; busy: boolean; error: string }
+export interface QrAttempt { account: string; connection: string; realm: number; attempt: string; code: LoginQr | null; cancelling: boolean; busy: boolean; error: string }
 export interface View {
+  qr: QrAttempt | null;
   demo: boolean;
   accounts: Account[];
   account: string;
@@ -97,9 +101,11 @@ export interface View {
 }
 
 export class Client {
-  readonly value: View = { demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
+  readonly value: View = { qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
   readonly store = writable(this.value);
   private selection = 0;
+  private qrTimer: unknown;
+  private qrWork?: Promise<void>;
   private previewGeneration = 0;
   private refreshing = new Set<string>();
   private dirty = new Set<string>();
@@ -142,6 +148,7 @@ export class Client {
   }
   private owns(account: string, chat: string, history: History) { return !this.disposed && this.value.histories.get(scope(account, chat)) === history; }
   private invalidateConnection(account: string) {
+    if (this.value.qr?.account === account) this.dismissQr();
     if (this.value.account === account) this.closePhoto();
     for (const map of [this.readVersions, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === account) map.delete(key);
     for (const [key, history] of this.value.histories) if (JSON.parse(key)[0] === account) {
@@ -183,7 +190,7 @@ export class Client {
       if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
     }, delay);
   }
-  dispose() { this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
+  dispose() { this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
   async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {
@@ -199,6 +206,7 @@ export class Client {
   }
   async connect(account: string, keepChat = false, automatic = false) {
     if (this.disposed) return;
+    this.dismissQr();
     this.cancelRetry(); if (!automatic) this.retryAttempt = 0;
     const chat = keepChat && this.value.account === account ? this.value.chat : '';
     const selected = ++this.selection;
@@ -230,6 +238,69 @@ export class Client {
       if (state?.step === 'authorized') await this.refreshChats(account);
     } catch (error) { if (!this.disposed && selected === this.selection && this.value.account === account) this.value.error = String(error); }
     finally { if (selected === this.selection) this.value.connecting = false; this.notify(); }
+  }
+  private clearQrTimer() { if (this.qrTimer !== undefined) this.scheduler.clear(this.qrTimer); this.qrTimer = undefined; }
+  private ownsQr(qr: QrAttempt) {
+    const state = this.value.accountStates.get(qr.account);
+    return !this.disposed && this.value.qr === qr && this.value.account === qr.account && state?.connection === qr.connection && state.realm === qr.realm && !state.failed;
+  }
+  private qrCall(qr: QrAttempt, kind: 'qr_login' | 'qr_status' | 'cancel_qr' | 'demo_scan_qr') {
+    return this.transport.call({ kind, account: qr.account, attempt: qr.attempt }, qr.connection);
+  }
+  dismissQr() {
+    const qr = this.value.qr; if (!qr) return;
+    this.clearQrTimer(); this.value.qr = null;
+    if (qr.busy) void this.qrCall(qr, 'cancel_qr').catch(() => {});
+    this.notify();
+  }
+  async startQr() {
+    if (this.disposed || this.value.qr) return;
+    const account = this.value.account; const state = this.value.accountStates.get(account);
+    if (!state || state.step !== 'phone' || state.failed || this.value.connecting) return;
+    const qr: QrAttempt = { account, connection: state.connection, realm: state.realm, attempt: this.nonce(), code: null, cancelling: false, busy: true, error: '' };
+    this.value.qr = qr; this.value.error = ''; this.notify();
+    const work = async () => {
+      try {
+        const response = await this.qrCall(qr, 'qr_login');
+        if (!this.ownsQr(qr)) return;
+        if (response.kind !== 'connection' || response.account !== account || response.connection !== qr.connection) throw new Error('Некорректное подтверждение QR-входа');
+        this.clearQrTimer(); this.value.qr = null;
+        const next = this.applyConnection(response);
+        if (next?.step === 'authorized') await this.refreshChats(account);
+      } catch (error) { if (this.ownsQr(qr)) { this.clearQrTimer(); qr.code = null; qr.busy = false; qr.error = String(error); } }
+      finally { qr.busy = false; this.notify(); }
+    };
+    this.qrWork = work(); void this.pollQr(qr); await this.qrWork;
+  }
+  private async pollQr(qr: QrAttempt) {
+    if (!this.ownsQr(qr) || !qr.busy || qr.cancelling) return;
+    try {
+      const response = await this.qrCall(qr, 'qr_status');
+      if (!this.ownsQr(qr) || !qr.busy || qr.cancelling) return;
+      if (response.kind !== 'qr' || response.account !== qr.account || response.attempt !== qr.attempt) throw new Error('Некорректный ответ QR-входа');
+      if (response.code) qrPath(response.code);
+      qr.code = response.code; qr.error = '';
+    } catch (error) { if (this.ownsQr(qr)) { qr.code = null; qr.error = String(error); } }
+    finally {
+      if (this.ownsQr(qr) && qr.busy && !qr.cancelling) this.qrTimer = this.scheduler.set(() => this.pollQr(qr), 1000);
+      this.notify();
+    }
+  }
+  async cancelQr() {
+    const qr = this.value.qr; if (!qr || qr.cancelling) return;
+    this.clearQrTimer(); qr.cancelling = true; qr.code = null; qr.error = ''; this.notify();
+    const work = this.qrWork;
+    try {
+      if (qr.busy) { const response = await this.qrCall(qr, 'cancel_qr'); if (response.kind !== 'done') throw new Error('Некорректное подтверждение отмены QR'); }
+      await work;
+      if (this.value.qr === qr) { this.value.qr = null; this.notify(); }
+    } catch (error) { if (this.ownsQr(qr)) { qr.cancelling = false; qr.error = String(error); this.notify(); } }
+  }
+  async demoScanQr() {
+    const qr = this.value.qr;
+    if (this.value.demo && qr && this.ownsQr(qr) && !qr.cancelling) {
+      try { await this.qrCall(qr, 'demo_scan_qr'); } catch (error) { if (this.ownsQr(qr)) { qr.error = String(error); this.notify(); } }
+    }
   }
   async refreshChats(account: string) {
     const connection = this.value.accountStates.get(account)?.connection;

@@ -9,6 +9,7 @@
   import Topics from './Topics.svelte';
   import TopicEditor from './TopicEditor.svelte';
   import ChatReadMenu from './ChatReadMenu.svelte';
+  import LoginQr from './LoginQr.svelte';
   import type { Topic } from './lib/generated/Topic';
   import { topicEditable } from './lib/topics';
   import { parentChat, conversation, conversationKey } from './lib/conversation';
@@ -239,7 +240,22 @@
         <small>{history.attempt && !history.sending ? 'При повторной отправке сохраняется идентификатор сообщения.' : 'Enter — отправить · Shift+Enter — новая строка'}</small>
       </form>
     {:else if step && step !== 'authorized'}
-      <section class="welcome"><button class="back-button auth-back" aria-label="К списку аккаунтов" on:click={() => accountsView = true}>‹ Аккаунты</button><div class="welcome-symbol">↗</div><h2>Вход в Telegram</h2><p>{step === 'phone' ? 'Введите номер телефона в международном формате.' : step === 'code' ? 'Введите код, полученный в Telegram.' : 'Введите облачный пароль Telegram.'}</p><form class="login-form" on:submit|preventDefault={login}><label for="login-value">{step === 'phone' ? 'Номер телефона' : step === 'code' ? 'Код входа' : 'Облачный пароль'}</label><input id="login-value" type={step === 'password' ? 'password' : 'text'} autocomplete="off" bind:value={loginValue} required disabled={$view.connecting} /><button type="submit" class="primary" disabled={$view.connecting}>Продолжить</button>{#if step !== 'phone'}<button type="button" on:click={() => client.login('', true)} disabled={$view.connecting}>Начать вход заново</button>{/if}</form></section>
+      <section class="welcome"><button class="back-button auth-back" aria-label="К списку аккаунтов" on:click={() => { client.dismissQr(); accountsView = true; }}>‹ Аккаунты</button>
+        <div class="welcome-symbol">↗</div><h2>{$view.qr ? 'Вход по QR-коду' : 'Вход в Telegram'}</h2>
+        {#if $view.qr}
+          <p>Откройте Telegram на телефоне: «Настройки» → «Устройства» → «Подключить устройство».</p>
+          {#if $view.demo}<p class="preview-note">Вымышленный QR-код. Сканирование не подключает Telegram.</p>{/if}
+          {#if $view.qr.error}<p role="alert">{$view.qr.error}</p>{/if}
+          {#if $view.qr.cancelling}<p role="status">Завершаем QR-вход…</p>
+          {:else if $view.qr.busy}<LoginQr code={$view.qr.code} />{/if}
+          {#if $view.demo && $view.qr.code}<button class="primary" on:click={() => void client.demoScanQr()}>Демо: подтвердить QR</button>{/if}
+          <button class="qr-cancel" disabled={$view.qr.cancelling} on:click={() => void client.cancelQr()}>Войти по номеру телефона</button>
+        {:else}
+          <p>{step === 'phone' ? 'Введите номер телефона в международном формате.' : step === 'code' ? 'Введите код, полученный в Telegram.' : 'Введите облачный пароль Telegram.'}</p>
+          <form class="login-form" on:submit|preventDefault={login}><label for="login-value">{step === 'phone' ? 'Номер телефона' : step === 'code' ? 'Код входа' : 'Облачный пароль'}</label><input id="login-value" type={step === 'password' ? 'password' : 'text'} autocomplete="off" bind:value={loginValue} required disabled={$view.connecting} /><button type="submit" class="primary" disabled={$view.connecting}>Продолжить</button>{#if step !== 'phone'}<button type="button" on:click={() => client.login('', true)} disabled={$view.connecting}>Начать вход заново</button>{/if}</form>
+          {#if step === 'phone'}<button class="qr-start" disabled={$view.connecting || accountState?.failed} on:click={() => { loginValue = ''; void client.startQr(); }}>Войти по QR-коду</button>{/if}
+        {/if}
+      </section>
     {:else}
       <section class="welcome"><div class="welcome-symbol">↗</div><h2>{$view.accounts.length ? 'Ваши чаты — рядом' : 'Добро пожаловать в tgrust'}</h2><p>{$view.accounts.length ? 'Выберите чат слева, чтобы начать переписку.' : 'Сохраните ключи собственного приложения Telegram и добавьте аккаунт.'}</p>{#if !$view.accounts.length && !$view.demo}<button class="primary" on:click={() => credentialsOpen = true}>Ключи приложения Telegram</button>{/if}<span class="shortcut">Ctrl+K · поиск чатов</span><p class="preview-note">Предварительная версия. Полный набор функций остаётся доступен в GTK-клиенте.</p></section>
     {/if}

@@ -386,6 +386,19 @@ impl From<tgrust::telegram::LoginStep> for LoginStep {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct LoginQr {
+    pub size: u32,
+    pub rows: Vec<String>,
+}
+// An authorization QR must never appear in a derived response Debug log.
+impl std::fmt::Debug for LoginQr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LoginQr([redacted])")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Submission {
@@ -424,6 +437,22 @@ pub enum Request {
     Login {
         account: String,
         value: String,
+    },
+    QrLogin {
+        account: String,
+        attempt: String,
+    },
+    QrStatus {
+        account: String,
+        attempt: String,
+    },
+    CancelQr {
+        account: String,
+        attempt: String,
+    },
+    DemoScanQr {
+        account: String,
+        attempt: String,
     },
     RestartLogin {
         account: String,
@@ -531,7 +560,9 @@ impl Request {
     pub fn local_cleanup(&self) -> bool {
         matches!(
             self,
-            Self::CancelUploadPreparation { .. } | Self::ReleaseUploads { .. }
+            Self::CancelUploadPreparation { .. }
+                | Self::ReleaseUploads { .. }
+                | Self::CancelQr { .. }
         )
     }
 
@@ -546,7 +577,11 @@ impl Request {
             | Self::SaveCredentials { .. }
             | Self::CancelUploadPreparation { .. }
             | Self::ReleaseUploads { .. } => None,
-            Self::Login { account, .. }
+            Self::QrLogin { account, .. }
+            | Self::QrStatus { account, .. }
+            | Self::CancelQr { account, .. }
+            | Self::DemoScanQr { account, .. }
+            | Self::Login { account, .. }
             | Self::RestartLogin { account }
             | Self::Chats { account }
             | Self::Topics { account, .. }
@@ -573,6 +608,11 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Qr {
+        account: String,
+        attempt: String,
+        code: Option<LoginQr>,
+    },
     Startup {
         demo: bool,
         accounts: Vec<Account>,

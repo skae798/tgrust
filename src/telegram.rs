@@ -1970,7 +1970,8 @@ impl Telegram {
         Ok(())
     }
 
-    async fn self_id(&self) -> Result<Option<PeerId>> {
+    /// Read the signed-in identity from this already-open session, without network I/O.
+    pub async fn self_id(&self) -> Result<Option<PeerId>> {
         Ok(self
             .session
             .peer(PeerId::self_user())

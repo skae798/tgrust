@@ -735,3 +735,79 @@ it('publishes receipt busy state and isolates a failed read from an uncertain ou
   const retry = client.readVisible('demo', '1', 11); pending[3].result.resolve(readReceipt('1', 11, 89)); await retry;
   expect(history.readError).toBe(''); expect(states.at(-1)).toBe(false); unsubscribe();
 });
+
+async function qrSetup() {
+  const result = setup(); const connect = result.client.connect('demo');
+  result.pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'phone' }); await connect;
+  result.pending.length = 0; return result;
+}
+const qrCode = () => ({ size: 29, rows: Array.from({ length: 29 }, () => '0'.repeat(29)) });
+
+it('keeps one QR attempt and waits for cancellation before returning to phone', async () => {
+  const { client, pending, clock } = await qrSetup(); const login = client.startQr();
+  const attempt = client.value.qr!.attempt; expect(pending[0].connection).toBe('1');
+  pending[1].result.resolve({ kind: 'qr', account: 'demo', attempt, code: qrCode() }); await microtasks();
+  expect(client.value.qr?.code?.size).toBe(29); expect(clock.jobs.size).toBe(1);
+  await client.startQr(); expect(pending).toHaveLength(2);
+  const cancel = client.cancelQr(); expect(client.value.qr?.code).toBe(null); expect(client.value.qr?.cancelling).toBe(true); expect(clock.jobs.size).toBe(0);
+  pending[2].result.resolve({ kind: 'done' }); await microtasks(); expect(client.value.qr).not.toBe(null);
+  pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'phone' }); await login; await cancel;
+  expect(client.value.qr).toBe(null); expect(clock.jobs.size).toBe(0);
+});
+
+it('ignores late QR images and login completions after dismissal and a new attempt', async () => {
+  const { client, pending, clock } = await qrSetup(); const first = client.startQr(); const old = client.value.qr!;
+  client.dismissQr(); const second = client.startQr(); const current = client.value.qr!; expect(current.attempt).not.toBe(old.attempt);
+  pending[2].result.resolve({ kind: 'done' });
+  pending[4].result.resolve({ kind: 'qr', account: 'demo', attempt: current.attempt, code: qrCode() }); await microtasks();
+  pending[1].result.resolve({ kind: 'qr', account: 'demo', attempt: old.attempt, code: null });
+  pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'password' }); await first;
+  expect(client.value.qr).toBe(current); expect(current.code?.size).toBe(29); expect(client.value.accountStates.get('demo')?.step).toBe('phone'); expect(clock.jobs.size).toBe(1);
+  pending[3].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'password' }); await second;
+  expect(client.value.qr).toBe(null); expect(client.value.accountStates.get('demo')?.step).toBe('password'); expect(clock.jobs.size).toBe(0);
+});
+
+it('drops QR ownership when switching accounts and stamps cancellation with the old connection', async () => {
+  const { client, pending } = await qrSetup(); const first = client.startQr(); const old = client.value.qr!;
+  const connect = client.connect('demo-work'); expect(pending[2].request).toEqual({ kind: 'cancel_qr', account: 'demo', attempt: old.attempt }); expect(pending[2].connection).toBe('1');
+  pending[2].result.resolve({ kind: 'done' }); pending[3].result.resolve({ kind: 'connection', account: 'demo-work', connection: '2', step: 'phone' }); await connect;
+  pending[1].result.resolve({ kind: 'qr', account: 'demo', attempt: old.attempt, code: qrCode() }); pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'password' }); await first;
+  expect(client.value.account).toBe('demo-work'); expect(client.value.qr).toBe(null); expect(client.value.accountStates.get('demo')?.step).toBe('phone');
+});
+
+it('fences a QR attempt across replacement of the same account connection', async () => {
+  const { client, pending, clock } = await qrSetup(); const oldLogin = client.startQr(); const old = client.value.qr!;
+  await client.update({ account: 'demo', connection: '2', failed: false, revision: '0', reconnecting: false, error: null });
+  expect(client.value.qr).toBe(null); pending[2].result.resolve({ kind: 'done' });
+  const newLogin = client.startQr(); const current = client.value.qr!; expect(pending[3].connection).toBe('2');
+  pending[1].result.resolve({ kind: 'qr', account: 'demo', attempt: old.attempt, code: qrCode() });
+  pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'password' }); await oldLogin;
+  expect(client.value.qr).toBe(current); expect(client.value.accountStates.get('demo')?.step).toBe('phone');
+  pending[4].result.resolve({ kind: 'qr', account: 'demo', attempt: current.attempt, code: qrCode() }); await microtasks(); expect(clock.jobs.size).toBe(1);
+  pending[3].result.resolve({ kind: 'connection', account: 'demo', connection: '2', step: 'password' }); await newLogin;
+  expect(client.value.qr).toBe(null); expect(clock.jobs.size).toBe(0);
+});
+
+it('keeps the QR attempt cancellable after a refused cancellation and rejects a wrong status stamp', async () => {
+  const { client, pending } = await qrSetup(); const login = client.startQr();
+  pending[1].result.resolve({ kind: 'qr', account: 'demo-work', attempt: 'wrong', code: qrCode() }); await microtasks();
+  expect(client.value.qr?.code).toBe(null); expect(client.value.qr?.error).toContain('Некорректный ответ');
+  const cancel = client.cancelQr(); pending[2].result.reject(new Error('Synthetic cleanup overload')); await cancel;
+  expect(client.value.qr?.cancelling).toBe(false); expect(client.value.qr?.busy).toBe(true); expect(client.value.qr?.error).toContain('Synthetic cleanup overload');
+  const retry = client.cancelQr(); pending[3].result.resolve({ kind: 'done' });
+  pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'phone' }); await login; await retry;
+  expect(client.value.qr).toBe(null);
+});
+
+it('refreshes QR grids with one timer and accepts a direct authorized QR result without 2FA', async () => {
+  const { client, pending, clock } = await qrSetup(); const login = client.startQr(); const attempt = client.value.qr!.attempt;
+  pending[1].result.resolve({ kind: 'qr', account: 'demo', attempt, code: qrCode() }); await microtasks();
+  const poll = clock.fire(); const updated = qrCode(); updated.rows[4] = '00001' + '0'.repeat(24);
+  pending[2].result.resolve({ kind: 'qr', account: 'demo', attempt, code: updated }); await poll;
+  expect(client.value.qr?.code).toEqual(updated); expect(clock.jobs.size).toBe(1);
+  const latePoll = clock.fire();
+  pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'authorized' }); await microtasks();
+  pending[3].result.resolve({ kind: 'qr', account: 'demo', attempt, code: qrCode() }); await latePoll;
+  pending[4].result.resolve({ kind: 'chats', account: 'demo', chats: [] }); await login;
+  expect(client.value.qr).toBe(null); expect(client.value.accountStates.get('demo')?.step).toBe('authorized'); expect(clock.jobs.size).toBe(0);
+});

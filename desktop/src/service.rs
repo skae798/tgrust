@@ -16,6 +16,7 @@ use crate::media::MediaStore;
 
 mod actions;
 mod connections;
+mod qr;
 mod reading;
 mod topics;
 
@@ -95,6 +96,7 @@ pub struct Session {
     // Same account sends are bounded and retries with the same random_id serialized.
     send: Mutex<()>,
     actions: Mutex<()>,
+    qr: qr::Qr,
 }
 
 impl Drop for Session {
@@ -324,6 +326,7 @@ impl Service {
             tasks: StdMutex::default(),
             send: Mutex::new(()),
             actions: Mutex::new(()),
+            qr: qr::Qr::default(),
         }))
     }
 
@@ -350,6 +353,7 @@ impl Service {
     pub async fn login(&self, key: &str, value: String) -> Result<api::Response> {
         ensure!(value.len() <= 4096, "Слишком длинное значение");
         let session = self.session(key, false).await?;
+        session.qr.idle()?;
         let step = match &session.backend {
             Backend::Telegram(client) => client.login(&value).await?,
             Backend::Demo(demo) => {
@@ -374,6 +378,7 @@ impl Service {
 
     pub async fn restart_login(&self, key: &str) -> Result<api::Response> {
         let session = self.session(key, false).await?;
+        session.qr.idle()?;
         match &session.backend {
             Backend::Telegram(client) => client.restart_login().await,
             Backend::Demo(demo) => demo.lock().await.auth = LoginStep::Phone,
