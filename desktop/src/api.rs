@@ -287,6 +287,45 @@ impl From<tgrust::model::Reaction> for Reaction {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackKind {
+    Audio,
+    Voice,
+    Video,
+}
+impl From<tgrust::model::PlayableMedia> for PlaybackKind {
+    fn from(media: tgrust::model::PlayableMedia) -> Self {
+        match media {
+            tgrust::model::PlayableMedia::Audio => Self::Audio,
+            tgrust::model::PlayableMedia::Voice => Self::Voice,
+            tgrust::model::PlayableMedia::Video { .. } => Self::Video,
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Playback {
+    pub streaming: bool,
+    pub token: String,
+    pub url: String,
+    pub kind: PlaybackKind,
+    pub mime: String,
+    pub size: f64,
+}
+impl std::fmt::Debug for Playback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Playback([redacted])")
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct PlaybackProgress {
+    pub received: f64,
+    pub total: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Message {
@@ -300,6 +339,7 @@ pub struct Message {
     pub outgoing: bool,
     pub attachment: Option<String>,
     pub photo: bool,
+    pub playback: Option<PlaybackKind>,
     pub spoiler: bool,
     pub ephemeral: bool,
     pub reply_to: Option<i32>,
@@ -331,6 +371,11 @@ impl From<tgrust::model::Message> for Message {
             outgoing: message.outgoing,
             attachment: message.attachment,
             photo: !message.ephemeral && message.photo_preview,
+            playback: if message.ephemeral {
+                None
+            } else {
+                message.playback.map(Into::into)
+            },
             spoiler: message.media_spoiler.is_some(),
             ephemeral: message.ephemeral,
             reply_to: message.reply_to,
@@ -423,6 +468,9 @@ pub enum Request {
     DemoExpire {
         account: String,
     },
+    DemoMedia {
+        account: String,
+    },
     DemoUnread {
         account: String,
     },
@@ -437,6 +485,28 @@ pub enum Request {
     Login {
         account: String,
         value: String,
+    },
+    PreparePlayback {
+        account: String,
+        chat: Conversation,
+        message: i32,
+        request: String,
+        whole: bool,
+    },
+    CancelPlayback {
+        account: String,
+        chat: Conversation,
+        request: String,
+    },
+    ReleasePlayback {
+        account: String,
+        chat: Conversation,
+        token: String,
+    },
+    PlaybackStatus {
+        account: String,
+        chat: Conversation,
+        request: String,
     },
     QrLogin {
         account: String,
@@ -563,6 +633,8 @@ impl Request {
             Self::CancelUploadPreparation { .. }
                 | Self::ReleaseUploads { .. }
                 | Self::CancelQr { .. }
+                | Self::CancelPlayback { .. }
+                | Self::ReleasePlayback { .. }
         )
     }
 
@@ -576,8 +648,12 @@ impl Request {
             | Self::AddAccount
             | Self::SaveCredentials { .. }
             | Self::CancelUploadPreparation { .. }
-            | Self::ReleaseUploads { .. } => None,
-            Self::QrLogin { account, .. }
+            | Self::ReleaseUploads { .. }
+            | Self::CancelPlayback { .. }
+            | Self::ReleasePlayback { .. }
+            | Self::PlaybackStatus { .. } => None,
+            Self::PreparePlayback { account, .. }
+            | Self::QrLogin { account, .. }
             | Self::QrStatus { account, .. }
             | Self::CancelQr { account, .. }
             | Self::DemoScanQr { account, .. }
@@ -587,6 +663,7 @@ impl Request {
             | Self::Topics { account, .. }
             | Self::WriteTopic { account, .. }
             | Self::History { account, .. }
+            | Self::DemoMedia { account, .. }
             | Self::DemoUnread { account, .. }
             | Self::HistoryWindow { account, .. }
             | Self::ReadVisible { account, .. }
@@ -608,6 +685,19 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Playback {
+        account: String,
+        chat: Conversation,
+        message: i32,
+        request: String,
+        playback: Playback,
+    },
+    PlaybackProgress {
+        account: String,
+        chat: Conversation,
+        request: String,
+        progress: Option<PlaybackProgress>,
+    },
     Qr {
         account: String,
         attempt: String,
@@ -747,6 +837,7 @@ mod tests {
         assert_eq!(view.attachment.as_deref(), Some("available-timed-file.jpg"));
         assert_eq!(view.text, message.text);
         assert!(!view.photo);
+        assert!(view.playback.is_none());
         message.attachment = None;
         assert!(Message::from(message).attachment.is_none());
     }

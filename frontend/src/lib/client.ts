@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { Player, type PlayerView } from './playback';
 import type { Account } from './generated/Account';
 import type { Chat } from './generated/Chat';
 import type { Message } from './generated/Message';
@@ -81,6 +82,7 @@ function sequence(value: string): bigint | undefined { if (!/^(0|[1-9][0-9]{0,19
 export interface ForwardDraft { account: string; source: string; message: Message; destination: string; busy: boolean; error: string }
 export interface QrAttempt { account: string; connection: string; realm: number; attempt: string; code: LoginQr | null; cancelling: boolean; busy: boolean; error: string }
 export interface View {
+  playback: PlayerView | null;
   qr: QrAttempt | null;
   demo: boolean;
   accounts: Account[];
@@ -101,8 +103,9 @@ export interface View {
 }
 
 export class Client {
-  readonly value: View = { qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
+  readonly value: View = { playback: null, qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
   readonly store = writable(this.value);
+  readonly player: Player;
   private selection = 0;
   private qrTimer: unknown;
   private qrWork?: Promise<void>;
@@ -125,7 +128,12 @@ export class Client {
   constructor(readonly transport: Transport, readonly nonce = () => {
     const array = crypto.getRandomValues(new BigInt64Array(1));
     return (array[0] || 1n).toString();
-  }, readonly scheduler: Scheduler = timers) {}
+  }, readonly scheduler: Scheduler = timers) {
+    this.player = new Player((request) => this.call(request), () => {
+      const { account, chat } = this.value; const state = this.value.accountStates.get(account);
+      return !this.disposed && chat && state?.step === 'authorized' && !state.failed ? { account, chat, connection: state.connection, realm: state.realm } : null;
+    }, () => { this.value.playback = this.player.value; this.notify(); }, this.nonce, this.scheduler);
+  }
   notify() { this.store.set(this.value); }
   history(account: string, chat: string): History {
     const key = scope(account, chat);
@@ -137,8 +145,8 @@ export class Client {
     return history;
   }
   async call(request: LocalRequest): Promise<LocalResponse> {
-    if (this.disposed) return Promise.reject(new Error('Окно закрыто'));
-    const connection = 'account' in request && !['connect', 'release_uploads', 'cancel_upload_preparation'].includes(request.kind) ? this.value.accountStates.get(request.account)?.connection : undefined;
+    if (this.disposed && !['cancel_playback', 'release_playback'].includes(request.kind)) return Promise.reject(new Error('Окно закрыто'));
+    const connection = 'account' in request && !['connect', 'release_uploads', 'cancel_upload_preparation', 'cancel_playback', 'release_playback', 'playback_status'].includes(request.kind) ? this.value.accountStates.get(request.account)?.connection : undefined;
     return decode(await this.transport.call(encode(request), connection));
   }
   private account(account: string): AccountState {
@@ -190,7 +198,7 @@ export class Client {
       if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
     }, delay);
   }
-  dispose() { this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
+  dispose() { this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
   async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {
@@ -460,6 +468,11 @@ export class Client {
         for (const message of response.messages) if (!history.deleted.has(message.id)) retained.set(message.id, message);
         history.messages = retained;
       }
+      const playing = this.value.playback;
+      if (playing?.account === account && playing.chat === chat) {
+        const current = history.messages.get(playing.message.id);
+        if (!current || current.ephemeral || current.playback !== playing.message.playback) this.player.close();
+      }
       for (const [id, changes] of history.changes) {
         const current = history.messages.get(id);
         if (current && !history.deleted.has(id)) history.messages.set(id, overlay(current, changes, actionVersion));
@@ -559,9 +572,11 @@ export class Client {
     history.draft = body.text; history.styles = normalizeSpans(body.text, body.spans); history.draftVersion++; this.notify();
   }
   closePhoto() {
+    this.player.close();
     this.previewGeneration++; this.value.photo = null; this.value.photoLoading = false; this.notify();
   }
   async preview(message: Message) {
+    this.player.close();
     const { account, chat } = this.value;
     const generation = ++this.previewGeneration;
     this.value.photoLoading = true; this.notify();
@@ -575,6 +590,7 @@ export class Client {
       if (generation === this.previewGeneration && this.value.account === account && this.value.chat === chat) this.history(account, chat).error = String(error);
     } finally { if (generation === this.previewGeneration) this.value.photoLoading = false; this.notify(); }
   }
+  async play(message: Message, whole = false) { this.closePhoto(); await this.player.open(message, whole); }
   replyTo(message: Message | null) {
     const history = this.history(this.value.account, this.value.chat);
     if (message && (!message.can_reply || history.deleted.has(message.id))) return;
@@ -668,6 +684,7 @@ export class Client {
       const response = await this.call({ kind: 'delete_message', account, chat, message: id });
       if (!this.owns(account, chat, history)) return false;
       if (response.kind !== 'deleted' || response.account !== account || response.chat !== chat || response.message !== id) throw new Error('Некорректный ответ удаления');
+      if (this.value.playback?.account === account && this.value.playback?.chat === chat && this.value.playback.message.id === id) this.player.close();
       history.deleted.add(id); history.messages.delete(id); history.changes.delete(id);
       if (history.reply?.id === id) { history.reply = null; history.replyVersion++; }
       return true;

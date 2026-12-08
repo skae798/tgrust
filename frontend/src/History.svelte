@@ -26,6 +26,7 @@
   export let openLink: (uri: string) => void;
   export let loadOlder: () => Promise<void>;
   export let save: (message: Message) => void;
+  export let play: (message: Message) => void;
   export let preview: (message: Message) => void;
   export let reply: (message: Message) => void;
   export let remove: (message: Message) => void;
@@ -150,6 +151,7 @@
             {#if message.attachment}
               <div class="attachment"><span aria-hidden="true">↧</span><span>{message.attachment}</span></div>
               <div class="message-actions">
+                {#if message.playback && !message.ephemeral}<button class="open-playback" on:click={() => play(message)}>{message.spoiler ? 'Показать скрытое медиа' : message.playback === 'video' ? 'Открыть видео' : message.playback === 'voice' ? 'Воспроизвести голосовое' : 'Воспроизвести аудио'}</button>{/if}
                 {#if message.photo}<button on:click={() => preview(message)}>{message.spoiler ? 'Показать скрытое фото' : 'Открыть фото'}</button>{/if}
                 <button on:click={() => save(message)} aria-label={`Сохранить ${message.attachment}`}>Сохранить…</button>
               </div>

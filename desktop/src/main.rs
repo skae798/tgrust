@@ -1,6 +1,7 @@
 mod api;
 mod links;
 mod media;
+mod playback;
 mod service;
 mod uploads;
 
@@ -38,6 +39,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
         Request::OpenLink { uri } => links::open(uri, state.demo).await,
         Request::DemoDisconnect { account } => state.demo_disconnect(&account).await,
         Request::DemoExpire { account } => state.demo_expire(&account).await,
+        Request::DemoMedia { account } => state.demo_media(&account).await,
         Request::DemoUnread { account } => state.demo_unread(&account).await,
         Request::Connect { account } => state.connect(&account).await,
         Request::AddAccount => state.add_account().await,
@@ -50,6 +52,49 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             })
             .await??;
             Ok(Response::Done)
+        }
+        Request::PreparePlayback {
+            account,
+            chat,
+            message,
+            request,
+            whole,
+        } => {
+            state
+                .prepare_playback(&account, model_target(&chat)?, message, request, whole)
+                .await
+        }
+        Request::CancelPlayback {
+            account,
+            chat,
+            request,
+        } => {
+            let owner = state.local_upload_owner(&account, model_target(&chat)?)?;
+            state.playback.cancel(&owner, &request)?;
+            Ok(Response::Done)
+        }
+        Request::ReleasePlayback {
+            account,
+            chat,
+            token,
+        } => {
+            let owner = state.local_upload_owner(&account, model_target(&chat)?)?;
+            state.playback.release(&owner, &token);
+            Ok(Response::Done)
+        }
+        Request::PlaybackStatus {
+            account,
+            chat,
+            request,
+        } => {
+            let owner = state.local_upload_owner(&account, model_target(&chat)?)?;
+            let progress = state.playback.progress(&owner, &request);
+            Ok(Response::PlaybackProgress {
+                account,
+                chat,
+                request,
+                progress,
+            })
         }
         Request::QrLogin { account, attempt } => state.qr_login(&account, attempt).await,
         Request::QrStatus { account, attempt } => state.qr_status(&account, &attempt).await,
@@ -305,12 +350,14 @@ fn main() {
         .expect("Tokio runtime");
     tauri::async_runtime::set(runtime.handle().clone());
     let state = Arc::new(Service::new(args.iter().any(|arg| arg == "--demo")));
+    let playback_server = state.playback.serve(runtime.handle()).ok();
     let media = state.media.clone();
     let mut events = state.events.subscribe();
     let runtime_handle = runtime.handle().clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .manage(playback_server)
         .invoke_handler(tauri::generate_handler![execute])
         .register_uri_scheme_protocol("media", move |_, request| {
             let token = request.uri().path().trim_start_matches('/');

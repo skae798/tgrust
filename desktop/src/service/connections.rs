@@ -195,6 +195,8 @@ impl Service {
     }
 
     pub(super) async fn retire_session(&self, key: &str, session: Arc<Session>) -> Result<()> {
+        session.stop.send_replace(true);
+        self.playback.clear_connection(key, session.connection);
         let mut released = session.released.subscribe();
         session.stop_and_join().await?;
         drop(session);

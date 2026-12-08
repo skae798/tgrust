@@ -441,7 +441,54 @@ try {
   await until(() => script('return !document.querySelector("#read-all-title") && !document.querySelector(".chat-button.selected .unread");'), 'Confirmed read-all failed');
   await script('document.querySelectorAll(".history-newer button")[1].click();');
   await until(() => script('return document.body.innerText.includes("Synthetic unread message 240") && !document.querySelector(".history-newer");'), 'Explicit jump to latest failed');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
+  await script('window.__mediaReady=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_media",account:"demo-work"},connection:document.querySelector(".sidebar-footer").dataset.connection}).then(()=>window.__mediaReady=true);');
+  await until(()=>script('return window.__mediaReady;'),'Codec fixtures were not seeded');
+  // Real demux/decoding/seek through the native loopback binary transport.
+  await click('.back-button');
+  await script('[...document.querySelectorAll(".chat-button")].find(n=>n.querySelector("strong")?.textContent==="Демомедиа").click();');
+  await until(() => script('return document.querySelectorAll(".open-playback").length===5 && !document.querySelector(".progress-line");'), 'Playback demo messages unavailable');
+  const frame = () => script('const v=document.querySelector("video");if(!v || v.readyState<2 || !v.videoWidth) return null; const c=document.createElement("canvas");c.width=160;c.height=90;const x=c.getContext("2d");x.drawImage(v,0,0,160,90);const d=x.getImageData(0,0,160,90).data;let h=0;for(let i=0;i<d.length;i+=4)h=(Math.imul(h,31)+d[i]+d[i+1]*3+d[i+2]*7)|0;return h;');
+  for (const [id, kind] of [[1, 'audio'], [2, 'video'], [3, 'audio'], [4, 'video'], [5, 'audio']]) {
+    await script('document.querySelector(arguments[0]).focus();', [`.message[data-message-id="${id}"] .open-playback`]);
+    await click(`.message[data-message-id="${id}"] .open-playback`);
+    await until(() => script('const m=document.querySelector(".media-modal audio, .media-modal video");return m && m.duration>1 && !document.querySelector(".playback-toggle").disabled;'), `Media metadata did not load for ${id}`);
+    assert.equal(await script('return document.querySelector(".media-modal audio, .media-modal video").tagName.toLowerCase();'), kind);
+    let uri = await script('return document.querySelector(".media-modal audio, .media-modal video").src;');
+    const range = await fetch(uri, { headers: { Range: 'bytes=8-23' }, signal: AbortSignal.timeout(5000) });
+    assert.equal(range.status, 206); assert.equal((await range.arrayBuffer()).byteLength, 16); assert(range.headers.get('content-range')?.startsWith('bytes 8-23/'));
+    assert.equal((await fetch(uri, { method: 'HEAD' })).status, 200);
+    assert.equal((await fetch(uri, { headers: { Range: 'bytes=0-1,3-4' } })).status, 416);
+    await click('.playback-mute'); await click('.playback-toggle');
+    await until(() => script('const m=document.querySelector(".media-modal audio, .media-modal video");return !m.paused && m.currentTime>0.15;'), `Playback clock did not advance for ${id}`);
+    await click('.playback-toggle');
+    const initialFrame = kind === 'video' ? await frame() : null;
+    await script('const slider=document.querySelector(".playback-seek");slider.value="1.5";slider.dispatchEvent(new Event("input",{bubbles:true}));');
+    await until(() => script('const m=document.querySelector(".media-modal audio, .media-modal video");return !m.seeking && m.currentTime>=1.4;'), `Forward seek failed for ${id}`);
+    if (kind === 'video') await until(async () => { const pixels = await frame(); return pixels !== null && pixels !== initialFrame; }, 'Video pixels did not change after a forward seek');
+    await script('const slider=document.querySelector(".playback-seek");slider.value="0.5";slider.dispatchEvent(new Event("input",{bubbles:true}));');
+    await until(() => script('const m=document.querySelector(".media-modal audio, .media-modal video");return !m.seeking && m.currentTime<0.7;'), `Backward seek failed for ${id}`);
+    assert.equal(await script('return document.documentElement.scrollWidth > innerWidth;'), false, 'Media controls overflow the narrow window');
+    await screenshot(`tauri-playback-${id}.png`);
+    if (kind === 'video') assert.notEqual(await frame(), null, 'Video did not provide decoded pixels');
+    if (id === 2) {
+      assert.notEqual(await frame(), null, 'Video did not provide decoded pixels');
+      await click('.whole-playback');
+      await until(() => script('const v=document.querySelector("video");return v?.duration>1 && !document.querySelector(".whole-playback");'), 'Whole-file fallback did not load');
+      await until(async () => (await fetch(uri)).status === 410, 'Replaced stream capability remained readable');
+      uri = await script('return document.querySelector("video").src;');
+      assert.equal(await script('return document.querySelector(".media-modal").dataset.sourceMode;'), 'file');
+      await click('.playback-mute'); await click('.playback-toggle');
+      await until(()=>script('return document.querySelector("video").currentTime>0.15;'),'Whole-file clock did not advance');
+      await click('.playback-toggle'); const beforeFileSeek=await frame();
+      await script('document.querySelector("video").currentTime=2;');
+      await until(async()=>{const pixels=await frame();return pixels!==null && pixels!==beforeFileSeek && await script('const v=document.querySelector("video");return !v.seeking && v.currentTime>1.9;');},'Whole-file seek did not decode the target frame');
+
+    }
+    if (id === 1) await keys('\uE00C'); else await click('.close-playback'); await until(() => script('return !document.querySelector(".media-modal");'), 'Player did not close');
+    if (id === 1) assert.equal(await script('return document.activeElement?.matches(".open-playback") && document.activeElement.closest(".message")?.dataset.messageId==="1" && document.querySelector(".conversation-header h2").textContent==="Демомедиа";'), true, 'Escape lost the playback opener or chat');
+    await until(async () => (await fetch(uri)).status === 410, 'Closed playback capability remained readable');
+  }
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

@@ -21,6 +21,7 @@
 - Не коммитьте номера, коды входа, облачные пароли, API-хеши, файлы сессии и переписку. Используйте вымышленные данные в деморежиме, тестах, логах и скриншотах.
 - Перед отправкой коммита выполните `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` и `git diff --check`.
 - Прежний интерфейс проверяйте с `cargo run --locked -- --demo`. Для Preview выполняйте `npm --prefix frontend ci`, `npm --prefix frontend run check`, `npm --prefix frontend test`, `npm --prefix frontend run build`, `cargo clippy --locked -p tgrust-tauri --all-targets -- -D warnings`, `cargo test --locked -p tgrust-tauri` и `cargo build --locked -p tgrust-tauri --features custom-protocol`; визуально проверяйте только `--demo` (см. матрицу). Пакет Preview проверяйте с `scripts/test-installed-flatpak.sh --preview --ipc-wayland ПАКЕТ РЕВИЗИЯ_ИСХОДНИКОВ`; этот режим охватывает Wayland IPC, проверку файлового портала фиксируйте отдельно. Не устанавливайте Preview поверх рабочего клиента. Для сетевых изменений отдельно фиксируйте, что проверено на тестовом аккаунте. Автоматические проверки не требуют Telegram-аккаунта.
+- Для медиапроверок Preview нужны декодеры GStreamer/libav для H.264/AAC и поддержка Opus/WebM. Проверяйте декодированные кадры и перемотку, а не только загрузку метаданных; форматы и ограничения фиксируйте в матрице.
 - Сохраняйте `Cargo.lock` в репозитории. Обновляйте его вместе с изменениями зависимостей.
 
 ## GitHub

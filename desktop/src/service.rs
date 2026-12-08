@@ -16,6 +16,7 @@ use crate::media::MediaStore;
 
 mod actions;
 mod connections;
+mod playback;
 mod qr;
 mod reading;
 mod topics;
@@ -29,6 +30,7 @@ pub struct Service {
     next_connection: AtomicU64,
     pub events: broadcast::Sender<CoreEvent>,
     pub media: MediaStore,
+    pub playback: crate::playback::Playback,
     pub uploads: crate::uploads::Uploads,
     // Bound aggregate network/IPC work; reject overload instead of queuing bodies.
     pub slots: Semaphore,
@@ -118,6 +120,7 @@ impl Service {
             next_connection: AtomicU64::new(0),
             events: broadcast::channel(64).0,
             media: MediaStore::default(),
+            playback: crate::playback::Playback::default(),
             uploads: crate::uploads::Uploads::default(),
             slots: Semaphore::new(16),
             cleanup_slots: Semaphore::new(4),
@@ -225,6 +228,7 @@ impl Service {
     fn connection_response(&self, key: &str, session: &Session, step: LoginStep) -> api::Response {
         if step != LoginStep::Authorized {
             self.uploads.clear_account(key);
+            self.playback.clear_account(key);
         }
         api::Response::Connection {
             account: key.into(),
@@ -791,6 +795,8 @@ fn demo_attachment(name: &str) -> Option<Vec<u8>> {
         "demo-audio.wav" => Some(include_bytes!("../../data/demo-audio.wav").to_vec()),
         "demo-video.webm" => Some(include_bytes!("../../data/demo-video.webm").to_vec()),
         "demo-voice.ogg" => Some(include_bytes!("../../data/demo-voice.ogg").to_vec()),
+        "demo-h264.mp4" => Some(include_bytes!("../../data/demo-h264.mp4").to_vec()),
+        "demo-aac.m4a" => Some(include_bytes!("../../data/demo-aac.m4a").to_vec()),
         name if name.starts_with("sticker-") && name.ends_with(".webp") => {
             Some(include_bytes!("../../data/demo-sticker.webp").to_vec())
         }

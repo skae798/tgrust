@@ -21,3 +21,5 @@ pub mod telegram;
 pub mod updates;
 pub mod uploads;
 pub mod waveform;
+
+pub mod web_playback;

@@ -1874,7 +1874,7 @@ pub async fn sticker_video_preview(
     .await
 }
 
-async fn playback_bytes(
+pub async fn playback_bytes(
     media: PlayableMedia,
     progress: tokio::sync::watch::Sender<PlaybackProgress>,
     whole: bool,
