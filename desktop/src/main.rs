@@ -51,6 +51,10 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             .await??;
             Ok(Response::Done)
         }
+        Request::QrLogin { account, attempt } => state.qr_login(&account, attempt).await,
+        Request::QrStatus { account, attempt } => state.qr_status(&account, &attempt).await,
+        Request::CancelQr { account, attempt } => state.cancel_qr(&account, &attempt).await,
+        Request::DemoScanQr { account, attempt } => state.demo_scan_qr(&account, &attempt).await,
         Request::Login { account, value } => state.login(&account, value).await,
         Request::RestartLogin { account } => state.restart_login(&account).await,
         Request::Chats { account } => state.chats(&account).await,

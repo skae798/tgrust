@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 from gi.repository import Gio, GLib
 
 compositor_pid = int(sys.argv[1])
@@ -17,6 +18,15 @@ if b'--headless' not in command or b'--wayland-display=tgrust-tauri-test' not in
     raise SystemExit('Refusing input to an unrelated compositor')
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 service = 'org.gnome.Mutter.RemoteDesktop'
+# The Wayland socket is published before Mutter necessarily owns this name.
+# Wait only on the private bus, then retain the exact compositor PID check.
+deadline = time.monotonic() + 5
+while not bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+        'org.freedesktop.DBus', 'NameHasOwner', GLib.Variant('(s)', (service,)),
+        None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]:
+    if time.monotonic() >= deadline or not Path(f'/proc/{compositor_pid}').exists():
+        raise SystemExit('Private compositor input service did not become ready')
+    time.sleep(0.05)
 owner_pid = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
     'org.freedesktop.DBus', 'GetConnectionUnixProcessID', GLib.Variant('(s)', (service,)),
     None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]

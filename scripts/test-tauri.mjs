@@ -374,6 +374,20 @@ try {
     await input('#login-value', value); await script('document.querySelector(".login-form").requestSubmit();');
   }
   await until(() => script('return !document.querySelector("#login-value") && document.querySelector(".sidebar-footer").textContent.includes("Подключено") && document.querySelectorAll(".chat-button").length>0;'), 'Explicit demo login did not restore chats');
+  // QR uses a non-Telegram fictional payload and explicit synthetic scan.
+  await script('window.__qrExpired=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_expire",account:"demo-work"},connection:null}).then(()=>window.__qrExpired=true);');
+  await until(() => script('return window.__qrExpired && !!document.querySelector(".qr-start") && !document.querySelector(".progress-line");'), 'QR demo did not reach the phone step');
+  await click('.qr-start');
+  await until(() => script('return !!document.querySelector("svg.login-qr path")?.getAttribute("d");'), 'QR modules were not rendered');
+  assert.equal(await script('return document.querySelector("svg.login-qr").getBoundingClientRect().width>0 && document.documentElement.scrollWidth<=innerWidth && !document.querySelector("#login-value");'), true, 'QR image or narrow layout failed');
+  await screenshot('tauri-qr-narrow.png');
+  await click('.qr-cancel'); await until(() => script('return !!document.querySelector("#login-value") && !!document.querySelector(".qr-start");'), 'QR cancellation did not return to phone');
+  await click('.qr-start'); await until(() => script('return !!document.querySelector("svg.login-qr path");'), 'Second QR attempt did not render');
+  await script('document.querySelector(".welcome button.primary").click();');
+  await until(() => script('return document.querySelector("label[for=login-value]")?.textContent==="Облачный пароль";'), 'QR scan did not transition to 2FA');
+  assert.equal(await script('return document.querySelector("#login-value").value;'), '', 'QR reused a login credential');
+  await input('#login-value', 'synthetic-qr-password'); await script('document.querySelector(".login-form").requestSubmit();');
+  await until(() => script('return !document.querySelector("#login-value") && document.querySelector(".sidebar-footer").textContent.includes("Подключено") && document.querySelectorAll(".chat-button").length>0;'), 'QR password confirmation did not restore chats');
   // A large unread window must keep its gap until the user pages or explicitly jumps.
   await script('window.__unreadReady=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_unread",account:"demo-work"},connection:document.querySelector(".sidebar-footer").dataset.connection}).then(()=>window.__unreadReady=true);');
   await until(() => script('return window.__unreadReady;'), 'Unread fixture did not initialize');
@@ -427,7 +441,7 @@ try {
   await until(() => script('return !document.querySelector("#read-all-title") && !document.querySelector(".chat-button.selected .unread");'), 'Confirmed read-all failed');
   await script('document.querySelectorAll(".history-newer button")[1].click();');
   await until(() => script('return document.body.innerText.includes("Synthetic unread message 240") && !document.querySelector(".history-newer");'), 'Explicit jump to latest failed');
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
 } catch (error) {
   if (session) {

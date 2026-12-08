@@ -1,9 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(feature = "legacy-gtk")]
 use anyhow::ensure;
 use anyhow::{Context, Result};
-#[cfg(feature = "legacy-gtk")]
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use grammers_client::tl::enums;
 use grammers_session::updates::UpdatesLike;
@@ -11,22 +9,60 @@ use grammers_session::updates::UpdatesLike;
 use gtk::gdk;
 use tokio::sync::{mpsc, watch};
 
-#[cfg(feature = "legacy-gtk")]
-pub fn texture(token: &[u8]) -> Result<gdk::MemoryTexture> {
-    use qrcodegen::{QrCode, QrCodeEcc};
-    ensure!(!token.is_empty(), "Telegram вернул пустой код входа");
+/// A bounded module grid, shared by native GTK and the webview. Never log it:
+/// the modules carry the same authorization capability as the Telegram token.
+pub struct Matrix {
+    pub size: u32,
+    pub rows: Vec<String>,
+}
+
+pub fn matrix(token: &[u8]) -> Result<Matrix> {
+    ensure!(
+        !token.is_empty() && token.len() <= 4096,
+        "Некорректный код входа"
+    );
     let url = format!("tg://login?token={}", URL_SAFE_NO_PAD.encode(token));
-    let code = QrCode::encode_text(&url, QrCodeEcc::Medium)
+    matrix_text(&url)
+}
+
+/// Encode a bounded plain payload. GTK and Preview share the same grid renderer.
+pub fn matrix_text(value: &str) -> Result<Matrix> {
+    ensure!(value.len() <= 8192, "Слишком длинное содержимое QR-кода");
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let code = QrCode::encode_text(value, QrCodeEcc::Medium)
         .map_err(|_| anyhow::anyhow!("Не удалось создать QR-код"))?;
     const BORDER: i32 = 4;
-    let cells = code.size() + BORDER * 2;
+    let size = code.size() + BORDER * 2;
+    let rows = (0..size)
+        .map(|y| {
+            (0..size)
+                .map(|x| {
+                    if code.get_module(x - BORDER, y - BORDER) {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Ok(Matrix {
+        size: size as u32,
+        rows,
+    })
+}
+
+#[cfg(feature = "legacy-gtk")]
+pub fn texture(token: &[u8]) -> Result<gdk::MemoryTexture> {
+    let grid = matrix(token)?;
+    let cells = grid.size as usize;
     let scale = (220 / cells).max(1);
     let width = cells * scale;
-    let row_length = width as usize * 3;
-    let mut pixels = Vec::with_capacity(width as usize * row_length);
+    let row_length = width * 3;
+    let mut pixels = Vec::with_capacity(width * row_length);
     for y in 0..width {
         for x in 0..width {
-            let value = if code.get_module(x / scale - BORDER, y / scale - BORDER) {
+            let value = if grid.rows[y / scale].as_bytes()[x / scale] == b'1' {
                 0
             } else {
                 255
@@ -35,8 +71,8 @@ pub fn texture(token: &[u8]) -> Result<gdk::MemoryTexture> {
         }
     }
     Ok(gdk::MemoryTexture::new(
-        width,
-        width,
+        width as i32,
+        width as i32,
         gdk::MemoryFormat::R8g8b8,
         &glib::Bytes::from_owned(pixels),
         row_length,
@@ -91,6 +127,31 @@ pub async fn wait(
 mod tests {
     use super::*;
     use grammers_client::tl::types;
+
+    #[test]
+    fn module_grids_keep_quiet_zones_and_reject_empty_or_oversize_credentials() {
+        let grid = matrix(b"fictional-test-token").unwrap();
+        let size = grid.size as usize;
+        assert!((29..=185).contains(&size));
+        assert_eq!(grid.rows.len(), size);
+        assert!(
+            grid.rows
+                .iter()
+                .all(|r| r.len() == size && r.bytes().all(|b| matches!(b, b'0' | b'1')))
+        );
+        for (y, row) in grid.rows.iter().enumerate() {
+            for (x, cell) in row.bytes().enumerate() {
+                if x < 4 || y < 4 || x >= size - 4 || y >= size - 4 {
+                    assert_eq!(cell, b'0');
+                }
+            }
+        }
+        assert!(grid.rows[4..11].iter().all(|row| row.as_bytes()[4] == b'1'));
+        assert!(matrix(&[]).is_err());
+        assert!(matrix(&[0; 4097]).is_err());
+        let demo = matrix_text("tgrust Preview: fictional QR demonstration").unwrap();
+        assert_ne!(demo.rows, grid.rows);
+    }
 
     #[test]
     fn qr_expiration_obeys_server_timestamp_with_retry_bounds() {
