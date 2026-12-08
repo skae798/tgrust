@@ -328,6 +328,31 @@ pub struct PlaybackProgress {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct AudioInfo {
+    pub title: Option<String>,
+    pub performer: Option<String>,
+    pub duration: Option<u32>,
+    /// Already unpacked amplitudes, not Telegram's packed five-bit byte string.
+    pub waveform: Vec<u8>,
+}
+impl From<tgrust::model::AudioInfo> for AudioInfo {
+    fn from(audio: tgrust::model::AudioInfo) -> Self {
+        Self {
+            title: audio.title.map(|s| s.chars().take(1024).collect()),
+            performer: audio.performer.map(|s| s.chars().take(1024).collect()),
+            duration: audio.duration,
+            waveform: audio
+                .waveform
+                .into_iter()
+                .take(48)
+                .map(|v| v.min(31))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Message {
     pub id: i32,
     pub sender: String,
@@ -340,6 +365,7 @@ pub struct Message {
     pub attachment: Option<String>,
     pub photo: bool,
     pub playback: Option<PlaybackKind>,
+    pub audio: Option<AudioInfo>,
     pub spoiler: bool,
     pub ephemeral: bool,
     pub reply_to: Option<i32>,
@@ -375,6 +401,11 @@ impl From<tgrust::model::Message> for Message {
                 None
             } else {
                 message.playback.map(Into::into)
+            },
+            audio: if message.ephemeral {
+                None
+            } else {
+                message.audio.map(Into::into)
             },
             spoiler: message.media_spoiler.is_some(),
             ephemeral: message.ephemeral,
@@ -827,6 +858,31 @@ pub struct CoreEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audio_projection_preserves_unpacked_waveform_and_bounds_untrusted_metadata() {
+        let mut voice = tgrust::demo::history(5).remove(2);
+        let original = voice.audio.as_ref().unwrap().waveform.clone();
+        assert_eq!(
+            Message::from(voice.clone()).audio.unwrap().waveform,
+            original
+        );
+        voice.ephemeral = true;
+        assert!(Message::from(voice).audio.is_none());
+        let audio: AudioInfo = tgrust::model::AudioInfo {
+            title: Some("🎵".repeat(2000)),
+            performer: Some("<script>fictional</script>".into()),
+            duration: Some(3600),
+            waveform: vec![255; 5000],
+        }
+        .into();
+        assert_eq!(audio.title.unwrap().chars().count(), 1024);
+        assert_eq!(
+            audio.performer.as_deref(),
+            Some("<script>fictional</script>")
+        );
+        assert_eq!(audio.duration, Some(3600));
+        assert_eq!(audio.waveform, vec![31; 48]);
+    }
     #[test]
     fn timed_manual_save_policy_comes_from_the_shared_core_model() {
         let mut message = tgrust::demo::history(1).remove(0);
