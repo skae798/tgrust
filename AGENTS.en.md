@@ -23,6 +23,7 @@ Develop an unofficial Telegram client in Rust for GNOME and Wayland. Verify adve
 - Keep phone numbers, sign-in codes, two-step verification passwords, API hashes, session files, and conversations out of commits. Use fictional data in demo mode, tests, logs, and screenshots.
 - Before pushing a commit, run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `git diff --check`.
 - Check the legacy UI with `cargo run --locked -- --demo`. For Preview run `npm --prefix frontend ci`, `npm --prefix frontend run check`, `npm --prefix frontend test`, `npm --prefix frontend run build`, `cargo clippy --locked -p tgrust-tauri --all-targets -- -D warnings`, `cargo test --locked -p tgrust-tauri`, and `cargo build --locked -p tgrust-tauri --features custom-protocol`; visually check only `--demo` (see the matrix). Check a Preview bundle with `scripts/test-installed-flatpak.sh --preview --ipc-wayland BUNDLE SOURCE_REVISION`; this mode covers Wayland IPC, while file-portal coverage must be recorded separately. Do not install Preview over the working client. For network changes, record what you verified with a test account. Automated checks require no Telegram account.
+- Preview media checks require GStreamer/libav H.264/AAC decoders and Opus/WebM support. Verify decoded frames and seeking rather than metadata loading alone; record formats and limitations in the matrix.
 - Keep `Cargo.lock` in the repository and update it alongside dependency changes.
 
 ## GitHub
