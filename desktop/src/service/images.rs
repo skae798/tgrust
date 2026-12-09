@@ -195,8 +195,14 @@ impl Service {
                     self.media.revoke(key, session.connection, reference);
                     anyhow::bail!("Сообщение больше недоступно");
                 };
-                let message = scoped_message(message, owner.target)
-                    .inspect_err(|_| self.media.revoke(key, session.connection, reference))?;
+                // The aggregate dialog preview may show the last message from
+                // any forum topic; history/revealed images keep exact topic scope.
+                let message = if owner.role == Role::ChatPreview {
+                    message
+                } else {
+                    scoped_message(message, owner.target)
+                        .inspect_err(|_| self.media.revoke(key, session.connection, reference))?
+                };
                 let expected = if owner.role == Role::Revealed {
                     if concealed_source(&message, owner.target.chat) == Some(image)
                         && message.thumbnail.is_none()

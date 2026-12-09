@@ -37,6 +37,36 @@ async fn project(service: &Service, message: model::Message) -> api::Message {
 }
 
 #[tokio::test]
+async fn dialog_thumbnail_can_reference_a_forum_topic_but_conversation_images_cannot_cross_topics()
+{
+    let (service, mut message) = fixture().await;
+    message.media_spoiler = None;
+    message.topic = Some(9);
+    let session = service.authorized("demo").await.unwrap();
+    let Backend::Demo(demo) = &session.backend else {
+        panic!()
+    };
+    demo.lock()
+        .await
+        .history
+        .get_mut(&5)
+        .unwrap()
+        .insert(100, message.clone());
+    let reference = project(&service, message.clone()).await.thumbnail.unwrap();
+    assert!(service.load_image("demo", &reference).await.is_err());
+    let mut chat = demo::chats().into_iter().find(|chat| chat.id == 5).unwrap();
+    chat.forum = true;
+    chat.last_message_id = message.id;
+    chat.preview_image = message.preview_image(5);
+    let reference = service
+        .project_chat("demo", &session, chat, service.media.next_epoch())
+        .thumbnail
+        .unwrap();
+    service.load_image("demo", &reference).await.unwrap();
+    assert!(service.media.get(&reference).is_some());
+}
+
+#[tokio::test]
 async fn late_thumbnail_preserves_consent_only_for_the_same_source_and_rotates_disabled_urls() {
     let (service, mut message) = fixture().await;
     message.thumbnail = None;
