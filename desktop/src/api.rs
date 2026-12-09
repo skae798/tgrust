@@ -328,6 +328,27 @@ pub struct DialogSnapshot {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct Contact {
+    pub chat: Chat,
+    pub name: String,
+    pub usernames: Vec<String>,
+    pub phone: Option<String>,
+    pub available: bool,
+    pub is_self: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct ContactPage {
+    pub snapshot: String,
+    pub query: String,
+    pub offset: u32,
+    pub total: u32,
+    pub next: Option<u32>,
+    pub contacts: Vec<Contact>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct SearchHit {
     pub chat: Chat,
     pub target: Conversation,
@@ -642,6 +663,22 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    Contacts {
+        account: String,
+        scope: String,
+        request: String,
+        refresh: bool,
+        query: String,
+        snapshot: Option<String>,
+        offset: u32,
+    },
+    ResolveContact {
+        account: String,
+        scope: String,
+        request: String,
+        snapshot: String,
+        peer: String,
+    },
     SearchMessages {
         account: String,
         scope: String,
@@ -666,6 +703,14 @@ pub enum Request {
         account: String,
         scope: String,
         request: String,
+    },
+    CancelContacts {
+        account: String,
+        scope: String,
+        request: String,
+    },
+    DemoContacts {
+        account: String,
     },
     DemoSearch {
         account: String,
@@ -890,6 +935,7 @@ impl Request {
         matches!(
             self,
             Self::DemoDisconnect { .. }
+                | Self::DemoContacts { .. }
                 | Self::DemoSearch { .. }
                 | Self::DemoDialogs { .. }
                 | Self::DemoReplies { .. }
@@ -908,6 +954,7 @@ impl Request {
                 | Self::ReleaseUploads { .. }
                 | Self::CancelQr { .. }
                 | Self::CancelSearch { .. }
+                | Self::CancelContacts { .. }
                 | Self::CancelPlayback { .. }
                 | Self::ReleasePlayback { .. }
         )
@@ -927,10 +974,14 @@ impl Request {
             | Self::CancelPlayback { .. }
             | Self::ReleasePlayback { .. }
             | Self::PlaybackStatus { .. } => None,
-            Self::Dialogs { account, .. }
+            Self::Contacts { account, .. }
+            | Self::ResolveContact { account, .. }
+            | Self::CancelContacts { account, .. }
+            | Self::Dialogs { account, .. }
             | Self::SearchMessages { account, .. }
             | Self::SearchPage { account, .. }
             | Self::ResolveSearch { account, .. }
+            | Self::DemoContacts { account, .. }
             | Self::DemoSearch { account, .. }
             | Self::CancelSearch { account, .. }
             | Self::WriteDialog { account, .. }
@@ -975,6 +1026,19 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Contacts {
+        account: String,
+        scope: String,
+        request: String,
+        page: ContactPage,
+    },
+    ContactTarget {
+        account: String,
+        scope: String,
+        request: String,
+        snapshot: String,
+        contact: Contact,
+    },
     SearchTarget {
         account: String,
         scope: String,
@@ -1185,6 +1249,7 @@ mod tests {
     #[test]
     fn fixture_commands_are_classified_before_connection_or_account_access() {
         for kind in [
+            "demo_contacts",
             "demo_search",
             "demo_dialogs",
             "demo_replies",

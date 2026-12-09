@@ -17,6 +17,7 @@ use crate::media::MediaStore;
 mod actions;
 mod albums;
 mod connections;
+mod contacts;
 mod dialogs;
 mod images;
 mod playback;
@@ -68,6 +69,7 @@ struct Demo {
     folders: Vec<model::ChatFolder>,
     pinned_dialogs: Vec<i64>,
     extra_chats: HashMap<i64, model::Chat>,
+    contact_list: Option<Arc<Vec<model::Contact>>>,
 }
 
 impl Demo {
@@ -112,6 +114,7 @@ pub struct Session {
     actions: Mutex<()>,
     dialogs: Mutex<dialogs::Tracking>,
     search: search::Catalog,
+    contacts: contacts::Catalog,
     qr: qr::Qr,
 }
 
@@ -252,6 +255,7 @@ impl Service {
 
     fn connection_response(&self, key: &str, session: &Session, step: LoginStep) -> api::Response {
         if step != LoginStep::Authorized {
+            session.contacts.clear();
             self.uploads.clear_account(key);
             self.playback.clear_account(key);
             self.media.clear_account(key);
@@ -337,6 +341,7 @@ impl Service {
                                 .map(|chat| chat.id)
                                 .collect(),
                             extra_chats: HashMap::new(),
+                            contact_list: None,
                         }))
                     })
                     .clone(),
@@ -366,6 +371,7 @@ impl Service {
             actions: Mutex::new(()),
             dialogs: Mutex::default(),
             search: search::Catalog::default(),
+            contacts: contacts::Catalog::default(),
             qr: qr::Qr::default(),
         }))
     }

@@ -2,6 +2,8 @@ import { Images } from './images';
 import {dialogState,folderContains,sameDialogChange,type DialogState} from './dialogs';
 import type {DialogChange} from './generated/DialogChange';
 import type {DialogSnapshot} from './generated/DialogSnapshot';
+import {Contacts,type ContactView} from './contacts';
+import type {Contact} from './generated/Contact';
 import {MessageSearch,type SearchView} from './search';
 import type {SearchHit} from './generated/SearchHit';
 import { mediaPresentation, pruneReveals, type MediaReveal } from './reveals';
@@ -97,6 +99,7 @@ export interface PhotoView {
   busy: 'copy' | 'save' | null; error: string; feedback: string;
 }
 export interface View {
+  contacts:ContactView|null;
   search:SearchView|null;
   dialogs:Map<string,DialogState>;
   playback: PlayerView | null;
@@ -120,10 +123,11 @@ export interface View {
 }
 
 export class Client {
-  readonly value: View = { search:null, dialogs:new Map(), playback: null, qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
+  readonly value: View = { contacts:null, search:null, dialogs:new Map(), playback: null, qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
   readonly store = writable(this.value);
   readonly player: Player;
   readonly messageSearch:MessageSearch;
+  readonly contacts:Contacts;
   private selection = 0;
   private replyJob?: {account:string; chat:string; history:History; message:number; reply:number};
   private qrTimer: unknown;
@@ -163,8 +167,26 @@ export class Client {
       const account=this.value.account,state=this.value.accountStates.get(account);
       return !this.disposed && state?.step==='authorized' && !state.failed ? {account,connection:state.connection,realm:state.realm}:null;
     },(hit,current,complete,mayFocus)=>this.showSearchHit(hit,current,complete,mayFocus),()=>{this.value.search=this.messageSearch.value;this.notify();});
+    this.contacts=new Contacts((request,connection)=>this.transport.call(request,connection),()=>{
+      const account=this.value.account,state=this.value.accountStates.get(account);
+      return !this.disposed && state?.step==='authorized' && !state.failed?{account,connection:state.connection,realm:state.realm}:null;
+    },(contact,current,complete)=>this.showContact(contact,current,complete),()=>{this.value.contacts=this.contacts.value;this.notify();});
   }
-  openMessageSearch(scoped=false){this.closePhoto();return this.messageSearch.open(scoped && this.value.chat?parentChat(this.value.chat):null);}
+  openContacts(){this.messageSearch.close();this.closePhoto();return this.contacts.open();}
+  openMessageSearch(scoped=false){this.contacts.close();this.closePhoto();return this.messageSearch.open(scoped && this.value.chat?parentChat(this.value.chat):null);}
+  private async showContact(contact:Contact,current:()=>boolean,complete:()=>void):Promise<boolean>{
+    const account=this.value.account,source=this.value.chat,selection=this.selection,id=contact.chat.id;
+    const revision=this.value.dialogs.get(account)?.revision;
+    const owns=()=>current() && this.value.account===account && this.value.chat===source && this.selection===selection;
+    if(!owns() || !await this.load(account,id,false,{kind:'open'},owns)){
+      if(owns())throw new Error(this.history(account,id).error || 'Контакт больше недоступен');return false;
+    }
+    if(!owns())return false;
+    const owner=this.account(account),known=owner.chats.find(chat=>chat.id===id);
+    if(!known)owner.chats=[...owner.chats,contact.chat];
+    else if(this.value.dialogs.get(account)?.revision===revision)owner.chats=owner.chats.map(chat=>chat.id===id?{...chat,title:contact.chat.title,avatar:contact.chat.avatar,can_write:contact.chat.can_write,chat_kind:contact.chat.chat_kind}:chat);
+    this.adjustDialogView(account,id);this.hideMedia();this.closePhoto();this.value.chat=id;this.manualReads.delete(scope(account,id));complete();this.notify();return true;
+  }
   private async showSearchHit(hit:SearchHit,current:()=>boolean,complete:()=>void,mayFocus:()=>boolean):Promise<boolean>{
     const account=this.value.account,source=this.value.chat,selection=this.selection,destination=conversationKey(hit.target);
     const listRevision=this.value.dialogs.get(account)?.revision;
@@ -209,6 +231,7 @@ export class Client {
   }
   private hideMedia() { this.cancelReply(); this.value.histories.get(scope(this.value.account,this.value.chat))?.reveals.clear(); }
   private invalidateConnection(account: string) {
+    if(this.contacts.value?.account===account)this.contacts.close();
     if(this.messageSearch.value?.account===account)this.messageSearch.close();
     const dialogs=this.value.dialogs.get(account);
     if(dialogs){dialogs.revision=0n;dialogs.generation++;dialogs.loading=false;dialogs.pending.clear();dialogs.error='';dialogs.errors.clear();}
@@ -232,6 +255,7 @@ export class Client {
     if (next === current && state.failed) throw new Error('Соединение аккаунта завершено');
     if (next !== current) { state.connection = response.connection; state.failed = false; state.reconnecting = false; this.invalidateConnection(response.account); }
     if (state.step === 'authorized' && response.step !== 'authorized') {
+      if(this.contacts.value?.account===response.account)this.contacts.close();
       if(this.messageSearch.value?.account===response.account)this.messageSearch.close();
       state.realm++; state.chats = []; this.images.invalidate(response.account);
       if (this.value.forward?.account === response.account) this.closeForward();
@@ -259,13 +283,14 @@ export class Client {
       if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
     }, delay);
   }
-  dispose() { this.messageSearch.close(); this.hideMedia(); this.closePhoto(); this.images.dispose(); this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
+  dispose() { this.contacts.close();this.messageSearch.close(); this.hideMedia(); this.closePhoto(); this.images.dispose(); this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
   async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {
       const response = await this.call({ kind: 'startup' });
       if (response.kind !== 'startup') throw new Error('Некорректный ответ запуска');
       this.messageSearch.setScope(response.search_scope ?? '0');
+      this.contacts.setScope(response.search_scope ?? '0');
       this.value.demo = response.demo;
       this.value.accounts = response.accounts;
       this.value.hasCredentials = response.has_credentials;
@@ -276,7 +301,7 @@ export class Client {
   }
   async connect(account: string, keepChat = false, automatic = false) {
     if (this.disposed) return;
-    this.messageSearch.close();
+    this.contacts.close();this.messageSearch.close();
     this.dismissQr();
     this.cancelRetry(); if (!automatic) this.retryAttempt = 0;
     const chat = keepChat && this.value.account === account ? this.value.chat : '';
@@ -436,7 +461,7 @@ export class Client {
     if(!accepted && this.value.dialogs.get(account)?.error)throw new Error(this.dialogs(account).error);
   }
   async selectChat(chat: string) {
-    this.messageSearch.close();
+    this.contacts.close();this.messageSearch.close();
     this.hideMedia(); this.closePhoto();
     this.adjustDialogView(this.value.account,parentChat(chat));
     this.value.chat = chat; this.notify();
@@ -458,14 +483,14 @@ export class Client {
     else await this.load(account, key, false, explicit ? { kind: 'open' } : undefined);
   }
   async selectTopic(topic: number) {
-    this.messageSearch.close();
+    this.contacts.close();this.messageSearch.close();
     const { account, chat } = this.value; const parent = parentChat(chat); const metadata = this.forum(account, parent).items.get(topic);
     if (!metadata) return;
     const key = conversationKey({ chat: parent, topic }); this.hideMedia(); this.closePhoto(); this.value.chat = key;
     this.history(account,key).topic = metadata; this.manualReads.delete(scope(account, parent)); this.notify(); await this.load(account,key,false,{ kind: 'open' });
   }
   async back() {
-    this.messageSearch.close();
+    this.contacts.close();this.messageSearch.close();
     this.hideMedia(); this.closePhoto();
     const { account, chat } = this.value;
     if (chat && conversation(chat).topic !== null) { this.value.chat = parentChat(chat); this.notify(); await this.loadTopics(account, this.value.chat); }
