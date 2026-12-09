@@ -372,6 +372,8 @@ pub struct Message {
     pub playback: Option<PlaybackKind>,
     pub audio: Option<AudioInfo>,
     pub spoiler: bool,
+    pub spoiler_token: Option<String>,
+    pub revealed_thumbnail: Option<String>,
     pub ephemeral: bool,
     pub reply_to: Option<i32>,
     pub edited: bool,
@@ -430,6 +432,8 @@ impl From<tgrust::model::Message> for Message {
                 message.audio.map(Into::into)
             },
             spoiler: message.media_spoiler.is_some(),
+            spoiler_token: None,
+            revealed_thumbnail: None,
             ephemeral: message.ephemeral,
             reply_to: message.reply_to,
             edited: message.edited,
@@ -514,6 +518,12 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    RevealMedia {
+        account: String,
+        chat: Conversation,
+        message: i32,
+        reference: String,
+    },
     CopyPhoto {
         account: String,
         chat: Conversation,
@@ -535,6 +545,10 @@ pub enum Request {
     },
     DemoMedia {
         account: String,
+    },
+    DemoSpoilers {
+        account: String,
+        replaced: bool,
     },
     DemoUnread {
         account: String,
@@ -696,6 +710,18 @@ pub enum Request {
 }
 
 impl Request {
+    pub fn is_demo_only(&self) -> bool {
+        matches!(
+            self,
+            Self::DemoDisconnect { .. }
+                | Self::DemoExpire { .. }
+                | Self::DemoAlbums { .. }
+                | Self::DemoMedia { .. }
+                | Self::DemoSpoilers { .. }
+                | Self::DemoUnread { .. }
+                | Self::DemoScanQr { .. }
+        )
+    }
     pub fn local_cleanup(&self) -> bool {
         matches!(
             self,
@@ -734,6 +760,7 @@ impl Request {
             | Self::History { account, .. }
             | Self::DemoAlbums { account, .. }
             | Self::DemoMedia { account, .. }
+            | Self::DemoSpoilers { account, .. }
             | Self::DemoUnread { account, .. }
             | Self::HistoryWindow { account, .. }
             | Self::ReadVisible { account, .. }
@@ -748,6 +775,7 @@ impl Request {
             | Self::Save { account, .. }
             | Self::LoadImage { account, .. }
             | Self::CopyPhoto { account, .. }
+            | Self::RevealMedia { account, .. }
             | Self::Preview { account, .. } => Some(account),
         }
     }
@@ -757,6 +785,13 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    MediaRevealed {
+        account: String,
+        chat: Conversation,
+        message: i32,
+        reference: String,
+        thumbnail: Option<String>,
+    },
     Playback {
         account: String,
         chat: Conversation,
@@ -903,6 +938,44 @@ pub struct CoreEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixture_commands_are_classified_before_connection_or_account_access() {
+        for kind in [
+            "demo_disconnect",
+            "demo_expire",
+            "demo_albums",
+            "demo_media",
+            "demo_spoilers",
+            "demo_unread",
+            "demo_scan_qr",
+        ] {
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "kind": kind, "account": "fictional", "latest": false,
+                "replaced": false, "attempt": "fictional",
+            }))
+            .unwrap();
+            assert!(request.is_demo_only(), "{kind}");
+        }
+        assert!(!Request::Startup.is_demo_only());
+        assert!(
+            !Request::Connect {
+                account: "fictional".into()
+            }
+            .is_demo_only()
+        );
+        assert!(
+            !Request::RevealMedia {
+                account: "fictional".into(),
+                chat: Conversation {
+                    chat: "5".into(),
+                    topic: None
+                },
+                message: 1,
+                reference: "fictional".into(),
+            }
+            .is_demo_only()
+        );
+    }
     #[test]
     fn dimensions_use_visual_metadata_and_never_expose_timed_sizes() {
         let mut video = tgrust::demo::history(5).remove(1);

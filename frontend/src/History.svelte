@@ -7,6 +7,8 @@
   import { historyRows, receiptEligible, type HistoryRow } from './lib/albums';
   import type { Images } from './lib/images';
   import type { Message } from './lib/generated/Message';
+  import type { MediaReveal } from './lib/reveals';
+  export let reveals = new Map<number, MediaReveal>();
   export let images: Images;
   export let account: string;
   export let messages: Message[] = [];
@@ -33,6 +35,7 @@
   export let save: (message: Message) => void;
   export let play: (message: Message) => void;
   export let preview: (message: Message) => void;
+  export let reveal: (message: Message) => void;
   export let reply: (message: Message) => void;
   export let remove: (message: Message) => void;
   export let edit: (message: Message) => void;
@@ -60,7 +63,7 @@
     }, 200);
   }
   $: rows = historyRows(messages);
-  $: commands = {reply, remove, edit, pin, react, forward, save, play, preview, openLink};
+  $: commands = {reply, remove, edit, pin, react, forward, save, play, preview, reveal, openLink};
   $: firstUnread = anchor === null ? undefined : messages.find(message=>!message.outgoing && message.id>anchor! )?.id;
   let previousRows: HistoryRow[]=[];
   let previousShape='';
@@ -158,10 +161,10 @@
       {#if row}
         <div class="message-row" data-row-key={row.key} data-index={item.index} use:measure style:transform={`translateY(${item.start}px)`}>
           {#if row.collage}
-            <AlbumCard messages={row.messages} {commands} {images} {account} unread={row.messages.some(message=>message.id===firstUnread)} {canReply} {canAct} {commonReactions} {marking} />
+            <AlbumCard messages={row.messages} {commands} {images} {account} {reveals} unread={row.messages.some(message=>message.id===firstUnread)} {canReply} {canAct} {commonReactions} {marking} />
           {:else}
             {#each row.messages as message (message.id)}
-              <MessageCard {message} {commands} {images} {account} unread={message.id===firstUnread} {canReply} {canAct} {commonReactions} {marking} />
+              <MessageCard {message} {commands} {images} {account} revealState={reveals.get(message.id)} unread={message.id===firstUnread} {canReply} {canAct} {commonReactions} {marking} />
             {/each}
           {/if}
         </div>

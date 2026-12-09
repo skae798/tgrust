@@ -81,3 +81,7 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 .photo-modal header strong { min-width:0; overflow-wrap:anywhere; }
 .photo-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; margin-inline-start:auto; }
 .photo-feedback:empty { margin:0; }
+.message-media { min-width:0; }
+.reveal-media { width:100%; min-height:92px; margin-top:6px; }
+.spoiler-error { display:block; font-size:11px; overflow-wrap:anywhere; padding:4px; }
+.reveal-media[aria-busy="true"],.collage-open[aria-busy="true"] { opacity:.65; }

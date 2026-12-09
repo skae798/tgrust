@@ -60,7 +60,10 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
       assert.equal(await script('return !!document.querySelector(`.collage-tile[data-message-id="301"] img`);'),false,'Spoiled album image loaded before a gesture');
       await script('document.querySelector(`.collage-tile[data-message-id="300"] .collage-open`).focus();');await keys('\uE004','\uE004','\uE004');
       assert.equal(await script('return document.activeElement?.matches(".collage-open") && document.activeElement.closest(".collage-tile")?.dataset.messageId;'),'301','Tab order did not follow album message order');
-      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Spoiler gesture opened the wrong member');await click('.photo-modal .close-photo');
+      await keys('\uE007');await until(()=>script('const n=document.querySelector(`.collage-tile[data-message-id="301"]`),i=n?.querySelector("img");return i?.complete && i.naturalWidth>0 && !n.querySelector(".concealed");'),'Album spoiler did not reveal in place');
+      assert.equal(await script('return !!document.querySelector(".photo-modal,.media-modal");'),false,'Album reveal opened media automatically');
+      assert.equal(await script('return document.activeElement?.closest(".collage-tile")?.dataset.messageId;'),'301','Album reveal lost focus');
+      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Revealed album gesture opened the wrong member');await click('.photo-modal .close-photo');
     }
     if(count===5) {
       await click('.collage-tile[data-message-id="504"] .collage-open');await until(()=>script('return document.querySelector(".media-modal")?.dataset.playbackMessage==="504" && document.querySelector("video")?.duration>1;'),'Album video opened the wrong member');

@@ -1,6 +1,53 @@
 use super::*;
 use crate::media::{Owner, Role};
+
+#[cfg(test)]
+mod spoiler_tests;
 impl Service {
+    pub async fn reveal_media(
+        &self,
+        key: &str,
+        target: model::Conversation,
+        id: i32,
+        reference: &str,
+    ) -> Result<api::Response> {
+        let session = self.authorized(key).await?;
+        let registered = self.media.source(key, session.connection, reference)?;
+        let owner = Owner {
+            account: key.into(),
+            connection: session.connection,
+            target,
+            message: Some(id),
+            role: Role::Concealed,
+        };
+        ensure!(
+            registered.owner == owner,
+            "Спойлер принадлежит другому сообщению"
+        );
+        let message = self.message(key, target, id).await?;
+        let source = concealed_source(&message, target.chat);
+        if source != Some(registered.image)
+            || message
+                .thumbnail
+                .is_some_and(|media| Some(media) != message.media_spoiler)
+        {
+            self.media.revoke_spoiler(&owner, reference);
+            anyhow::bail!("Вложение изменилось. Обновите историю");
+        }
+        let thumbnail = message
+            .thumbnail
+            .map(|media| model::ChatImage::attachment(target.chat, id, media));
+        let thumbnail = self
+            .media
+            .reveal(&owner, reference, registered.image, thumbnail)?;
+        Ok(api::Response::MediaRevealed {
+            account: key.into(),
+            chat: target.into(),
+            message: id,
+            reference: reference.into(),
+            thumbnail,
+        })
+    }
     pub async fn photo_for_copy(
         &self,
         key: &str,
@@ -50,12 +97,31 @@ impl Service {
             message.sender_avatar.map(model::ChatImage::Avatar),
         );
         let thumbnail = project(Role::Thumbnail, message.preview_image(target.chat));
+        let source = concealed_source(&message, target.chat);
+        let concealed_thumbnail = source.filter(|_| message.thumbnail == message.media_spoiler);
+        let spoiler_token = self
+            .media
+            .project_spoiler(
+                owner(Role::Concealed),
+                source,
+                concealed_thumbnail,
+                session.stop.subscribe(),
+                epoch,
+            )
+            .ok()
+            .flatten();
+        let revealed_thumbnail = spoiler_token.as_ref().and_then(|_| {
+            self.media
+                .revealed_thumbnail(&owner(Role::Concealed), concealed_thumbnail)
+        });
         if message.ephemeral || !message.photo_preview {
             project(Role::Preview, None);
         }
         let mut view: api::Message = message.into();
         view.avatar = avatar;
         view.thumbnail = thumbnail;
+        view.spoiler_token = spoiler_token;
+        view.revealed_thumbnail = revealed_thumbnail;
         view
     }
     pub(super) fn project_chat(
@@ -101,6 +167,7 @@ impl Service {
             mut stopped,
             gate,
         } = self.media.source(key, session.connection, reference)?;
+        ensure!(owner.role != Role::Concealed, "Сначала раскройте медиа");
         let _permit = self
             .image_slots
             .try_acquire()
@@ -128,7 +195,19 @@ impl Service {
                     self.media.revoke(key, session.connection, reference);
                     anyhow::bail!("Сообщение больше недоступно");
                 };
-                let expected = message.preview_image(owner.target.chat);
+                let message = scoped_message(message, owner.target)
+                    .inspect_err(|_| self.media.revoke(key, session.connection, reference))?;
+                let expected = if owner.role == Role::Revealed {
+                    if concealed_source(&message, owner.target.chat) == Some(image)
+                        && message.thumbnail.is_none()
+                    {
+                        anyhow::bail!("Миниатюра пока недоступна");
+                    }
+                    concealed_source(&message, owner.target.chat)
+                        .filter(|_| message.thumbnail == message.media_spoiler)
+                } else {
+                    message.preview_image(owner.target.chat)
+                };
                 if expected != Some(image) {
                     self.media.revoke(key, session.connection, reference);
                     anyhow::bail!("Изображение сообщения изменилось");
@@ -159,6 +238,13 @@ impl Service {
         };
         tokio::select! { biased; _ = stopped.wait_for(|stopped| *stopped) => anyhow::bail!("Соединение закрыто"), result = work => result }
     }
+}
+
+fn concealed_source(message: &model::Message, chat: i64) -> Option<model::ChatImage> {
+    (!message.ephemeral)
+        .then_some(message.media_spoiler)
+        .flatten()
+        .map(|media| model::ChatImage::attachment(chat, message.id, media))
 }
 
 #[cfg(test)]
