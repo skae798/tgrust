@@ -26,7 +26,7 @@
     {@const tile=tiles[index]}
     {@const media=mediaPresentation(message,reveals.get(message.id))}
     {#if tile}
-      <div class="collage-tile" data-message-id={message.id} data-message-anchor={message.id} style:left={`${tile.x}px`} style:top={`${tile.y}px`} style:width={`${tile.width}px`} style:height={`${tile.height}px`}>
+      <div class="collage-tile" tabindex="-1" data-message-id={message.id} data-message-anchor={message.id} style:left={`${tile.x}px`} style:top={`${tile.y}px`} style:width={`${tile.width}px`} style:height={`${tile.height}px`}>
         <button class="collage-open" class:concealed={media.concealed} class:open-playback={!media.concealed && message.playback === 'video'} disabled={media.concealed && (!canAct || !message.spoiler_token)} aria-disabled={media.pending} aria-busy={media.pending} aria-label={media.concealed ? `Показать медиа со спойлером, элемент ${index+1} из ${messages.length}` : `Открыть ${message.playback === 'video' ? 'видео' : 'фото'} ${index+1} из ${messages.length}, ${message.attachment ?? ''}`} on:click={()=>{if(media.concealed){if(!media.pending)commands.reveal(message);}else if(message.playback === 'video')commands.play(message);else commands.preview(message);}}>
           {#if media.concealed}<span>{media.pending ? 'Раскрытие…' : 'Скрытое медиа'}</span>{:else}<RemoteImage {images} {account} reference={media.thumbnail} fallback={message.playback === 'video' ? '▶' : 'Фото'} />{/if}
           {#if media.error}<span class="spoiler-error" role="alert">{media.error}</span>{/if}

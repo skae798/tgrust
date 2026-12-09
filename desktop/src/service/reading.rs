@@ -172,6 +172,7 @@ impl Service {
             "Некорректная беседа"
         );
         match query {
+            Q::Around { message } => ensure!(message > 0, "Некорректное сообщение"),
             Q::Before { before } => ensure!(before > 0, "Некорректная граница истории"),
             Q::After { after } => ensure!(after >= 0, "Некорректная граница истории"),
             Q::Refresh { after, through } => {
@@ -205,6 +206,7 @@ impl Service {
         let (messages, older, newer) = match &session.backend {
             Backend::Telegram(client) => match query {
                 Q::Open if anchor.is_some() => client.unread_history(target, read.cursor).await?,
+                Q::Around { message } => client.unread_history(target, message).await?,
                 Q::After { after } => {
                     let (m, more) = client.history_after(target, after).await?;
                     (m, after > 0, more)
@@ -247,6 +249,10 @@ impl Service {
                         let edge = all.partition_point(|message| message.id <= read.cursor);
                         (edge.saturating_sub(count), (edge + count).min(all.len()))
                     }
+                    Q::Around { message } => {
+                        let edge = all.partition_point(|item| item.id <= message);
+                        (edge.saturating_sub(count), (edge + count).min(all.len()))
+                    }
                     Q::After { after } => {
                         let start = all.partition_point(|message| message.id <= after);
                         (start, (start + count).min(all.len()))
@@ -268,6 +274,12 @@ impl Service {
                 (all[start..end].to_vec(), start > 0, end < all.len())
             }
         };
+        if let Q::Around { message } = query {
+            ensure!(
+                messages.iter().any(|item| item.id == message),
+                "Исходное сообщение больше недоступно"
+            );
+        }
         let mut metadata = topic.map(api::Topic::from);
         if let Some(topic) = &mut metadata {
             topic.unread = read.unread;

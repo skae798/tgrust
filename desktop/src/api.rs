@@ -207,6 +207,7 @@ impl From<tgrust::model::ForumWriteResult> for TopicResult {
 pub enum WindowQuery {
     Open,
     Latest,
+    Around { message: i32 },
     Before { before: i32 },
     After { after: i32 },
     Refresh { after: i32, through: i32 },
@@ -355,6 +356,14 @@ impl From<tgrust::model::AudioInfo> for AudioInfo {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct ReplyPreview {
+    pub sender: Option<String>,
+    pub text: String,
+    pub self_authored: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Message {
     pub id: i32,
     pub sender: String,
@@ -376,6 +385,7 @@ pub struct Message {
     pub revealed_thumbnail: Option<String>,
     pub ephemeral: bool,
     pub reply_to: Option<i32>,
+    pub reply_preview: Option<ReplyPreview>,
     pub edited: bool,
     pub pinned: bool,
     pub forwarded: bool,
@@ -436,6 +446,15 @@ impl From<tgrust::model::Message> for Message {
             revealed_thumbnail: None,
             ephemeral: message.ephemeral,
             reply_to: message.reply_to,
+            reply_preview: if message.ephemeral {
+                None
+            } else {
+                message.reply_preview.map(|quote| ReplyPreview {
+                    sender: quote.sender.map(|name| name.chars().take(256).collect()),
+                    text: quote.text.chars().take(1024).collect(),
+                    self_authored: quote.self_authored,
+                })
+            },
             edited: message.edited,
             pinned: message.pinned,
             forwarded: message.forwarded,
@@ -518,6 +537,15 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    ResolveReply {
+        account: String,
+        chat: Conversation,
+        message: i32,
+        reply: i32,
+    },
+    DemoReplies {
+        account: String,
+    },
     RevealMedia {
         account: String,
         chat: Conversation,
@@ -714,6 +742,7 @@ impl Request {
         matches!(
             self,
             Self::DemoDisconnect { .. }
+                | Self::DemoReplies { .. }
                 | Self::DemoExpire { .. }
                 | Self::DemoAlbums { .. }
                 | Self::DemoMedia { .. }
@@ -747,7 +776,9 @@ impl Request {
             | Self::CancelPlayback { .. }
             | Self::ReleasePlayback { .. }
             | Self::PlaybackStatus { .. } => None,
-            Self::PreparePlayback { account, .. }
+            Self::ResolveReply { account, .. }
+            | Self::DemoReplies { account, .. }
+            | Self::PreparePlayback { account, .. }
             | Self::QrLogin { account, .. }
             | Self::QrStatus { account, .. }
             | Self::CancelQr { account, .. }
@@ -785,6 +816,13 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    ReplyTarget {
+        account: String,
+        source: Conversation,
+        message: i32,
+        reply: i32,
+        destination: Conversation,
+    },
     MediaRevealed {
         account: String,
         chat: Conversation,
@@ -939,8 +977,29 @@ pub struct CoreEvent {
 mod tests {
     use super::*;
     #[test]
+    fn reply_quotes_are_bounded_literal_text_and_timed_messages_have_no_quote_projection() {
+        let mut message = tgrust::demo::history(1).remove(0);
+        message.reply_preview = Some(tgrust::model::ReplyPreview {
+            sender: Some("Я".repeat(400)),
+            text: "🎵".repeat(2000),
+            self_authored: true,
+        });
+        let quote = Message::from(message.clone()).reply_preview.unwrap();
+        assert_eq!(quote.sender.unwrap().chars().count(), 256);
+        assert_eq!(quote.text.chars().count(), 1024);
+        assert!(quote.self_authored);
+        message.reply_preview.as_mut().unwrap().text = "<script>Synthetic quote</script>".into();
+        assert_eq!(
+            Message::from(message.clone()).reply_preview.unwrap().text,
+            "<script>Synthetic quote</script>"
+        );
+        message.ephemeral = true;
+        assert!(Message::from(message).reply_preview.is_none());
+    }
+    #[test]
     fn fixture_commands_are_classified_before_connection_or_account_access() {
         for kind in [
+            "demo_replies",
             "demo_disconnect",
             "demo_expire",
             "demo_albums",

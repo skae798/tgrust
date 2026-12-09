@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { checkAlbums } from './test-tauri-albums.mjs';
 import { checkSpoilers } from './test-tauri-spoilers.mjs';
+import { checkReplies } from './test-tauri-replies.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { open, writeFile, readFile, mkdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -109,7 +110,9 @@ try {
   const created = await command('POST', '/session', { capabilities: { alwaysMatch: { 'tauri:options': { application: binary, args: ['--demo'] } } } });
   session = created.sessionId;
   await until(async () => (await text()).includes('Демонстрационные данные') && (await script('return document.querySelectorAll(".chat-button").length;')) > 0, 'Synthetic accounts/chats did not load through IPC');
-  if(process.env.TGRUST_TAURI_SCENARIO==='spoilers') {
+  if(process.env.TGRUST_TAURI_SCENARIO==='replies') {
+    await checkReplies({script,click,until,keys,screenshot,command,session,settledHistory});console.log(`Replies subset passed; artifacts: ${output}`);
+  } else if(process.env.TGRUST_TAURI_SCENARIO==='spoilers') {
     await checkSpoilers({script,click,until,keys,screenshot,command,session,frame,nativePicker,output,settledHistory});console.log(`Spoilers subset passed; artifacts: ${output}`);
   } else if(process.env.TGRUST_TAURI_SCENARIO==='photo-tools') {
     await click('.chat-button');
@@ -178,7 +181,7 @@ try {
   await script('document.querySelectorAll(".chat-button")[0].click();');
   await until(() => script('return document.querySelector(".reply-draft")?.textContent.includes("Synthetic Tauri smoke message");'), 'Reply draft was lost after switching chats');
   await input('#message', 'Synthetic reply smoke'); await script('document.querySelector(".composer").requestSubmit();');
-  const replyId = await until(() => script('const message=[...document.querySelectorAll(".message")].find(n=>n.querySelector(".message-text")?.textContent === "Synthetic reply smoke");return message?.querySelector(".reply-hint")?.textContent.includes(arguments[0]) && message.dataset.messageId;', [sourceId]), 'Reply did not send through IPC');
+  const replyId = await until(() => script('const message=[...document.querySelectorAll(".message")].find(n=>n.querySelector(".message-text")?.textContent === "Synthetic reply smoke");return message?.querySelector(".reply-hint")?.dataset.replyTo===String(arguments[0]) && message.dataset.messageId;', [sourceId]), 'Reply did not send through IPC');
   await until(() => script('return !document.querySelector(".reply-draft");'), 'Acknowledged reply did not clear its own draft');
   const openDelete = () => script('const source=document.querySelector(`[data-message-id="${arguments[0]}"]`);source.querySelector("summary").click();[...source.querySelectorAll(".message-menu button")].find(n=>n.textContent.includes("Удалить")).click();', [replyId]);
   await input('#message', 'Draft survives deletion'); await openDelete();
@@ -579,7 +582,8 @@ try {
   }
   await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,settledHistory});
   await checkSpoilers({script,click,until,keys,screenshot,command,session,frame,nativePicker,output,settledHistory});
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', '2–10 item photo/video collages, keyboard, spoiler and item save', 'partial album read boundary and append/prepend anchors', 'in-place concealed photo/video/music/voice, source replacement and chat-scope races', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', 'native clipboard photo pixels', 'scoped avatars and inline/chat thumbnails', 'image revocation on reconnect', ...(process.env.GDK_BACKEND === 'x11' ? ['timed concealed attachment native save', 'photo viewer native save picker', 'native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
+  await checkReplies({script,click,until,keys,screenshot,command,session,settledHistory});
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['reply quotes, virtualized original/album navigation, missing/timed targets and cross-topic/General routing', 'startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', '2–10 item photo/video collages, keyboard, spoiler and item save', 'partial album read boundary and append/prepend anchors', 'in-place concealed photo/video/music/voice, source replacement and chat-scope races', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', 'native clipboard photo pixels', 'scoped avatars and inline/chat thumbnails', 'image revocation on reconnect', ...(process.env.GDK_BACKEND === 'x11' ? ['timed concealed attachment native save', 'photo viewer native save picker', 'native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
   }
 } catch (error) {

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import ReplyQuote from './ReplyQuote.svelte';
+  export let originals=new Map<number,Message>();
+  export let openingReply:number|null=null;
   import MediaCollage from './MediaCollage.svelte';
   import MessageText from './MessageText.svelte';
   import RemoteImage from './RemoteImage.svelte';
@@ -25,7 +28,7 @@
   {#if first.forwarded}<div class="forwarded-hint">Пересланное сообщение</div>{/if}
   <MediaCollage {messages} {commands} {images} {account} {reveals} {canReply} {canAct} {commonReactions} {marking} />
   {#each messages as message, index (message.id)}
-    {#if message.reply_to}<div class="reply-hint">Ответ на сообщение #{message.reply_to}</div>{/if}
+    <ReplyQuote {message} original={message.reply_to ? originals.get(message.reply_to) : undefined} pending={openingReply===message.id} {canAct} openReply={commands.openReply} />
     {#if message.text}<p class="message-text album-caption" data-caption-message={message.id} dir="auto"><MessageText text={message.text} spans={message.spans} links={message.links} identity={message.id} openLink={commands.openLink} /></p>{/if}
     {#if message.reactions.length}<div class="message-reactions" role="group" aria-label={`Реакции на вложение ${index+1}`}>{#each message.reactions.filter(r=>r.count>0) as reaction}<button aria-pressed={reaction.chosen} disabled={!canAct || !message.can_reply || marking.has(message.id)} on:click={()=>commands.react(message,reaction.emoji)}>{reaction.emoji} {reaction.count}</button>{/each}</div>{/if}
   {/each}

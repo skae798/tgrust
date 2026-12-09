@@ -16,11 +16,14 @@
   export let hasNewer = false;
   export let anchor: number | null = null;
   export let position = 0;
+  export let jump:{message:number;focus:boolean}|null=null;
+  export let openingReply:number|null=null;
+  export let openReply:(message:Message)=>void;
   export let readCursor = 0;
   export let marked = false;
   export let readingEnabled = false;
-  export let loadNewer: () => Promise<void>;
-  export let jumpLatest: () => Promise<void>;
+  export let loadNewer: () => Promise<unknown>;
+  export let jumpLatest: () => Promise<unknown>;
   export let readVisible: (through: number) => void;
   export let paging = false;
   export let canReply = true;
@@ -31,7 +34,7 @@
   export let pin: (message: Message) => void;
   export let react: (message: Message, emoji: string) => void;
   export let openLink: (uri: string) => void;
-  export let loadOlder: () => Promise<void>;
+  export let loadOlder: () => Promise<unknown>;
   export let save: (message: Message) => void;
   export let play: (message: Message) => void;
   export let preview: (message: Message) => void;
@@ -44,6 +47,7 @@
   let follow = true;
   let positioned = -1;
   let positioning = true;
+  let mounted = false;
   let readTimer: ReturnType<typeof setTimeout> | undefined;
   function cancelRead() { if (readTimer) clearTimeout(readTimer); readTimer = undefined; }
   function scheduleRead() {
@@ -63,7 +67,8 @@
     }, 200);
   }
   $: rows = historyRows(messages);
-  $: commands = {reply, remove, edit, pin, react, forward, save, play, preview, reveal, openLink};
+  $: originals=new Map(messages.map(message=>[message.id,message]));
+  $: commands = {openReply, reply, remove, edit, pin, react, forward, save, play, preview, reveal, openLink};
   $: firstUnread = anchor === null ? undefined : messages.find(message=>!message.outgoing && message.id>anchor! )?.id;
   let previousRows: HistoryRow[]=[];
   let previousShape='';
@@ -74,7 +79,7 @@
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0, getScrollElement: () => viewport, estimateSize: () => 130, overscan: 5,
   });
-  function configure(items: Message[], groups: HistoryRow[], element: HTMLDivElement | undefined, signal: number, boundary: number | null) {
+  function configure(items: Message[], groups: HistoryRow[], element: HTMLDivElement | undefined, signal: number, boundary: number | null, destination:typeof jump) {
     const instance = get(virtualizer);
     const offset = element?.scrollTop ?? 0;
     const oldFirst=previousFirst, oldLast=previousLast, count=previousCount;
@@ -92,9 +97,23 @@
     instance.setOptions({count:groups.length,getScrollElement:()=>element ?? null,getItemKey:index=>groups[index]?.key ?? index});
     const settle=(serial:number)=>requestAnimationFrame(()=>{if(serial===layoutSerial && viewport?.isConnected){positioning=false;scheduleRead();}});
     if (items.length && signal!==positioned) {
-      const serial=++layoutSerial; positioned=signal;positioning=true;follow=boundary===null;
+      const serial=++layoutSerial; positioned=signal;positioning=true;follow=destination===null && boundary===null;
       const firstUnread=boundary===null ? -1 : groups.findIndex(row=>row.messages.some(message=>!message.outgoing && message.id>boundary));
-      void tick().then(()=>{if(serial!==layoutSerial || !element?.isConnected)return;instance.scrollToIndex(firstUnread>=0 ? firstUnread : groups.length-1,{align:firstUnread>=0 ? 'start':'end'});settle(serial);});
+      const target=destination ? groups.findIndex(row=>row.messages.some(message=>message.id===destination.message)) : -1;
+      void tick().then(()=>{
+        if(serial!==layoutSerial || !element?.isConnected)return;
+        instance.scrollToIndex(target>=0 ? target : firstUnread>=0 ? firstUnread : groups.length-1,{align:target>=0 ? 'center' : firstUnread>=0 ? 'start':'end'});
+        if(target<0 || !destination){settle(serial);return;}
+        const correct=(attempt=0,stable=0)=>requestAnimationFrame(()=>{
+          if(serial!==layoutSerial || !element?.isConnected)return;
+          const node=element.querySelector<HTMLElement>(`[data-message-anchor="${destination.message}"]`);
+          let next=0;
+          if(node){const v=element.getBoundingClientRect(),r=node.getBoundingClientRect();const delta=r.top-v.top-(element.clientHeight-r.height)/2;if(Math.abs(delta)>.5)instance.scrollToOffset(element.scrollTop+delta);else next=stable+1;}
+          else instance.scrollToIndex(target,{align:'center'});
+          if(next>=2 || attempt>=11){if(node && destination.focus)node.focus({preventScroll:true});settle(serial);}
+          else void tick().then(()=>correct(attempt+1,next));
+        });correct();
+      });
     } else if (items.length && follow && !hasNewer && !paging && oldLast!==previousLast) {
       const serial=++layoutSerial;positioning=true;
       void tick().then(()=>{if(serial!==layoutSerial || !element?.isConnected)return;instance.scrollToIndex(groups.length-1,{align:'end'});settle(serial);});
@@ -123,7 +142,9 @@
     if(!items.length){layoutSerial++;positioning=false;}
     if(count!==items.length || oldFirst!==previousFirst || oldLast!==previousLast)scheduleRead();
   }
-  $: configure(messages, rows, viewport, position, anchor);
+  // A reply may mount an already populated history. Do not consume its position
+  // signal before the viewport exists and belongs to the document.
+  $: if (mounted) configure(messages, rows, viewport, position, anchor, jump);
   $: if (marked || readingEnabled) scheduleRead();
   function measure(node: HTMLDivElement) {
     get(virtualizer).measureElement(node);
@@ -139,6 +160,7 @@
   function interruptLayout() { layoutSerial++; positioning=false; }
   function scrollKeys(event:KeyboardEvent) { if(event.target===viewport && ['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))interruptLayout(); }
   onMount(() => {
+    mounted = true;
     const resize = new ResizeObserver(scheduleRead); resize.observe(viewport);
     const modals = new MutationObserver(scheduleRead); modals.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['open'] });
     document.addEventListener('visibilitychange', scheduleRead); scheduleRead();
@@ -150,7 +172,7 @@
 <svelte:window on:focus={scheduleRead} on:blur={cancelRead} />
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions (Focusable scroll region; these handlers only cancel stale layout restoration and preserve native keyboard scrolling.) -->
-<div class="history" data-history-through={messages.at(-1)?.id ?? 0} data-loaded-count={messages.length} data-read-cursor={readCursor} data-positioning={positioning} bind:this={viewport} on:scroll={scroll} on:wheel={interruptLayout} on:touchstart={interruptLayout} on:pointerdown={interruptLayout} on:keydown={scrollKeys} role="region" aria-label="История сообщений" tabindex="0">
+<div class="history" data-history-through={messages.at(-1)?.id ?? 0} data-loaded-count={messages.length} data-read-cursor={readCursor} data-positioning={positioning} data-jump-message={jump?.message} bind:this={viewport} on:scroll={scroll} on:wheel={interruptLayout} on:touchstart={interruptLayout} on:pointerdown={interruptLayout} on:keydown={scrollKeys} role="region" aria-label="История сообщений" tabindex="0">
   <div class="history-toolbar">
     {#if hasOlder}<button on:click={loadOlder} disabled={paging}>{paging ? 'Загрузка…' : 'Загрузить предыдущие сообщения'}</button>{/if}
   </div>
@@ -161,10 +183,10 @@
       {#if row}
         <div class="message-row" data-row-key={row.key} data-index={item.index} use:measure style:transform={`translateY(${item.start}px)`}>
           {#if row.collage}
-            <AlbumCard messages={row.messages} {commands} {images} {account} {reveals} unread={row.messages.some(message=>message.id===firstUnread)} {canReply} {canAct} {commonReactions} {marking} />
+            <AlbumCard messages={row.messages} {commands} {images} {account} {reveals} {originals} {openingReply} unread={row.messages.some(message=>message.id===firstUnread)} {canReply} {canAct} {commonReactions} {marking} />
           {:else}
             {#each row.messages as message (message.id)}
-              <MessageCard {message} {commands} {images} {account} revealState={reveals.get(message.id)} unread={message.id===firstUnread} {canReply} {canAct} {commonReactions} {marking} />
+              <MessageCard {message} {commands} {images} {account} {originals} {openingReply} revealState={reveals.get(message.id)} unread={message.id===firstUnread} {canReply} {canAct} {commonReactions} {marking} />
             {/each}
           {/if}
         </div>

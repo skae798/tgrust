@@ -21,6 +21,7 @@ mod images;
 mod playback;
 mod qr;
 mod reading;
+mod replies;
 mod spoilers;
 mod topics;
 
