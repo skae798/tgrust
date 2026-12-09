@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-export async function checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,onlyBoundary=false,onlyPrepend=false}) {
+export async function checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,settledHistory,onlyBoundary=false,onlyPrepend=false}) {
   if(!onlyPrepend) {
   await script('window.__albumsReady=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_albums",account:"demo-work",latest:false},connection:document.querySelector(".sidebar-footer").dataset.connection}).then(()=>window.__albumsReady=true);');
   await until(()=>script('return window.__albumsReady;'),'Album fixtures unavailable');
@@ -33,6 +33,8 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
   await command('POST',`/session/${session}/window/rect`,{width:340,height:760});
   async function seekAlbum(count) {
     const album=(9000000000000000000n+BigInt(count)).toString();
+    // Completing the last page can still restore its anchor after model arrival.
+    await settledHistory();
     await script('document.querySelector(".history").scrollTop=0;');
     await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);if(n){n.scrollIntoView({block:"center"});return true;}document.querySelector(".history").scrollTop+=250;return false;',[album]),`Album ${count} unavailable`);
     await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);return n?.querySelectorAll(".collage-tile").length===arguments[1];',[album,count]),`Album ${count} incomplete`);
@@ -46,13 +48,13 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
     await screenshot(`tauri-album-${count}.png`);
     if(count===2 || count===10) {
       const id=count*100+(count===10 ? 9 : 0);assert.equal(await script('return document.querySelectorAll(`[data-message-id="${arguments[0]}"]`).length;',[id]),1,'Album member identifier is ambiguous');await script('document.querySelector(`[data-message-id="${arguments[0]}"] .collage-open`).focus();',[id]);await keys('\uE007');
-      await until(()=>script('const n=document.querySelector(".photo-modal");const i=n?.querySelector("img");return n?.dataset.photoMessage===String(arguments[0]) && i?.complete && i.naturalWidth>0;',[id]),'Album photo opened the wrong member');await click('.photo-modal button');
+      await until(()=>script('const n=document.querySelector(".photo-modal");const i=n?.querySelector("img");return n?.dataset.photoMessage===String(arguments[0]) && i?.complete && i.naturalWidth>0;',[id]),'Album photo opened the wrong member');await click('.photo-modal .close-photo');
     }
     if(count===3) {
       assert.equal(await script('return !!document.querySelector(`.collage-tile[data-message-id="301"] img`);'),false,'Spoiled album image loaded before a gesture');
       await script('document.querySelector(`.collage-tile[data-message-id="300"] .collage-open`).focus();');await keys('\uE004','\uE004','\uE004');
       assert.equal(await script('return document.activeElement?.matches(".collage-open") && document.activeElement.closest(".collage-tile")?.dataset.messageId;'),'301','Tab order did not follow album message order');
-      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Spoiler gesture opened the wrong member');await click('.photo-modal button');
+      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Spoiler gesture opened the wrong member');await click('.photo-modal .close-photo');
     }
     if(count===5) {
       await click('.collage-tile[data-message-id="504"] .collage-open');await until(()=>script('return document.querySelector(".media-modal")?.dataset.playbackMessage==="504" && document.querySelector("video")?.duration>1;'),'Album video opened the wrong member');

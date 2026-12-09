@@ -1,4 +1,5 @@
 mod api;
+mod clipboard;
 mod links;
 mod media;
 mod playback;
@@ -35,6 +36,18 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::CopyPhoto {
+            account,
+            chat,
+            message,
+            token,
+        } => {
+            let owner = state
+                .photo_for_copy(&account, model_target(&chat)?, message, &token)
+                .await?;
+            clipboard::copy(app.clone(), state.media.clone(), owner, token).await?;
+            Ok(Response::Done)
+        }
         Request::LoadImage { account, reference } => state.load_image(&account, &reference).await,
         Request::Startup => state.startup().await,
         Request::OpenLink { uri } => links::open(uri, state.demo).await,

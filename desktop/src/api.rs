@@ -514,6 +514,12 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    CopyPhoto {
+        account: String,
+        chat: Conversation,
+        message: i32,
+        token: String,
+    },
     OpenLink {
         uri: String,
     },
@@ -741,6 +747,7 @@ impl Request {
             | Self::EditMessage { account, .. }
             | Self::Save { account, .. }
             | Self::LoadImage { account, .. }
+            | Self::CopyPhoto { account, .. }
             | Self::Preview { account, .. } => Some(account),
         }
     }

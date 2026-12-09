@@ -82,6 +82,10 @@ const timers: Scheduler = { set: (work, delay) => setTimeout(() => { void work()
 function sequence(value: string): bigint | undefined { if (!/^(0|[1-9][0-9]{0,19})$/.test(value)) return; const result = BigInt(value); return result <= 18446744073709551615n ? result : undefined; }
 export interface ForwardDraft { account: string; source: string; message: Message; destination: string; busy: boolean; error: string }
 export interface QrAttempt { account: string; connection: string; realm: number; attempt: string; code: LoginQr | null; cancelling: boolean; busy: boolean; error: string }
+export interface PhotoView {
+  token: string; name: string; account: string; chat: string; message: number;
+  busy: 'copy' | 'save' | null; error: string; feedback: string;
+}
 export interface View {
   playback: PlayerView | null;
   qr: QrAttempt | null;
@@ -98,7 +102,7 @@ export interface View {
   error: string;
   hasCredentials: boolean;
   commonReactions: string[];
-  photo: { token: string; name: string; account: string; chat: string; message: number } | null;
+  photo: PhotoView | null;
   photoLoading: boolean;
   forward: ForwardDraft | null;
 }
@@ -596,9 +600,24 @@ export class Client {
     try {
       const response = await this.call({ kind: 'preview', account, chat, message: message.id });
       if (response.kind !== 'preview') throw new Error('Некорректный ответ предпросмотра');
-      if (current()) this.value.photo = { token: response.token, name: message.attachment ?? 'Фото', account, chat, message:message.id };
+      if (current()) this.value.photo = { token: response.token, name: message.attachment ?? 'Фото', account, chat, message:message.id, busy:null, error:'', feedback:'' };
     } catch (error) { if(current()) history.error=String(error); }
     finally { if(generation===this.previewGeneration)this.value.photoLoading=false;this.notify(); }
+  }
+  async photoAction(action: 'copy' | 'save'): Promise<boolean> {
+    const photo = this.value.photo;
+    if (!photo || photo.busy || this.disposed || photo.account !== this.value.account || photo.chat !== this.value.chat) return false;
+    photo.busy = action; photo.error = ''; photo.feedback = ''; this.notify();
+    try {
+      const {account,chat,message,token} = photo;
+      const response = await this.call(action === 'copy' ? {kind:'copy_photo',account,chat,message,token} : {kind:'save',account,chat,message});
+      if (action === 'copy' ? response.kind !== 'done' : response.kind !== 'saved') throw new Error('Некорректный ответ действия с фото');
+      if (this.value.photo !== photo) return false;
+      const done = response.kind === 'done' || (response.kind === 'saved' && response.saved);
+      if (done) photo.feedback = action === 'copy' ? 'Изображение скопировано' : 'Вложение сохранено';
+      return done;
+    } catch (error) { if (this.value.photo === photo) photo.error = String(error); return false; }
+    finally { if (this.value.photo === photo) photo.busy = null; this.notify(); }
   }
   async play(message: Message, whole = false) { this.closePhoto(); await this.player.open(message, whole); }
   replyTo(message: Message | null) {

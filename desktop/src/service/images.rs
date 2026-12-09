@@ -1,6 +1,29 @@
 use super::*;
 use crate::media::{Owner, Role};
 impl Service {
+    pub async fn photo_for_copy(
+        &self,
+        key: &str,
+        target: model::Conversation,
+        id: i32,
+        token: &str,
+    ) -> Result<Owner> {
+        let message = self.message(key, target, id).await?;
+        ensure!(
+            !message.ephemeral && message.photo_preview,
+            "Копирование фото недоступно"
+        );
+        let session = self.authorized(key).await?;
+        let owner = Owner {
+            account: key.into(),
+            connection: session.connection,
+            target,
+            message: Some(id),
+            role: Role::Preview,
+        };
+        self.media.preview(&owner, token)?;
+        Ok(owner)
+    }
     pub(super) fn project_message(
         &self,
         key: &str,
@@ -141,6 +164,63 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn copying_an_opened_photo_rechecks_the_message_and_rejects_timers_or_deletion() {
+        let service = Service::new(true);
+        service.connect("demo").await.unwrap();
+        service.connect("demo-work").await.unwrap();
+        let photo = demo::history(1)
+            .into_iter()
+            .find(|m| m.photo_preview && !m.ephemeral)
+            .unwrap();
+        let api::Response::Preview { token } =
+            service.preview("demo", 1_i64, photo.id).await.unwrap()
+        else {
+            panic!()
+        };
+        assert!(
+            service
+                .photo_for_copy("demo", 1_i64.into(), photo.id, &token)
+                .await
+                .is_ok()
+        );
+        assert!(
+            service
+                .photo_for_copy("demo-work", 1_i64.into(), photo.id, &token)
+                .await
+                .is_err()
+        );
+        let session = service.authorized("demo").await.unwrap();
+        let Backend::Demo(demo) = &session.backend else {
+            panic!()
+        };
+        demo.lock()
+            .await
+            .history
+            .get_mut(&1)
+            .unwrap()
+            .get_mut(&photo.id)
+            .unwrap()
+            .ephemeral = true;
+        assert!(
+            service
+                .photo_for_copy("demo", 1_i64.into(), photo.id, &token)
+                .await
+                .is_err()
+        );
+        demo.lock()
+            .await
+            .history
+            .get_mut(&1)
+            .unwrap()
+            .remove(&photo.id);
+        assert!(
+            service
+                .photo_for_copy("demo", 1_i64.into(), photo.id, &token)
+                .await
+                .is_err()
+        );
+    }
     #[tokio::test]
     async fn thumbnails_are_stamped_block_timed_spoilers_and_revoke_on_auth_or_deletion() {
         let service = Service::new(true);

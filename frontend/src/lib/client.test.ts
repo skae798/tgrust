@@ -849,3 +849,34 @@ it('closes an album photo when a refreshed model removes its item',async()=>{
   const photo=client.preview({...message(1),photo:true});pending[0].result.resolve({kind:'preview',token:'current'});await photo;
   const refresh=client.load('demo','1');pending[1].result.resolve(page('1',[]));await refresh;expect(client.value.photo).toBeNull();
 });
+
+
+it('copies the opened photo capability once and saves its captured message without sending bytes or paths',async()=>{
+  const {client,pending}=setup();client.value.chat='1';
+  const open=client.preview({...message(7),photo:true});pending[0].result.resolve({kind:'preview',token:'opaque-photo'});await open;
+  const copy=client.photoAction('copy');expect(await client.photoAction('copy')).toBe(false);
+  expect(pending[1].request).toEqual({kind:'copy_photo',account:'demo',chat:target('1'),message:7,token:'opaque-photo'});
+  pending[1].result.resolve({kind:'done'});expect(await copy).toBe(true);
+  expect(client.value.photo).toMatchObject({busy:null,error:'',feedback:'Изображение скопировано'});
+  const save=client.photoAction('save');expect(pending[2].request).toEqual({kind:'save',account:'demo',chat:target('1'),message:7});
+  pending[2].result.resolve({kind:'saved',saved:false});expect(await save).toBe(false);expect(client.value.photo?.feedback).toBe('');
+  const saved=client.photoAction('save');pending[3].result.resolve({kind:'saved',saved:true});expect(await saved).toBe(true);expect(client.value.photo?.feedback).toBe('Вложение сохранено');
+});
+it('keeps photo action failures in the originating viewer and permits an explicit retry',async()=>{
+  const {client,pending}=setup();client.value.chat='1';
+  const open=client.preview({...message(7),photo:true});pending[0].result.resolve({kind:'preview',token:'opaque-photo'});await open;
+  const copy=client.photoAction('copy');pending[1].result.reject(new Error('Synthetic unavailable clipboard'));expect(await copy).toBe(false);
+  expect(client.value.photo?.error).toContain('Synthetic unavailable clipboard');expect(client.value.photo?.busy).toBeNull();
+  const retry=client.photoAction('copy');pending[2].result.resolve({kind:'done'});expect(await retry).toBe(true);expect(client.value.photo?.error).toBe('');
+});
+it('discards late copy and save results after replacing or closing a photo',async()=>{
+  for(const action of ['copy','save'] as const)for(const failure of [false,true]) {
+    const {client,pending}=setup();client.value.chat='1';
+    const open=client.preview({...message(7),photo:true});pending[0].result.resolve({kind:'preview',token:'old-photo'});await open;
+    const operation=client.photoAction(action);client.closePhoto();
+    const next=client.preview({...message(8),photo:true});pending[2].result.resolve({kind:'preview',token:'new-photo'});await next;
+    if(failure)pending[1].result.reject(new Error('Synthetic old failure'));else pending[1].result.resolve(action==='copy'?{kind:'done'}:{kind:'saved',saved:true});
+    expect(await operation).toBe(false);expect(client.value.photo).toMatchObject({message:8,token:'new-photo',busy:null,feedback:'',error:''});
+    client.dispose();expect(await client.photoAction(action)).toBe(false);
+  }
+});

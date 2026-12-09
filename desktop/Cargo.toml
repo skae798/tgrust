@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = { version = "11", features = ["serde-compat"] }
 getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
 gio = "0.21"
 bytes = "1"
 futures-util = "0.3"
@@ -25,6 +26,9 @@ http-body-util = "0.1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["fs", "io-util", "rt-multi-thread", "sync", "time", "net"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
 
 [dev-dependencies]
 tempfile = "3"

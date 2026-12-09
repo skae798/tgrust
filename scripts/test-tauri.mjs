@@ -59,9 +59,9 @@ async function settledHistory() {
   // Focus and virtualized row measurement can still scroll the viewport. Its
   // intended scroll handler closes menus, so open only after layout settles.
   const settled = await command('POST', `/session/${session}/execute/async`, {
-    script: 'const done=arguments[arguments.length-1],v=document.querySelector(".history");let previous="",stable=0,frames=0;function sample(){const next=[v.scrollTop,v.scrollHeight,v.clientHeight,...[...v.querySelectorAll(".message-row")].map(n=>n.getBoundingClientRect().height)].join(",");stable=next===previous?stable+1:0;previous=next;if(stable>=4)done(true);else if(++frames>120)done(false);else requestAnimationFrame(sample);}requestAnimationFrame(sample);', args: [],
+    script: 'const done=arguments[arguments.length-1],v=document.querySelector(".history");let previous="",stable=0,frames=0;function sample(){const next=[v.scrollTop,v.scrollHeight,v.clientHeight,...[...v.querySelectorAll(".message-row")].map(n=>n.getBoundingClientRect().height)].join(",");stable=next===previous?stable+1:0;previous=next;if(stable>=4 && v.dataset.positioning!=="true")done(true);else if(++frames>120)done(false);else requestAnimationFrame(sample);}requestAnimationFrame(sample);', args: [],
   });
-  assert.equal(settled, true, 'Virtual history did not settle before keyboard navigation');
+  assert.equal(settled, true, 'Virtual history did not settle before interaction');
 }
 async function recoverDemo() {
   const previous = await script('return document.querySelector(".sidebar-footer").dataset.connection;');
@@ -72,18 +72,53 @@ async function recoverDemo() {
   assert.equal(await script('return !!document.querySelector("#login-value");'), false, 'A retained demo session unexpectedly required login');
 }
 async function screenshot(name) { const png = await command('GET', `/session/${session}/screenshot`); await writeFile(resolve(output, name), Buffer.from(png, 'base64')); }
+async function checkPhotoTools() {
+  const original = await command('GET', `/session/${session}/window/rect`);
+  await script('document.querySelector(".photo-copy").focus();');
+  await keys('\uE007');
+  await until(()=>script('return document.querySelector(".photo-feedback")?.textContent.includes("Изображение скопировано");'),'Photo copy IPC did not complete');
+  const probe = spawn('python3',[new URL('./test-clipboard-probe.py',import.meta.url).pathname,new URL('../data/demo-sticker.png',import.meta.url).pathname],{env:{...process.env,TGRUST_CLIPBOARD_TEST:'1',GDK_BACKEND:process.env.WAYLAND_DISPLAY?'wayland':'x11'},stdio:['ignore','pipe','pipe']});
+  let report='',errors='';probe.stdout.on('data',data=>report+=data);probe.stderr.on('data',data=>errors+=data);
+  try {
+    await until(()=>probe.exitCode!==null || probe.signalCode!==null,'Clipboard receiver did not finish');
+    assert.equal(probe.exitCode,0,`Native clipboard pixels differ: ${report} ${errors}`);
+    assert.equal(JSON.parse(report.trim()).matched,true);
+  } finally {if(probe.exitCode===null && probe.signalCode===null)probe.kill('SIGTERM');}
+  await command('POST',`/session/${session}/window`,{handle:await command('GET',`/session/${session}/window`)});
+  if(process.env.GDK_BACKEND==='x11') {
+    const found=spawnSync('xdotool',['search','--onlyvisible','--name','^tgrust Preview$'],{encoding:'utf8'});assert.equal(found.status,0,found.stderr);
+    const focused=spawnSync('xdotool',['windowfocus','--sync',found.stdout.trim().split('\n')[0]],{encoding:'utf8'});assert.equal(focused.status,0,focused.stderr);
+  }
+  await until(()=>script('return document.hasFocus();'),'Photo viewer did not regain focus');
+  if(process.env.GDK_BACKEND==='x11') {
+    const path=resolve(output,'chosen-viewer-photo.png');
+    await click('.photo-save');await nativePicker('Сохранить вложение',[path],true);
+    await until(()=>script('return document.querySelector(".photo-feedback")?.textContent.includes("Вложение сохранено");'),'Photo viewer save did not finish');
+    assert((await readFile(path)).equals(await readFile(new URL('../data/demo-sticker.png',import.meta.url))),'Viewer saved the wrong photo');
+  }
+  await command('POST',`/session/${session}/window/rect`,{width:340,height:760});
+  await until(()=>script('const n=document.querySelector(".photo-modal").getBoundingClientRect();return innerWidth<680 && document.documentElement.scrollWidth<=innerWidth && n.left>=0 && n.right<=innerWidth;'),'Photo toolbar overflowed a narrow window');
+  await screenshot('tauri-photo-tools-narrow.png');
+  await command('POST',`/session/${session}/window/rect`,original);
+}
 const frame = () => script('const v=document.querySelector("video");if(!v || v.readyState<2 || !v.videoWidth) return null; const c=document.createElement("canvas");c.width=160;c.height=90;const x=c.getContext("2d");x.drawImage(v,0,0,160,90);const d=x.getImageData(0,0,160,90).data;let h=0;for(let i=0;i<d.length;i+=4)h=(Math.imul(h,31)+d[i]+d[i+1]*3+d[i+2]*7)|0;return h;');
 try {
   await until(async () => { const response = await fetch(base + '/status'); return response.ok; }, 'WebDriver did not start');
   const created = await command('POST', '/session', { capabilities: { alwaysMatch: { 'tauri:options': { application: binary, args: ['--demo'] } } } });
   session = created.sessionId;
   await until(async () => (await text()).includes('Демонстрационные данные') && (await script('return document.querySelectorAll(".chat-button").length;')) > 0, 'Synthetic accounts/chats did not load through IPC');
-  if (['albums','album-tail','album-prepend'].includes(process.env.TGRUST_TAURI_SCENARIO)) {
+  if(process.env.TGRUST_TAURI_SCENARIO==='photo-tools') {
+    await click('.chat-button');
+    await until(()=>script('return [...document.querySelectorAll(".message-actions button")].some(n=>n.textContent.includes("фото"));'),'Photo fixture unavailable');
+    await script('[...document.querySelectorAll(".message-actions button")].find(n=>n.textContent.includes("фото")).click();');
+    await until(()=>script('const i=document.querySelector(".photo-modal img");return i?.complete && i.naturalWidth>0;'),'Photo fixture did not decode');
+    await checkPhotoTools();console.log(`Photo tools subset passed; artifacts: ${output}`);
+  } else if (['albums','album-tail','album-prepend'].includes(process.env.TGRUST_TAURI_SCENARIO)) {
     await script('const s=document.querySelector(".account-bar select");s.value="demo-work";s.dispatchEvent(new Event("change",{bubbles:true}));');
     await until(()=>script('return !document.querySelector(".account-bar select").disabled && document.querySelector(".sidebar-footer").textContent.includes("Подключено");'),'Album account did not connect');
     await script('[...document.querySelectorAll(".chat-button")].find(n=>n.querySelector("strong")?.textContent==="Демомедиа").click();');
     await until(()=>script('return !!document.querySelector(".history");'),'Album chat unavailable');
-    await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,onlyBoundary:process.env.TGRUST_TAURI_SCENARIO==='album-tail',onlyPrepend:process.env.TGRUST_TAURI_SCENARIO==='album-prepend'});
+    await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,settledHistory,onlyBoundary:process.env.TGRUST_TAURI_SCENARIO==='album-tail',onlyPrepend:process.env.TGRUST_TAURI_SCENARIO==='album-prepend'});
     console.log(`Album subset passed; artifacts: ${output}`);
   } else {
   await click('.chat-button');
@@ -166,9 +201,10 @@ try {
   await until(() => script('return [...document.querySelectorAll(".message-actions button")].some(n=>n.textContent.includes("фото"));'), 'Photo action did not appear');
   await script('[...document.querySelectorAll(".message-actions button")].find(n=>n.textContent.includes("фото")).click();');
   await until(() => script('const img=document.querySelector(".photo-modal img");return img?.complete && img.naturalWidth>0;'), 'Photo protocol failed');
+  await checkPhotoTools();
   // The inline thumbnail uses its own scoped binary resource.
   await screenshot('tauri-photo.png');
-  await click('.photo-modal button');
+  await click('.photo-modal .close-photo');
   await script('document.querySelector(".attachment-thumbnail")?.scrollIntoView({block:"center"});');
   await until(()=>script('const image=document.querySelector(".attachment-thumbnail img");return image?.complete && image.naturalWidth>0;'),'Inline attachment thumbnail was not decoded');
   await screenshot('tauri-inline-thumbnail.png');
@@ -290,7 +326,7 @@ try {
     await until(() => script('return [...document.querySelectorAll(".message")].some(n=>n.textContent.includes("synthetic-photo.png") && n.textContent.includes("Открыть фото"));'), 'Photo-only send failed');
     await script('[...document.querySelectorAll(".message")].find(n=>n.textContent.includes("synthetic-photo.png")).querySelector(".message-actions button").click();');
     await until(() => script('const img=document.querySelector(".photo-modal img"); return img?.complete && img.naturalWidth>0;'), 'Sent photo preview failed');
-    await click('.photo-modal button');
+    await click('.photo-modal .close-photo');
     const album = resolve(output, 'album'); await mkdir(album);
     const files = [resolve(album, 'synthetic-a.txt'), resolve(album, 'synthetic-b.txt')];
     await Promise.all(files.map((path, index) => writeFile(path, `Synthetic album item ${index}`)));
@@ -537,8 +573,8 @@ try {
     if (id === 1) assert.equal(await script('return document.activeElement?.matches(".open-playback") && document.activeElement.closest(".message")?.dataset.messageId==="1" && document.querySelector(".conversation-header h2").textContent==="Демомедиа";'), true, 'Escape lost the playback opener or chat');
     await until(async () => (await fetch(uri)).status === 410, 'Closed playback capability remained readable');
   }
-  await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output});
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', '2–10 item photo/video collages, keyboard, spoiler and item save', 'partial album read boundary and append/prepend anchors', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', 'scoped avatars and inline/chat thumbnails', 'image revocation on reconnect', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
+  await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,settledHistory});
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', '2–10 item photo/video collages, keyboard, spoiler and item save', 'partial album read boundary and append/prepend anchors', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', 'native clipboard photo pixels and viewer save', 'scoped avatars and inline/chat thumbnails', 'image revocation on reconnect', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
   }
 } catch (error) {
