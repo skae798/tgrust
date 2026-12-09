@@ -39,6 +39,25 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::Dialogs { account } => state.dialogs(&account).await,
+        Request::WriteDialog {
+            account,
+            dialog,
+            change,
+        } => {
+            state
+                .write_dialog(
+                    &account,
+                    model_target(&api::Conversation {
+                        chat: dialog,
+                        topic: None,
+                    })?
+                    .chat,
+                    change,
+                )
+                .await
+        }
+        Request::DemoDialogs { account, replaced } => state.demo_dialogs(&account, replaced).await,
         Request::ResolveReply {
             account,
             chat,

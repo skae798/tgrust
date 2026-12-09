@@ -17,6 +17,7 @@ use crate::media::MediaStore;
 mod actions;
 mod albums;
 mod connections;
+mod dialogs;
 mod images;
 mod playback;
 mod qr;
@@ -61,6 +62,9 @@ struct Demo {
     reads: Arc<tgrust::read_state::ReadState>,
     read_cursors: HashMap<model::Conversation, i32>,
     unread_marks: HashMap<i64, bool>,
+    dialog_settings: HashMap<i64, dialogs::Settings>,
+    folders: Vec<model::ChatFolder>,
+    pinned_dialogs: Vec<i64>,
 }
 
 impl Demo {
@@ -103,6 +107,7 @@ pub struct Session {
     // Same account sends are bounded and retries with the same random_id serialized.
     send: Mutex<()>,
     actions: Mutex<()>,
+    dialogs: Mutex<dialogs::Tracking>,
     qr: qr::Qr,
 }
 
@@ -310,6 +315,13 @@ impl Service {
                             reads: Arc::default(),
                             read_cursors: HashMap::new(),
                             unread_marks: HashMap::new(),
+                            dialog_settings: HashMap::new(),
+                            folders: demo::folders(),
+                            pinned_dialogs: demo::chats()
+                                .iter()
+                                .filter(|chat| chat.pinned)
+                                .map(|chat| chat.id)
+                                .collect(),
                         }))
                     })
                     .clone(),
@@ -337,6 +349,7 @@ impl Service {
             tasks: StdMutex::default(),
             send: Mutex::new(()),
             actions: Mutex::new(()),
+            dialogs: Mutex::default(),
             qr: qr::Qr::default(),
         }))
     }
@@ -404,24 +417,15 @@ impl Service {
             Backend::Telegram(client) => client.chats().await?,
             Backend::Demo(demo) => {
                 let demo = demo.lock().await;
-                let mut chats = demo::chats();
-                for chat in &mut chats {
-                    chat.preview_image = demo
-                        .history
-                        .get(&chat.id)
-                        .and_then(|h| h.last_key_value())
-                        .and_then(|(_, m)| m.preview_image(chat.id));
-                    chat.last_message_id = demo
-                        .history
-                        .get(&chat.id)
-                        .and_then(|history| history.last_key_value())
-                        .map_or(0, |(id, _)| *id);
-                    chat.unread = demo.dialog_unread(chat.id);
-                    chat.unread_mark = demo.unread_marks.get(&chat.id).copied().unwrap_or(false);
-                }
-                chats
+                demo.dialog_chats()
             }
         };
+        {
+            let mut tracking = session.dialogs.lock().await;
+            if tracking.revision == 0 {
+                tracking.ids = chats.iter().map(|chat| chat.id).collect();
+            }
+        }
         Ok(api::Response::Chats {
             account: key.into(),
             chats: chats

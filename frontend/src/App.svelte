@@ -9,7 +9,10 @@
   import RemoteImage from './RemoteImage.svelte';
   import Topics from './Topics.svelte';
   import TopicEditor from './TopicEditor.svelte';
-  import ChatReadMenu from './ChatReadMenu.svelte';
+  import ChatMenu from './ChatMenu.svelte';
+  import {visibleDialogs,folderContains} from './lib/dialogs';
+  import type {Chat} from './lib/generated/Chat';
+  import type {DialogChange} from './lib/generated/DialogChange';
   import LoginQr from './LoginQr.svelte';
   import MediaPlayer from './MediaPlayer.svelte';
   import type { Topic } from './lib/generated/Topic';
@@ -22,7 +25,6 @@
   let query = '';
   let readTarget: { account: string; chat: string; title: string; forum: boolean; through: number } | null = null;
   let topicTarget: { account: string; forum: string; original: Topic | null } | null = null;
-  let archive = false;
   let loginValue = '';
   let credentialsOpen = false;
   let apiId = '';
@@ -43,8 +45,13 @@
   let sidebar: HTMLElement;
 
   $: accountState = $view.accountStates.get($view.account);
-  $: chats = (accountState?.chats ?? []).filter((chat) => chat.archived === archive && chat.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+  $: dialogState=$view.account ? client.dialogs($view.account) : undefined;
+  $: folder=dialogState?.folders.find(item=>item.id===dialogState?.selected);
+  $: archive=dialogState?.archive ?? false;
+  $: chats=visibleDialogs(accountState?.chats ?? [],folder,archive,query);
   $: chat = accountState?.chats.find((chat) => chat.id === parentChat($view.chat));
+  $: selectedFolder=chat && !archive && folder && folderContains(folder,chat) ? folder : undefined;
+  $: menuIdentity=`${$view.account}/${accountState?.connection}/${accountState?.realm}/${selectedFolder?.id ?? 'global'}/${archive}`;
   $: forumRoot = !!chat?.forum && conversation($view.chat).topic === null;
   $: topics = chat?.forum ? client.forum($view.account, chat.id) : undefined;
   $: history = $view.chat && !forumRoot ? client.history($view.account, $view.chat) : undefined;
@@ -67,6 +74,12 @@
   }
   async function chooseTopic(id: number) { await client.selectTopic(id); await tick(); composer?.focus(); }
   async function back() { await client.back(); await tick(); if (client.value.chat) document.querySelector<HTMLButtonElement>('.topic-button')?.focus(); else sidebar?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus(); }
+  function confirmDialogRead(item:Chat,account:string){readTarget={account,chat:item.id,title:item.title,forum:item.forum,through:item.last_message_id};}
+  async function changeDialog(account:string,id:string,change:DialogChange){
+    const row=document.activeElement?.closest('.chat-list-row');
+    const applied=await client.writeDialog(account,id,change);await tick();
+    if(applied && client.value.account===account && row && !row.isConnected && document.activeElement===document.body)sidebar?.querySelector<HTMLButtonElement>('.chat-button')?.focus();
+  }
   function confirmReadAll() { if (chat) readTarget = { account: $view.account, chat: chat.id, title: chat.title, forum: chat.forum, through: chat.last_message_id }; }
   async function readAll() { const target = readTarget; if (!target) return; if (await client.markUnread(target.account, target.chat, false, target.through)) { if (readTarget === target) readTarget = null; } }
   function editTopic(topic: Topic | null) { if (chat) { const state = client.forum($view.account, chat.id); state.error = ''; topicTarget = { account: $view.account, forum: chat.id, original: topic ? { ...topic } : null }; client.notify(); } }
@@ -153,7 +166,13 @@
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); search?.focus(); }
   }
+  function openChatMenu(event:Event){
+    event.preventDefault();const row=(event.currentTarget as HTMLElement).closest('.chat-list-row');
+    const menu=row?.querySelector<HTMLDetailsElement>('.chat-settings-menu');if(!menu)return;menu.open=true;
+    requestAnimationFrame(()=>{if(menu.isConnected && menu.open)menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();});
+  }
   function chatKeys(event: KeyboardEvent) {
+    if(event.key==='ContextMenu' || (event.shiftKey && event.key==='F10')){openChatMenu(event);return;}
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     const buttons = [...sidebar.querySelectorAll<HTMLButtonElement>('.chat-button')];
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
@@ -199,14 +218,24 @@
     </div>
     {#if accountsView && step && step !== 'authorized'}<button class="resume-login" on:click={() => accountsView = false}>Продолжить вход</button>{/if}
     <div class="search-box"><span aria-hidden="true">⌕</span><input bind:this={search} bind:value={query} type="search" placeholder="Поиск чатов" aria-label="Поиск чатов" /></div>
-    <nav class="chat-tabs" aria-label="Список чатов"><button class:active={!archive} aria-pressed={!archive} on:click={() => archive = false}>Все чаты</button><button class:active={archive} aria-pressed={archive} on:click={() => archive = true}>Архив</button></nav>
+    <nav class="chat-tabs" aria-label="Список чатов"><button class:active={!archive} aria-pressed={!archive} on:click={() => client.archiveView($view.account,false)}>{folder?.title ?? 'Все чаты'}</button><button class:active={archive} aria-pressed={archive} on:click={() => client.archiveView($view.account,true)}>Архив</button></nav>
+    {#if step==='authorized' && dialogState}<div class="folder-controls"><label for="dialog-folder">Папка<select id="dialog-folder" value={dialogState.selected ?? ''} on:change={(event)=>client.selectFolder($view.account,event.currentTarget.value===''?null:Number(event.currentTarget.value))}><option value="">Все чаты</option>{#each dialogState.folders as entry (entry.id)}<option value={entry.id}>{entry.title}</option>{/each}</select></label><button class="refresh-dialogs" aria-label="Обновить чаты и папки" title="Обновить чаты и папки" disabled={dialogState.loading || !!accountState?.failed} on:click={()=>void client.loadDialogs($view.account)}>↻</button></div>
+      {#if dialogState.error || dialogState.folderError}<p class="dialog-error" role="alert">{dialogState.error || dialogState.folderError}</p>{/if}
+    {/if}
     <div class="chat-list" role="region" aria-label="Чаты" tabindex="-1">
       {#each chats as item (item.id)}
-        <button class="chat-button" on:keydown={chatKeys} class:selected={item.id === parentChat($view.chat)} aria-current={item.id === parentChat($view.chat) ? 'true' : undefined} on:click={() => chooseChat(item.id)}>
+        {@const owner=$view.account}
+        {@const context=!archive ? folder : undefined}
+        <div class="chat-list-row" data-dialog-id={item.id}>
+        <button class="chat-button" on:keydown={chatKeys} on:contextmenu={openChatMenu} class:selected={item.id === parentChat($view.chat)} aria-current={item.id === parentChat($view.chat) ? 'true' : undefined} on:click={() => chooseChat(item.id)}>
           <span class="avatar" aria-hidden="true"><RemoteImage images={client.images} account={$view.account} reference={item.avatar} fallback={item.title.slice(0, 1)} avatar /></span>
           <span class="chat-copy"><strong>{item.title}</strong><span>{#if item.thumbnail}<span class="chat-thumbnail"><RemoteImage images={client.images} account={$view.account} reference={item.thumbnail} /></span>{/if}{item.preview || 'Нет сообщений'}</span></span>
+          {#if item.muted}<span class="dialog-muted" aria-label="Уведомления выключены">⊘</span>{/if}{#if context ? context.pinned.includes(item.id) : item.pinned}<span class="dialog-pinned" aria-label="Чат закреплён">⌖</span>{/if}
           {#if item.unread > 0 || item.unread_mark}<span class="unread" aria-label={[item.unread > 0 ? `${item.unread} непрочитанных` : '', item.unread_mark ? 'Отмечено непрочитанным' : ''].filter(Boolean).join(' · ')}>{item.unread || '•'}</span>{/if}
         </button>
+        <ChatMenu chat={item} folder={context} identity={`${owner}/${accountState?.connection}/${accountState?.realm}/${context?.id ?? 'global'}/${archive}/${item.id}`} writing={!!dialogState?.pending.has(item.id)} disabled={!!accountState?.failed || $view.connecting} mark={()=>void client.markUnread(owner,item.id,true)} all={()=>confirmDialogRead(item,owner)} change={(value)=>void changeDialog(owner,item.id,value)} />
+        </div>
+        {#if dialogState?.errors.get(item.id)}<p class="dialog-error" role="alert">{dialogState.errors.get(item.id)}</p>{/if}
       {/each}
       {#if !chats.length && step === 'authorized' && !$view.connecting}<p class="empty-hint">{query ? 'Чаты не найдены. Измените запрос.' : 'В этом списке пока нет чатов.'}</p>{/if}
     </div>
@@ -216,10 +245,11 @@
     {#if $view.error}<div role="alert" class="error-banner"><span>{$view.error}</span><button on:click={() => $view.account ? client.reconnect() : retryStart()}>Повторить</button></div>{/if}
     {#if $view.connecting}<div role="status" class="progress-line">Подключение…</div>{/if}
     {#if chat && forumRoot && topics}
-      <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={back}>‹</button><span class="avatar small" aria-hidden="true"><RemoteImage images={client.images} account={$view.account} reference={chat.avatar} fallback="#" avatar /></span><div><h2>{chat.title}</h2><p>Форум · выберите тему</p></div>{#if topics.permissions?.create}<button class="new-topic" disabled={topics.writing} on:click={() => editTopic(null)}>Новая тема</button>{/if}<button class="refresh" on:click={() => client.loadTopics($view.account, chat.id)} disabled={topics.loading} aria-label="Обновить темы" title="Обновить темы">↻</button><ChatReadMenu disabled={!!accountState?.failed || $view.connecting} unread={chat.unread > 0 || chat.unread_mark} mark={() => void client.markUnread($view.account, chat.id, true)} all={confirmReadAll} /></header>
+      <header class="conversation-header"><button class="back-button" aria-label="К списку чатов" on:click={back}>‹</button><span class="avatar small" aria-hidden="true"><RemoteImage images={client.images} account={$view.account} reference={chat.avatar} fallback="#" avatar /></span><div><h2>{chat.title}</h2><p>Форум · выберите тему</p></div>{#if topics.permissions?.create}<button class="new-topic" disabled={topics.writing} on:click={() => editTopic(null)}>Новая тема</button>{/if}<button class="refresh" on:click={() => client.loadTopics($view.account, chat.id)} disabled={topics.loading} aria-label="Обновить темы" title="Обновить темы">↻</button><ChatMenu {chat} folder={selectedFolder} identity={`${menuIdentity}/${chat.id}`} disabled={!!accountState?.failed || $view.connecting} writing={!!dialogState?.pending.has(chat.id)} mark={() => void client.markUnread($view.account,chat.id,true)} all={confirmReadAll} change={(value)=>void changeDialog($view.account,chat.id,value)} /></header>
       <Topics state={topics} edit={editTopic} select={(id) => void chooseTopic(id)} more={() => void client.loadTopics($view.account, chat.id, true)} retry={() => void client.loadTopics($view.account, chat.id)} />
     {:else if chat && history}
-      <header class="conversation-header"><button class="back-button" class:topic-back={chat.forum} aria-label={chat.forum ? 'К списку тем' : 'К списку чатов'} on:click={back}>‹</button><span class="avatar small" aria-hidden="true"><RemoteImage images={client.images} account={$view.account} reference={chat.avatar} fallback={chat.title.slice(0, 1)} avatar /></span><div><h2>{history.topic?.title ?? chat.title}</h2><p>{chat.forum ? `${chat.title}${history.topic?.closed ? ' · Тема закрыта' : ''}` : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button>{#if history.topic && topicEditable(topics?.permissions ?? null, history.topic)}<button aria-label="Управлять темой" title="Управление темой" on:click={() => editTopic(history!.topic)}>⋯</button>{/if}<ChatReadMenu disabled={!!accountState?.failed || $view.connecting} unread={chat.unread > 0 || chat.unread_mark} mark={() => void client.markUnread($view.account, chat.id, true)} all={confirmReadAll} /></header>
+      <header class="conversation-header"><button class="back-button" class:topic-back={chat.forum} aria-label={chat.forum ? 'К списку тем' : 'К списку чатов'} on:click={back}>‹</button><span class="avatar small" aria-hidden="true"><RemoteImage images={client.images} account={$view.account} reference={chat.avatar} fallback={chat.title.slice(0, 1)} avatar /></span><div><h2>{history.topic?.title ?? chat.title}</h2><p>{chat.forum ? `${chat.title}${history.topic?.closed ? ' · Тема закрыта' : ''}` : chat.can_write ? 'Переписка' : 'Только чтение'}</p></div><button class="refresh" on:click={() => client.load($view.account, $view.chat)} disabled={history.loading} aria-label="Обновить историю" title="Обновить историю">↻</button>{#if history.topic && topicEditable(topics?.permissions ?? null, history.topic)}<button aria-label="Управлять темой" title="Управление темой" on:click={() => editTopic(history!.topic)}>⋯</button>{/if}<ChatMenu {chat} folder={selectedFolder} identity={`${menuIdentity}/${chat.id}`} disabled={!!accountState?.failed || $view.connecting} writing={!!dialogState?.pending.has(chat.id)} mark={() => void client.markUnread($view.account,chat.id,true)} all={confirmReadAll} change={(value)=>void changeDialog($view.account,chat.id,value)} /></header>
+      {#if chat && dialogState?.errors.get(chat.id)}<div class="error-banner" role="alert">{dialogState.errors.get(chat.id)}<button on:click={()=>void client.loadDialogs($view.account)}>Обновить список</button></div>{/if}
       {#if history.error}<div class="error-banner" role="alert">{history.error}</div>{/if}
       {#if history.replyError}<div class="error-banner" role="alert">{history.replyError}</div>{/if}
       {#if history.readError}<div class="error-banner read-error" role="alert"><span>Прочтение не подтверждено: {history.readError}</span><button on:click={() => client.load($view.account, $view.chat)}>Повторить</button></div>{/if}

@@ -1,4 +1,7 @@
 import { Images } from './images';
+import {dialogState,folderContains,sameDialogChange,type DialogState} from './dialogs';
+import type {DialogChange} from './generated/DialogChange';
+import type {DialogSnapshot} from './generated/DialogSnapshot';
 import { mediaPresentation, pruneReveals, type MediaReveal } from './reveals';
 import { writable } from 'svelte/store';
 import { Player, type PlayerView } from './playback';
@@ -92,6 +95,7 @@ export interface PhotoView {
   busy: 'copy' | 'save' | null; error: string; feedback: string;
 }
 export interface View {
+  dialogs:Map<string,DialogState>;
   playback: PlayerView | null;
   qr: QrAttempt | null;
   demo: boolean;
@@ -113,7 +117,7 @@ export interface View {
 }
 
 export class Client {
-  readonly value: View = { playback: null, qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
+  readonly value: View = { dialogs:new Map(), playback: null, qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
   readonly store = writable(this.value);
   readonly player: Player;
   private selection = 0;
@@ -130,6 +134,7 @@ export class Client {
   private cleanup: Promise<void> | undefined;
   private releases = new Map<string, { account: string; chat: string; tokens: Set<string> }>();
   private readVersions = new Map<string, bigint>();
+  private dialogReads=new Map<string,{revision:bigint;unread:number;marked:boolean}>();
   private manualReads = new Set<string>();
   private manualBusy = new Map<string, symbol>();
   private topicAttempts = new Map<string, { account: string; nonce: string }>();
@@ -177,11 +182,14 @@ export class Client {
   }
   private hideMedia() { this.cancelReply(); this.value.histories.get(scope(this.value.account,this.value.chat))?.reveals.clear(); }
   private invalidateConnection(account: string) {
+    const dialogs=this.value.dialogs.get(account);
+    if(dialogs){dialogs.revision=0n;dialogs.generation++;dialogs.loading=false;dialogs.pending.clear();dialogs.error='';dialogs.errors.clear();}
+
     if(this.replyJob?.account===account)this.cancelReply();
     this.images.invalidate(account);
     if (this.value.qr?.account === account) this.dismissQr();
     if (this.value.account === account) this.closePhoto();
-    for (const map of [this.readVersions, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === account) map.delete(key);
+    for (const map of [this.readVersions, this.manualBusy, this.dialogReads]) for (const key of map.keys()) if (JSON.parse(key)[0] === account) map.delete(key);
     for (const [key, history] of this.value.histories) if (JSON.parse(key)[0] === account) {
       history.reveals.clear(); history.refresh++; history.loading = false; history.paging = false;
       history.readGeneration++; history.read = null; history.reading = false; history.failedRead = undefined; history.readError = '';
@@ -198,10 +206,11 @@ export class Client {
     if (state.step === 'authorized' && response.step !== 'authorized') {
       state.realm++; state.chats = []; this.images.invalidate(response.account);
       if (this.value.forward?.account === response.account) this.closeForward();
-      for (const map of [this.readVersions, this.manualReads, this.manualBusy]) for (const key of map.keys()) if (JSON.parse(key)[0] === response.account) map.delete(key);
+      for (const map of [this.readVersions, this.manualReads, this.manualBusy, this.dialogReads]) for (const key of map.keys()) if (JSON.parse(key)[0] === response.account) map.delete(key);
       for (const [key, entry] of this.topicAttempts) if (entry.account === response.account) this.topicAttempts.delete(key);
       for (const [key, entry] of this.forwardAttempts) if (entry.account === response.account) this.forwardAttempts.delete(key);
       for (const [key, entry] of this.releases) if (entry.account === response.account) this.releases.delete(key);
+      this.value.dialogs.delete(response.account);
       for (const key of this.value.histories.keys()) if (JSON.parse(key)[0] === response.account) this.value.histories.delete(key);
       for (const key of this.value.forums.keys()) if (JSON.parse(key)[0] === response.account) this.value.forums.delete(key);
       if (this.value.account === response.account) this.value.chat = '';
@@ -333,18 +342,70 @@ export class Client {
       try { await this.qrCall(qr, 'demo_scan_qr'); } catch (error) { if (this.ownsQr(qr)) { qr.error = String(error); this.notify(); } }
     }
   }
+  dialogs(account:string):DialogState {
+    let state=this.value.dialogs.get(account);if(!state){state=dialogState();this.value.dialogs.set(account,state);}return state;
+  }
+  selectFolder(account:string,id:number|null) {
+    const state=this.dialogs(account);if(id!==null && !state.folders.some(folder=>folder.id===id))return;
+    state.selected=id;state.archive=false;this.notify();
+  }
+  archiveView(account:string,value:boolean){this.dialogs(account).archive=value;this.notify();}
+  private acceptDialogs(account:string,state:DialogState,snapshot:DialogSnapshot):boolean {
+    const revision=sequence(snapshot.revision);if(revision===undefined)throw new Error('Некорректная версия списка чатов');
+    if(revision<state.revision)return false;
+    const owner=this.value.accountStates.get(account);if(!owner)return false;
+    const current=new Map(owner.chats.map(chat=>[chat.id,chat]));
+    const readCommits=new Map<string,bigint>(),readClears:string[]=[];
+    const chats=snapshot.chats.map(chat=>{
+      const received=sequence(chat.read_revision);if(received===undefined)throw new Error('Некорректная версия чтения списка');
+      const key=scope(account,chat.id),known=this.readVersions.get(key),overlay=this.dialogReads.get(key),previous=current.get(chat.id);
+      if(known!==undefined && received<known) {
+        const retained=overlay ?? (previous ? {unread:previous.unread,marked:previous.unread_mark}:undefined);
+        if(retained)return {...chat,unread:retained.unread,unread_mark:retained.marked};
+      }else {readCommits.set(key,received);if(overlay && received>=overlay.revision)readClears.push(key);}
+      return chat;
+    });
+    for(const [key,value] of readCommits)this.readVersions.set(key,value);
+    for(const key of readClears)this.dialogReads.delete(key);
+    state.revision=revision;owner.chats=chats;
+    if(snapshot.folders!==null){state.folders=snapshot.folders;if(state.selected!==null && !state.folders.some(folder=>folder.id===state.selected))state.selected=null;}
+    state.folderError=snapshot.folder_error ?? (snapshot.folders===null ? 'Папки не загружены. Обновите список.':'');
+    state.error='';return true;
+  }
+  async loadDialogs(account:string):Promise<boolean> {
+    const state=this.dialogs(account),owner=this.value.accountStates.get(account);if(!owner || owner.failed || this.disposed)return false;
+    const connection=owner.connection,realm=owner.realm,generation=++state.generation;
+    const current=()=>!this.disposed && this.value.dialogs.get(account)===state && this.value.accountStates.get(account)===owner && owner.connection===connection && owner.realm===realm && !owner.failed;
+    state.loading=true;state.error='';this.notify();
+    try {
+      const response=await this.call({kind:'dialogs',account});if(!current() || generation!==state.generation)return false;
+      if(response.kind!=='dialogs' || response.account!==account)throw new Error('Некорректный список чатов');
+      if(this.acceptDialogs(account,state,response.snapshot))for(const key of state.errors.keys())if(!state.pending.has(key))state.errors.delete(key);return true;
+    }catch(error){if(current() && generation===state.generation)state.error=String(error);return false;}
+    finally {if(current() && generation===state.generation)state.loading=false;this.notify();}
+  }
+  async writeDialog(account:string,dialog:string,change:DialogChange):Promise<boolean> {
+    const state=this.dialogs(account),owner=this.value.accountStates.get(account);
+    if(!owner || owner.failed || this.disposed || state.pending.has(dialog) || !owner.chats.some(chat=>chat.id===dialog))return false;
+    const connection=owner.connection,realm=owner.realm,job={token:Symbol(),change};state.pending.set(dialog,job);state.errors.delete(dialog);this.notify();
+    const current=()=>!this.disposed && this.value.dialogs.get(account)===state && this.value.accountStates.get(account)===owner && owner.connection===connection && owner.realm===realm && !owner.failed;
+    try {
+      const response=await this.call({kind:'write_dialog',account,dialog,change});if(!current())return false;
+      if(response.kind!=='dialog_changed' || response.account!==account || response.dialog!==dialog || !sameDialogChange(response.change,change))throw new Error('Некорректное подтверждение настройки чата');
+      this.acceptDialogs(account,state,response.snapshot);
+      if(change.kind==='archived' && this.value.account===account && parentChat(this.value.chat)===dialog)state.archive=owner.chats.find(chat=>chat.id===dialog)?.archived ?? state.archive;
+      return true;
+    }catch(error){if(current())state.errors.set(dialog,`Изменение не подтверждено. Обновите список перед повтором. ${String(error)}`);return false;}
+    finally {if(state.pending.get(dialog)===job)state.pending.delete(dialog);this.notify();}
+  }
   async refreshChats(account: string) {
-    const connection = this.value.accountStates.get(account)?.connection;
-    const response = await this.call({ kind: 'chats', account });
-    if (this.disposed) return;
-    if (response.kind === 'chats' && response.account === account) {
-      const state = this.value.accountStates.get(account);
-      if (state && state.connection === connection && !state.failed) state.chats = response.chats;
-      this.notify();
-    }
+    const accepted=await this.loadDialogs(account);
+    if(!accepted && this.value.dialogs.get(account)?.error)throw new Error(this.dialogs(account).error);
   }
   async selectChat(chat: string) {
     this.hideMedia(); this.closePhoto();
+    const dialogs=this.value.dialogs.get(this.value.account),known=this.account(this.value.account).chats.find(item=>item.id===parentChat(chat));
+    if(dialogs && known){const folder=dialogs.folders.find(item=>item.id===dialogs.selected);if(dialogs.archive || !folder || !folderContains(folder,known)){dialogs.selected=null;dialogs.archive=known.archived;}}
     this.value.chat = chat; this.notify();
     this.manualReads.delete(scope(this.value.account, parentChat(chat)));
     await this.openConversation(this.value.account, chat, true);
@@ -576,6 +637,7 @@ export class Client {
   }
   private updateUnread(account: string, chat: string, unread: number, marked: boolean) {
     const state = this.value.accountStates.get(account); if (!state) return;
+    const revision=this.readVersions.get(scope(account,chat));if(revision!==undefined)this.dialogReads.set(scope(account,chat),{revision,unread,marked});
     state.chats = state.chats.map((item) => item.id === chat ? { ...item, unread, unread_mark: marked } : item);
   }
   async markUnread(account: string, chat: string, unread: boolean, through?: number) {
