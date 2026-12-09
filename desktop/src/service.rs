@@ -21,6 +21,7 @@ mod contacts;
 mod dialogs;
 mod images;
 mod playback;
+pub(crate) mod profiles;
 mod qr;
 mod reading;
 mod replies;
@@ -70,6 +71,9 @@ struct Demo {
     pinned_dialogs: Vec<i64>,
     extra_chats: HashMap<i64, model::Chat>,
     contact_list: Option<Arc<Vec<model::Contact>>>,
+    blocked: Vec<i64>,
+    blocked_revision: u64,
+    profile_overrides: HashMap<i64, model::PeerProfile>,
 }
 
 impl Demo {
@@ -115,6 +119,8 @@ pub struct Session {
     dialogs: Mutex<dialogs::Tracking>,
     search: search::Catalog,
     contacts: contacts::Catalog,
+    profiles: profiles::Reads,
+    blocked_reads: profiles::Reads,
     qr: qr::Qr,
 }
 
@@ -256,6 +262,8 @@ impl Service {
     fn connection_response(&self, key: &str, session: &Session, step: LoginStep) -> api::Response {
         if step != LoginStep::Authorized {
             session.contacts.clear();
+            session.profiles.clear();
+            session.blocked_reads.clear();
             self.uploads.clear_account(key);
             self.playback.clear_account(key);
             self.media.clear_account(key);
@@ -342,6 +350,9 @@ impl Service {
                                 .collect(),
                             extra_chats: HashMap::new(),
                             contact_list: None,
+                            blocked: std::iter::once(12).chain(10001..=10043).collect(),
+                            blocked_revision: 0,
+                            profile_overrides: HashMap::new(),
                         }))
                     })
                     .clone(),
@@ -372,6 +383,8 @@ impl Service {
             dialogs: Mutex::default(),
             search: search::Catalog::default(),
             contacts: contacts::Catalog::default(),
+            profiles: profiles::Reads::default(),
+            blocked_reads: profiles::Reads::default(),
             qr: qr::Qr::default(),
         }))
     }

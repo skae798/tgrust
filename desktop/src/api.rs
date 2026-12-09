@@ -347,6 +347,82 @@ pub struct ContactPage {
     pub contacts: Vec<Contact>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum ProfileSource {
+    Peer {
+        peer: String,
+    },
+    Own,
+    Sender {
+        target: Conversation,
+        message: i32,
+        peer: String,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct PeerProfile {
+    pub id: String,
+    pub title: String,
+    pub chat_kind: ChatKind,
+    pub is_self: bool,
+    pub blocked: Option<bool>,
+    pub avatar: Option<String>,
+    pub about: String,
+    pub usernames: Vec<String>,
+    pub phone: Option<String>,
+    pub members: Option<u32>,
+    pub online_members: Option<u32>,
+    pub verified: bool,
+    pub scam: bool,
+    pub fake: bool,
+}
+impl From<tgrust::model::PeerProfile> for PeerProfile {
+    fn from(profile: tgrust::model::PeerProfile) -> Self {
+        Self {
+            id: profile.id.to_string(),
+            title: profile.title,
+            chat_kind: profile.kind.into(),
+            is_self: profile.is_self,
+            blocked: profile.blocked,
+            avatar: None,
+            about: profile.about,
+            usernames: profile.usernames,
+            phone: profile.phone,
+            members: profile.members,
+            online_members: profile.online_members,
+            verified: profile.verified,
+            scam: profile.scam,
+            fake: profile.fake,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum ProfileField {
+    Phone,
+    Username { index: u32 },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct BlockedPeer {
+    pub id: String,
+    pub name: String,
+    pub username: Option<String>,
+    pub avatar: Option<String>,
+    pub available: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct BlockedPage {
+    pub peers: Vec<BlockedPeer>,
+    pub next_offset: Option<i32>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct SearchHit {
@@ -488,6 +564,9 @@ pub struct ReplyPreview {
 pub struct Message {
     pub id: i32,
     pub sender: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_peer: Option<String>,
     pub text: String,
     pub summary: String,
     pub spans: Vec<TextSpan>,
@@ -540,6 +619,10 @@ impl From<tgrust::model::Message> for Message {
         };
         Self {
             id: message.id,
+            sender_peer: message
+                .sender_peer
+                .filter(|id| *id > 0)
+                .map(|id| id.to_string()),
             sender: message.sender,
             text: message.text,
             summary,
@@ -663,6 +746,43 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    GetBlocked {
+        account: String,
+        scope: String,
+        request: String,
+        offset: i32,
+    },
+    CancelBlocked {
+        account: String,
+        scope: String,
+        request: String,
+    },
+    SetBlocked {
+        account: String,
+        peer: String,
+        blocked: bool,
+    },
+    UnblockPeer {
+        account: String,
+        peer: String,
+    },
+    CopyProfile {
+        account: String,
+        scope: String,
+        request: String,
+        field: ProfileField,
+    },
+    GetProfile {
+        account: String,
+        scope: String,
+        request: String,
+        source: ProfileSource,
+    },
+    CancelProfile {
+        account: String,
+        scope: String,
+        request: String,
+    },
     Contacts {
         account: String,
         scope: String,
@@ -708,6 +828,10 @@ pub enum Request {
         account: String,
         scope: String,
         request: String,
+    },
+    DemoProfiles {
+        account: String,
+        replaced: bool,
     },
     DemoContacts {
         account: String,
@@ -935,6 +1059,7 @@ impl Request {
         matches!(
             self,
             Self::DemoDisconnect { .. }
+                | Self::DemoProfiles { .. }
                 | Self::DemoContacts { .. }
                 | Self::DemoSearch { .. }
                 | Self::DemoDialogs { .. }
@@ -955,6 +1080,8 @@ impl Request {
                 | Self::CancelQr { .. }
                 | Self::CancelSearch { .. }
                 | Self::CancelContacts { .. }
+                | Self::CancelProfile { .. }
+                | Self::CancelBlocked { .. }
                 | Self::CancelPlayback { .. }
                 | Self::ReleasePlayback { .. }
         )
@@ -974,13 +1101,21 @@ impl Request {
             | Self::CancelPlayback { .. }
             | Self::ReleasePlayback { .. }
             | Self::PlaybackStatus { .. } => None,
-            Self::Contacts { account, .. }
+            Self::GetBlocked { account, .. }
+            | Self::CancelBlocked { account, .. }
+            | Self::SetBlocked { account, .. }
+            | Self::UnblockPeer { account, .. }
+            | Self::CopyProfile { account, .. }
+            | Self::GetProfile { account, .. }
+            | Self::CancelProfile { account, .. }
+            | Self::Contacts { account, .. }
             | Self::ResolveContact { account, .. }
             | Self::CancelContacts { account, .. }
             | Self::Dialogs { account, .. }
             | Self::SearchMessages { account, .. }
             | Self::SearchPage { account, .. }
             | Self::ResolveSearch { account, .. }
+            | Self::DemoProfiles { account, .. }
             | Self::DemoContacts { account, .. }
             | Self::DemoSearch { account, .. }
             | Self::CancelSearch { account, .. }
@@ -1026,6 +1161,20 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Blocked {
+        account: String,
+        scope: String,
+        request: String,
+        offset: i32,
+        page: BlockedPage,
+    },
+    Profile {
+        account: String,
+        scope: String,
+        request: String,
+        source: ProfileSource,
+        profile: PeerProfile,
+    },
     Contacts {
         account: String,
         scope: String,
@@ -1215,6 +1364,9 @@ pub enum Response {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct CoreEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocked_revision: Option<String>,
     pub account: String,
     pub connection: Option<String>,
     pub failed: bool,
@@ -1249,6 +1401,7 @@ mod tests {
     #[test]
     fn fixture_commands_are_classified_before_connection_or_account_access() {
         for kind in [
+            "demo_profiles",
             "demo_contacts",
             "demo_search",
             "demo_dialogs",

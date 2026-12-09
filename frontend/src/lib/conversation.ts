@@ -24,8 +24,8 @@ export type LocalRequest = Keyed<Request>;
 export type LocalResponse = Keyed<Response>;
 const addresses = new Set(['chat', 'source', 'destination']);
 export function encode(request: LocalRequest): Request {
-  return Object.fromEntries(Object.entries(request).map(([key, value]) => [key, addresses.has(key) ? conversation(value as string) : value])) as Request;
+  return Object.fromEntries(Object.entries(request).map(([key, value]) => [key, addresses.has(key) && typeof value==='string' ? conversation(value) : value])) as Request;
 }
 export function decode(response: Response): LocalResponse {
-  return Object.fromEntries(Object.entries(response).map(([key, value]) => [key, addresses.has(key) ? conversationKey(value as Conversation) : value])) as LocalResponse;
+  return Object.fromEntries(Object.entries(response).map(([key, value]) => [key, addresses.has(key) && typeof value==='object' && value!==null && 'chat' in value && 'topic' in value ? conversationKey(value as Conversation) : value])) as LocalResponse;
 }

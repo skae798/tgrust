@@ -34,3 +34,5 @@ it('does not read an incomplete tail album, an outgoing member or an earlier loa
   expect(receiptEligible(item(3,null),[...messages,item(3,null)],true)).toBe(true);
   expect(receiptEligible(messages[1],[...messages,item(3,null)],true)).toBe(true);
 });
+
+it('keeps original authors separate when display names collide',()=>{expect(historyRows([{...item(1),sender_peer:'10'},{...item(2),sender_peer:'11'}])).toHaveLength(2);expect(historyRows([{...item(1),sender_peer:'10'},{...item(2),sender_peer:'10'}])).toHaveLength(1);});

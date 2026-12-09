@@ -14,3 +14,10 @@ describe('structured IPC conversation addresses', () => {
     expect(() => conversationKey({ chat: '14', topic: 1.5 })).toThrow();
   });
 });
+
+it('does not mistake a typed profile source for a conversation address',()=>{
+  for(const source of [{kind:'own' as const},{kind:'peer' as const,peer:'10'},{kind:'sender' as const,peer:'10',message:12,target:{chat:'14',topic:100}}]){
+    const request={kind:'get_profile' as const,account:'synthetic',scope:'1',request:'1',source};expect(encode(request)).toEqual(request);
+    const response={kind:'profile' as const,account:'synthetic',scope:'1',request:'1',source,profile:{id:'10',title:'Synthetic',chat_kind:'user' as const,is_self:false,blocked:false,avatar:null,about:'',usernames:[],phone:null,members:null,online_members:null,verified:false,scam:false,fake:false}};expect(decode(response)).toEqual(response);
+  }
+});

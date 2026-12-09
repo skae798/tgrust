@@ -6,7 +6,7 @@ export function historyRows(messages: Message[]): HistoryRow[] {
   const rows: HistoryRow[] = []; const occurrences = new Map<string, number>();
   for (const message of messages) {
     const row = rows.at(-1); const previous = row?.messages.at(-1);
-    if (message.album && previous?.album === message.album && row!.messages.length < 10 && previous.sender === message.sender && previous.outgoing === message.outgoing && previous.topic === message.topic && previous.forwarded === message.forwarded) row!.messages.push(message);
+    if (message.album && previous?.album === message.album && row!.messages.length < 10 && previous.sender === message.sender && previous.sender_peer === message.sender_peer && previous.outgoing === message.outgoing && previous.topic === message.topic && previous.forwarded === message.forwarded) row!.messages.push(message);
     else {
       const album = message.album;
       const part = album ? occurrences.get(album) ?? 0 : 0;
