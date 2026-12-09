@@ -39,6 +39,48 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::Contacts {
+            account,
+            scope,
+            request,
+            refresh,
+            query,
+            snapshot,
+            offset,
+        } => {
+            state
+                .contacts_page(
+                    &account,
+                    (&scope, &request),
+                    refresh,
+                    &query,
+                    snapshot.as_deref(),
+                    offset,
+                )
+                .await
+        }
+        Request::ResolveContact {
+            account,
+            scope,
+            request,
+            snapshot,
+            peer,
+        } => {
+            let id = model_target(&api::Conversation {
+                chat: peer,
+                topic: None,
+            })?
+            .chat;
+            state
+                .resolve_contact(&account, (&scope, &request), &snapshot, id)
+                .await
+        }
+        Request::CancelContacts {
+            account,
+            scope,
+            request,
+        } => state.cancel_contacts(&account, &scope, &request).await,
+        Request::DemoContacts { account } => state.demo_contacts(&account).await,
         Request::DemoSearch { account, replaced } => state.demo_search(&account, replaced).await,
         Request::SearchMessages {
             account,

@@ -164,8 +164,8 @@ impl Query {
         let mut disconnected = session.stop.subscribe();
         tokio::select! {
             biased;
-            _ = stop.changed() => anyhow::bail!("Поиск отменён"),
-            _ = disconnected.changed() => anyhow::bail!("Соединение закрыто"),
+            _ = stop.wait_for(|stopped| *stopped) => anyhow::bail!("Поиск отменён"),
+            _ = disconnected.wait_for(|stopped| *stopped) => anyhow::bail!("Соединение закрыто"),
             result = work => result,
         }
     }
@@ -248,7 +248,7 @@ impl Query {
 }
 
 impl Service {
-    fn validate_search_scope(&self, value: &str) -> Result<u64> {
+    pub(super) fn validate_search_scope(&self, value: &str) -> Result<u64> {
         value
             .parse::<u64>()
             .ok()

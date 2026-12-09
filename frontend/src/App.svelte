@@ -11,6 +11,7 @@
   import TopicEditor from './TopicEditor.svelte';
   import ChatMenu from './ChatMenu.svelte';
   import SearchDialog from './MessageSearch.svelte';
+  import ContactsDialog from './Contacts.svelte';
   import {visibleDialogs,folderContains} from './lib/dialogs';
   import type {Chat} from './lib/generated/Chat';
   import type {DialogChange} from './lib/generated/DialogChange';
@@ -153,6 +154,7 @@
     finally { working = false; }
   }
   function keydown(event: KeyboardEvent) {
+    if($view.contacts){if(event.key==='Escape'){event.preventDefault();client.contacts.close();}return;}
     if($view.search){if(event.key==='Escape'){event.preventDefault();client.messageSearch.close();}return;}
     if((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='f' && !document.querySelector('dialog[open]') && step==='authorized'){
       event.preventDefault();client.openMessageSearch(!event.shiftKey);return;
@@ -223,6 +225,7 @@
     </div>
     {#if accountsView && step && step !== 'authorized'}<button class="resume-login" on:click={() => accountsView = false}>Продолжить вход</button>{/if}
     <div class="search-box"><span aria-hidden="true">⌕</span><input bind:this={search} bind:value={query} type="search" placeholder="Поиск чатов" aria-label="Поиск чатов" /></div>
+    <button class="contacts-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>void client.openContacts()}>Контакты</button>
     <button class="message-search-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>client.openMessageSearch()}>Поиск по сообщениям</button>
     <nav class="chat-tabs" aria-label="Список чатов"><button class:active={!archive} aria-pressed={!archive} on:click={() => client.archiveView($view.account,false)}>{folder?.title ?? 'Все чаты'}</button><button class:active={archive} aria-pressed={archive} on:click={() => client.archiveView($view.account,true)}>Архив</button></nav>
     {#if step==='authorized' && dialogState}<div class="folder-controls"><label for="dialog-folder">Папка<select id="dialog-folder" value={dialogState.selected ?? ''} on:change={(event)=>client.selectFolder($view.account,event.currentTarget.value===''?null:Number(event.currentTarget.value))}><option value="">Все чаты</option>{#each dialogState.folders as entry (entry.id)}<option value={entry.id}>{entry.title}</option>{/each}</select></label><button class="refresh-dialogs" aria-label="Обновить чаты и папки" title="Обновить чаты и папки" disabled={dialogState.loading || !!accountState?.failed} on:click={()=>void client.loadDialogs($view.account)}>↻</button></div>
@@ -336,3 +339,5 @@
 {#if readTarget}<dialog use:dialog class="modal" aria-labelledby="read-all-title" on:cancel={() => readTarget = null}><h2 id="read-all-title">Прочитать весь чат?</h2><p>Все известные сообщения в «{readTarget.title}»{readTarget.forum ? ', включая все темы форума,' : ''} будут отмечены прочитанными.</p><div class="dialog-actions"><button on:click={() => readTarget = null}>Отмена</button><button class="primary" on:click={readAll}>Отметить прочитанным</button></div></dialog>{/if}
 
 {#if $view.search}<SearchDialog manager={client.messageSearch} state={$view.search} currentChat={parentChat($view.chat) || null} chatTitle={chat?.title ?? "Текущий чат"} />{/if}
+
+{#if $view.contacts}<ContactsDialog manager={client.contacts} state={$view.contacts} images={client.images} />{/if}
