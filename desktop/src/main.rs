@@ -39,6 +39,17 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::ResolveReply {
+            account,
+            chat,
+            message,
+            reply,
+        } => {
+            state
+                .resolve_reply(&account, model_target(&chat)?, message, reply)
+                .await
+        }
+        Request::DemoReplies { account } => state.demo_replies(&account).await,
         Request::RevealMedia {
             account,
             chat,

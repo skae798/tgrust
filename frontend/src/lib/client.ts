@@ -38,6 +38,9 @@ function overlay(message: Message, changes?: Changes, since = -1): Message {
 }
 export interface TopicList { permissions: TopicPermissions | null; writing: boolean; deleted: Set<number>; items: Map<number, Topic>; next: TopicCursor | null; loading: boolean; paging: boolean; generation: number; seen: Set<string>; error: string }
 export interface History {
+  jump: {message:number; focus:boolean} | null;
+  openingReply: number | null;
+  replyError: string;
   reveals: Map<number, MediaReveal>;
   topic: Topic | null;
   topicVersion: number;
@@ -114,6 +117,7 @@ export class Client {
   readonly store = writable(this.value);
   readonly player: Player;
   private selection = 0;
+  private replyJob?: {account:string; chat:string; history:History; message:number; reply:number};
   private qrTimer: unknown;
   private qrWork?: Promise<void>;
   private previewGeneration = 0;
@@ -151,7 +155,7 @@ export class Client {
     const key = scope(account, chat);
     let history = this.value.histories.get(key);
     if (!history) {
-      history = { reveals: new Map(), topic: null, topicVersion: 0, topicChanges: {}, messages: new Map(), pendingTail: new Map(), hasOlder: false, hasNewer: false, loaded: false, anchor: null, position: 0, read: null, reading: false, readGeneration: 0, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
+      history = { jump: null, openingReply: null, replyError: '', reveals: new Map(), topic: null, topicVersion: 0, topicChanges: {}, messages: new Map(), pendingTail: new Map(), hasOlder: false, hasNewer: false, loaded: false, anchor: null, position: 0, read: null, reading: false, readGeneration: 0, loading: false, paging: false, refresh: 0, sendVersion: 0, actionVersion: 0, changes: new Map(), marking: new Set(), editing: new Set(), draft: '', styles: [], draftVersion: 0, reply: null, replyVersion: 0, deleted: new Set(), deleting: new Set(), sending: false, uploads: [], uploadVersion: 0, uploadGeneration: 0, preparing: false, error: '' };
       this.value.histories.set(key, history);
     }
     return history;
@@ -167,8 +171,13 @@ export class Client {
     return state;
   }
   private owns(account: string, chat: string, history: History) { return !this.disposed && this.value.histories.get(scope(account, chat)) === history; }
-  private hideMedia() { this.value.histories.get(scope(this.value.account,this.value.chat))?.reveals.clear(); }
+  private cancelReply() {
+    const job=this.replyJob; this.replyJob=undefined;
+    if(job)job.history.openingReply=null;
+  }
+  private hideMedia() { this.cancelReply(); this.value.histories.get(scope(this.value.account,this.value.chat))?.reveals.clear(); }
   private invalidateConnection(account: string) {
+    if(this.replyJob?.account===account)this.cancelReply();
     this.images.invalidate(account);
     if (this.value.qr?.account === account) this.dismissQr();
     if (this.value.account === account) this.closePhoto();
@@ -450,12 +459,13 @@ export class Client {
     if (!history.hasNewer || !history.messages.size) return;
     await this.load(account, chat, false, { kind: 'after', after: Math.max(...history.messages.keys()) });
   }
-  async latest(account: string, chat: string) { await this.load(account, chat, false, { kind: 'latest' }); }
-  async load(account: string, chat: string, older = false, requested?: WindowQuery) {
+  async latest(account: string, chat: string) { this.cancelReply(); await this.load(account, chat, false, { kind: 'latest' }); }
+  async load(account: string, chat: string, older = false, requested?: WindowQuery, accept:()=>boolean=()=>true):Promise<boolean> {
+    if(!accept())return false;
     const history = this.history(account, chat);
     const query: WindowQuery = requested ?? (older ? { kind: 'before', before: Math.min(...history.messages.keys()) } : !history.loaded ? { kind: 'open' } : history.hasNewer && history.messages.size ? { kind: 'refresh', after: Math.max(0, Math.min(...history.messages.keys()) - 1), through: Math.max(...history.messages.keys()) } : { kind: 'latest' });
     const paged = query.kind === 'before' || query.kind === 'after';
-    if (paged && (history.paging || history.loading || (older && !history.hasOlder))) return;
+    if (paged && (history.paging || history.loading || (older && !history.hasOlder))) return false;
     const generation = paged ? history.refresh : ++history.refresh;
     // Preserve sends that finish while the latest page request is in flight.
     const sendVersion = history.sendVersion;
@@ -466,8 +476,9 @@ export class Client {
     history.error = ''; history.readError = ''; history.failedRead = undefined; this.notify();
     try {
       const response = await this.call({ kind: 'history_window', account, chat, query });
-      if (!this.owns(account, chat, history)) return;
-      if (response.kind !== 'history_window' || response.account !== account || response.chat !== chat || generation !== history.refresh) return;
+      if (!accept() || !this.owns(account, chat, history)) return false;
+      if (response.kind !== 'history_window' || response.account !== account || response.chat !== chat || generation !== history.refresh) return false;
+      if(query.kind==='around' && !response.messages.some(message=>message.id===query.message))throw new Error('Исходное сообщение больше недоступно');
       const topic = conversation(chat).topic;
       if ((response.topic_state?.id ?? null) !== topic || response.messages.some((message) => message.topic !== topic)) throw new Error('Некорректная тема истории');
       if (paged) {
@@ -475,10 +486,14 @@ export class Client {
       } else {
         const oldest = response.messages[0]?.id;
         const newest = response.messages.at(-1)?.id;
-        const keepOlder = response.has_older && oldest !== undefined && through !== null && oldest <= through;
+        const concurrentSend=(id:number)=>history.sendVersion !== sendVersion && (through === null || id > through) && (newest === undefined || id > newest);
+        // A nonadjacent jump starts a new contiguous window. A concurrent send
+        // belongs behind its newer boundary, never across an invisible gap.
+        if(query.kind==='around')for(const [id,message] of history.messages)if(concurrentSend(id))history.pendingTail.set(id,message);
+        const keepOlder = query.kind !== 'around' && response.has_older && oldest !== undefined && through !== null && oldest <= through;
         const retained = new Map([...history.messages].filter(([id]) =>
           (keepOlder && oldest !== undefined && id < oldest) ||
-          (history.sendVersion !== sendVersion && (through === null || id > through) && (newest === undefined || id > newest))));
+          (query.kind !== 'around' && concurrentSend(id))));
         for (const message of response.messages) if (!history.deleted.has(message.id)) retained.set(message.id, message);
         history.messages = retained;
       }
@@ -511,14 +526,15 @@ export class Client {
       history.topic = metadata;
       if (query.kind !== 'after') history.hasOlder = response.has_older;
       if (query.kind !== 'before') history.hasNewer = response.has_newer;
-      if (query.kind === 'open' || requested?.kind === 'latest') { history.anchor = response.anchor; history.position++; }
+      if (query.kind === 'open' || requested?.kind === 'latest') { history.jump=null; history.anchor = response.anchor; history.position++; }
       history.loaded = true;
       for (const id of history.messages.keys()) history.pendingTail.delete(id);
       const confirmedThrough = response.messages.at(-1)?.id;
       if (query.kind !== 'before' && confirmedThrough !== undefined) for (const id of history.pendingTail.keys()) if (id <= confirmedThrough) history.pendingTail.delete(id);
       if ([...history.pendingTail.keys()].some((id) => id > Math.max(0, ...history.messages.keys()))) history.hasNewer = true;
       this.applyRead(account, chat, response.read);
-    } catch (error) { if (this.owns(account, chat, history) && generation === history.refresh) history.error = String(error); }
+      return true;
+    } catch (error) { if (accept() && this.owns(account, chat, history) && generation === history.refresh) history.error = String(error); return false; }
     finally { if (paged && generation === history.refresh) history.paging = false; else if (!paged && generation === history.refresh) history.loading = false; this.notify(); }
   }
   private insertSent(history: History, message: Message) {
@@ -587,6 +603,36 @@ export class Client {
   setFormattedDraft(body: FormattedText) {
     const history = this.history(this.value.account, this.value.chat);
     history.draft = body.text; history.styles = normalizeSpans(body.text, body.spans); history.draftVersion++; this.notify();
+  }
+  async openReply(message:Message, mayFocus:()=>boolean=()=>true):Promise<boolean> {
+    const {account,chat}=this.value, history=this.history(account,chat), reply=message.reply_to;
+    const known=history.messages.get(message.id);
+    if(!reply || reply<=0 || message.ephemeral || known?.reply_to!==reply || known.ephemeral || history.deleted.has(message.id) || this.disposed)return false;
+    if(this.replyJob?.account===account && this.replyJob.chat===chat && this.replyJob.message===message.id && this.replyJob.reply===reply)return false;
+    const original=history.messages.get(reply);
+    if(original && !original.ephemeral && !history.deleted.has(reply) && original.topic===conversation(chat).topic) {
+      this.cancelReply();history.replyError='';this.closePhoto();history.jump={message:reply,focus:mayFocus()};history.position++;this.notify();return true;
+    }
+    if(this.value.accountStates.get(account)?.failed)return false;
+    this.cancelReply();
+    const job={account,chat,history,message:message.id,reply};this.replyJob=job;
+    const {connection,realm}=this.value.accountStates.get(account) ?? {};
+    const owns=()=>this.replyJob===job && this.owns(account,chat,history) && this.value.account===account && this.value.chat===chat && this.value.accountStates.get(account)?.connection===connection && this.value.accountStates.get(account)?.realm===realm && !this.value.accountStates.get(account)?.failed;
+    const current=()=>owns() && history.messages.get(message.id)?.reply_to===reply && !history.messages.get(message.id)?.ephemeral && !history.deleted.has(message.id);
+    history.openingReply=message.id;history.replyError='';this.notify();
+    try {
+      const response=await this.call({kind:'resolve_reply',account,chat,message:message.id,reply});
+      if(!current())return false;
+      if(response.kind!=='reply_target' || response.account!==account || response.source!==chat || response.message!==message.id || response.reply!==reply || parentChat(response.destination)!==parentChat(chat))throw new Error('Некорректный адрес исходного сообщения');
+      const destination=response.destination;
+      const loaded=await this.load(account,destination,false,{kind:'around',message:reply},current);
+      if(!owns())return false;
+      if(!loaded)throw new Error(this.history(account,destination).error || 'Переход не подтверждён. Повторите попытку');
+      const focus=mayFocus(); if(destination!==chat)this.hideMedia();else this.cancelReply();this.closePhoto();this.value.chat=destination;
+      const target=this.history(account,destination);target.jump={message:reply,focus};target.anchor=null;target.position++;
+      this.manualReads.delete(scope(account,parentChat(destination)));this.notify();return true;
+    } catch(error) { if(current())history.replyError=String(error);return false; }
+    finally { if(this.replyJob===job)this.cancelReply();this.notify(); }
   }
   async revealMedia(message: Message): Promise<boolean> {
     const {account,chat} = this.value;

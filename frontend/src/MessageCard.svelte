@@ -1,4 +1,7 @@
 <script lang="ts">
+  import ReplyQuote from './ReplyQuote.svelte';
+  export let originals=new Map<number,Message>();
+  export let openingReply:number|null=null;
   import MessageText from './MessageText.svelte';
   import MessageMenu from './MessageMenu.svelte';
   import RemoteImage from './RemoteImage.svelte';
@@ -19,11 +22,11 @@
   export let commonReactions: string[] = [];
   export let marking = new Set<number>();
 </script>
-          <article class:outgoing={message.outgoing} class="message" data-message-id={message.id} data-message-anchor={message.id} aria-label={`${message.sender}, ${time(message.timestamp)}`}>
+          <article class:outgoing={message.outgoing} class="message" tabindex="-1" data-message-id={message.id} data-message-anchor={message.id} aria-label={`${message.sender}, ${time(message.timestamp)}`}>
             {#if unread}<div class="unread-boundary">Непрочитанные сообщения</div>{/if}
             <div class="message-meta">{#if message.avatar}<span class="sender-avatar"><RemoteImage {images} {account} reference={message.avatar} avatar /></span>{/if}<strong>{message.sender}</strong>{#if message.pinned}<span title="Закреплено">⌖</span>{/if}{#if (canReply && message.can_reply) || message.can_delete || message.can_edit || (canAct && message.can_forward && !message.ephemeral) || (canAct && message.can_reply && !message.ephemeral)}<MessageMenu {message} {commands} {canReply} {canAct} {commonReactions} {marking} />{/if}</div>
             {#if message.forwarded}<div class="forwarded-hint">Пересланное сообщение</div>{/if}
-            {#if message.reply_to}<div class="reply-hint">Ответ на сообщение #{message.reply_to}</div>{/if}
+            <ReplyQuote {message} original={message.reply_to ? originals.get(message.reply_to) : undefined} pending={openingReply===message.id} {canAct} openReply={commands.openReply} />
             <p class="message-text" dir="auto"><MessageText text={message.text} spans={message.spans} links={message.links} identity={message.id} openLink={commands.openLink} /></p>
             <MediaAttachment {message} {commands} {images} {account} {revealState} {canAct} />
             {#if message.reactions.length}<div class="message-reactions" role="group" aria-label="Реакции">{#each message.reactions.filter((r) => r.count > 0) as reaction}<button aria-pressed={reaction.chosen} aria-label={`${reaction.chosen ? 'Убрать' : 'Поставить'} реакцию ${reaction.emoji}, ${reaction.count}`} disabled={!canAct || !message.can_reply || message.ephemeral || marking.has(message.id)} on:click={() => commands.react(message, reaction.emoji)}><span>{reaction.emoji}</span> {reaction.count}</button>{/each}</div>{/if}

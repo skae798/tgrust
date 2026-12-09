@@ -10,7 +10,7 @@ import type { Message } from './generated/Message';
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 // Drain the transport codec and follow-up command continuations without advancing timers.
 async function microtasks() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, dimensions: null, avatar: null, thumbnail: null, playback: null, audio: null, spoiler: false, spoiler_token: null, revealed_thumbnail: null, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, dimensions: null, avatar: null, thumbnail: null, playback: null, audio: null, spoiler: false, spoiler_token: null, revealed_thumbnail: null, ephemeral: false, reply_to: null, reply_preview: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history_window' }> => ({ kind: 'history_window', account: 'demo', chat: target(chat), messages: ids.map((id) => message(id)), has_older: older, has_newer: false, anchor: null, read: { revision: '1', cursor: 0, unread: 0, marked: false }, topic_state: null });
 class ManualScheduler implements Scheduler {
   next = 0;
@@ -970,4 +970,83 @@ it('an offered thumbnail stays concealed until its matching pending gesture is a
   const refresh=client.load('demo','1'),late=page('1',[]);late.messages=[{...hidden,revealed_thumbnail:'late-image'}];pending[1].result.resolve(late);await refresh;
   expect(history.reveals.get(9)).toMatchObject({revealed:false,thumbnail:null,pending:true});
   pending[0].result.resolve({...revealedResponse(),thumbnail:null});expect(await operation).toBe(true);expect(history.reveals.get(9)?.thumbnail).toBe('late-image');
+});
+
+describe('reply navigation',()=>{
+  async function fixture() {
+    const state=setup(), source={...message(340),reply_to:20}, other={...message(341),reply_to:21};
+    const open=state.client.selectChat('1');state.pending[0].result.resolve({...page('1',[]),messages:[source,other]});await open;
+    const history=state.client.history('demo','1');history.draft='Synthetic draft';history.reply=message(888);history.styles=[{start:0,end:9,style:'bold'}];
+    return {...state,source,other,history};
+  }
+  const resolved=(id=340,reply=20,destination='1'):Response=>({kind:'reply_target',account:'demo',source:target('1'),message:id,reply,destination:target(destination)});
+  it('an original window replaces unrelated cached ranges rather than presenting a hidden gap',async()=>{
+    const {client,pending,source,history}=await fixture();history.messages.set(1,message(1));history.messages.set(2,message(2));
+    const work=client.openReply(source);pending[1].result.resolve(resolved());await microtasks();pending[2].result.resolve({...page('1',[19,20,21],true),has_newer:true});
+    expect(await work).toBe(true);expect([...history.messages.keys()]).toEqual([19,20,21]);expect(history.hasOlder).toBe(true);expect(history.hasNewer).toBe(true);
+  });
+  it('a send completed during original-window loading stays behind the newer-page boundary',async()=>{
+    const {client,pending,source,history}=await fixture(),work=client.openReply(source);pending[1].result.resolve(resolved());await microtasks();
+    history.reply=null;const send=client.send();expect(pending[3].request.kind).toBe('send');pending[3].result.resolve({kind:'sent',account:'demo',chat:target('1'),messages:[message(400)]});await send;
+    pending[2].result.resolve({...page('1',[19,20,21],true),has_newer:true});expect(await work).toBe(true);
+    expect([...history.messages.keys()]).toEqual([19,20,21]);expect(history.pendingTail.has(400)).toBe(true);expect(history.hasNewer).toBe(true);
+  });
+  it('an already loaded original remains locally navigable during transport recovery',async()=>{
+    const {client,pending,source,history}=await fixture();history.messages.set(20,message(20));client.value.accountStates.get('demo')!.failed=true;
+    expect(await client.openReply(source)).toBe(true);expect(pending).toHaveLength(1);expect(history.jump).toEqual({message:20,focus:true});expect(history.draft).toBe('Synthetic draft');expect(history.reply?.id).toBe(888);
+  });
+  it('a loaded original cannot cross the conversation topic or bypass a known timer',async()=>{
+    const {client,pending,source,history}=await fixture();client.value.accountStates.get('demo')!.failed=true;
+    history.messages.set(20,{...message(20),topic:200});expect(await client.openReply(source)).toBe(false);
+    history.messages.set(20,{...message(20),ephemeral:true});expect(await client.openReply(source)).toBe(false);expect(pending).toHaveLength(1);expect(history.jump).toBeNull();
+  });
+  it('loads the exact original window without changing drafts or starting duplicate requests',async()=>{
+    const {client,pending,source,history}=await fixture();const position=history.position;
+    const work=client.openReply(source);expect(await client.openReply(source)).toBe(false);expect(pending).toHaveLength(2);
+    pending[1].result.resolve(resolved());await microtasks();
+    expect(pending[2].request).toMatchObject({kind:'history_window',query:{kind:'around',message:20}});
+    client.setDraft('Synthetic newer draft');pending[2].result.resolve(page('1',[19,20,21]));expect(await work).toBe(true);
+    expect(history.jump).toEqual({message:20,focus:true});expect(history.position).toBe(position+1);expect(client.value.chat).toBe('1');
+    expect(history.draft).toBe('Synthetic newer draft');expect(history.reply?.id).toBe(888);expect(history.openingReply).toBeNull();
+  });
+  it.each(['account','source','message','reply','destination'] as const)('rejects a mismatched %s without changing the selected window',async(field)=>{
+    const {client,pending,source,history}=await fixture(),work=client.openReply(source);
+    const response=resolved() as Extract<Response,{kind:'reply_target'}>;
+    if(field==='account')response.account='other';if(field==='source')response.source=target('2');if(field==='message')response.message=341;if(field==='reply')response.reply=21;if(field==='destination')response.destination=target('2');
+    pending[1].result.resolve(response);expect(await work).toBe(false);expect(pending).toHaveLength(2);expect(history.messages.has(340)).toBe(true);expect(history.replyError).toBeTruthy();expect(history.draft).toBe('Synthetic draft');
+  });
+  it('rejects a window missing its original and permits an explicit retry',async()=>{
+    const {client,pending,source,history}=await fixture(),work=client.openReply(source);pending[1].result.resolve(resolved());await microtasks();pending[2].result.resolve(page('1',[21]));expect(await work).toBe(false);
+    expect(history.messages.has(340)).toBe(true);expect(history.replyError).toContain('недоступно');
+    const retry=client.openReply(source,()=>false);pending[3].result.resolve(resolved());await microtasks();pending[4].result.resolve(page('1',[20]));expect(await retry).toBe(true);expect(history.jump).toEqual({message:20,focus:false});
+  });
+  it('a reply from an old visit cannot navigate or clear the newer visit request',async()=>{
+    const {client,pending,source,history}=await fixture();const old=client.openReply(source);await client.back();
+    const reopen=client.selectChat('1');pending[2].result.resolve({...page('1',[]),messages:[source]});await reopen;const current=client.openReply(source);
+    pending[1].result.resolve(resolved());expect(await old).toBe(false);expect(history.openingReply).toBe(340);expect(pending).toHaveLength(4);
+    pending[3].result.resolve(resolved());await microtasks();pending[4].result.resolve(page('1',[20]));expect(await current).toBe(true);
+  });
+  it('leaving during the window load does not replace history on a later visit',async()=>{
+    const {client,pending,source,history}=await fixture(),work=client.openReply(source);pending[1].result.resolve(resolved());await microtasks();await client.back();
+    const reopen=client.selectChat('1');pending[3].result.resolve({...page('1',[]),messages:[source]});await reopen;
+    pending[2].result.resolve(page('1',[20]));expect(await work).toBe(false);expect(history.messages.has(340)).toBe(true);expect(history.messages.has(20)).toBe(false);expect(history.jump).toBeNull();
+  });
+  it.each(['connection','realm','failure','changed','timed','deleted','dispose'] as const)('drops a pending window after %s',async(action)=>{
+    const {client,pending,source,history}=await fixture(),work=client.openReply(source);pending[1].result.resolve(resolved());await microtasks();
+    const account=client.value.accountStates.get('demo')!;
+    if(action==='connection')account.connection='replacement';if(action==='realm')account.realm++;if(action==='failure')account.failed=true;
+    if(action==='changed')history.messages.set(340,{...source,reply_to:21});if(action==='timed')history.messages.set(340,{...source,ephemeral:true});if(action==='deleted')history.deleted.add(340);if(action==='dispose')client.dispose();
+    pending[2].result.resolve(page('1',[20]));expect(await work).toBe(false);expect(history.messages.has(20)).toBe(false);expect(history.jump).toBeNull();expect(history.openingReply).toBeNull();
+  });
+  it('a newer quote wins without being cancelled by the older result',async()=>{
+    const {client,pending,source,other,history}=await fixture(),old=client.openReply(source),next=client.openReply(other);
+    pending[1].result.resolve(resolved());expect(await old).toBe(false);expect(history.openingReply).toBe(341);expect(pending).toHaveLength(3);
+    pending[2].result.resolve(resolved(341,21));await microtasks();pending[3].result.resolve(page('1',[21]));expect(await next).toBe(true);expect(history.jump?.message).toBe(21);
+  });
+  it('opens the actual forum topic only after its isolated history arrives',async()=>{
+    const {client,pending,source,history}=await fixture(),destination=client.history('demo','1:200');destination.draft='Synthetic topic draft';const work=client.openReply(source);
+    pending[1].result.resolve(resolved(340,20,'1:200'));await microtasks();expect(client.value.chat).toBe('1');
+    pending[2].result.resolve({...page('1:200',[]),messages:[{...message(20),topic:200}],topic_state:{id:200} as never});
+    expect(await work).toBe(true);expect(client.value.chat).toBe('1:200');expect(destination.draft).toBe('Synthetic topic draft');expect(history.draft).toBe('Synthetic draft');expect(destination.jump?.message).toBe(20);
+  });
 });
