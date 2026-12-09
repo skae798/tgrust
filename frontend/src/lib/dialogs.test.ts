@@ -7,6 +7,7 @@ import type {DialogSnapshot} from './generated/DialogSnapshot';
 import type {DialogChange} from './generated/DialogChange';
 import type {Request} from './generated/Request';
 import type {Response} from './generated/Response';
+import type {Message} from './generated/Message';
 import {conversation} from './conversation';
 const chat=(id:string,changes:Partial<Chat>={}):Chat=>({id,title:`Synthetic ${id}`,preview:'',avatar:null,thumbnail:null,unread:0,unread_mark:false,last_message_id:10,archived:false,can_write:true,forum:false,pinned:false,muted:false,saved_messages:false,last_activity:10,chat_kind:'group',read_revision:'0',...changes});
 const folder=(id=2,changes:Partial<ChatFolder>={}):ChatFolder=>({id,title:`Synthetic folder ${id}`,pinned:[],included:[],excluded:[],kinds:['group','user'],exclude_muted:false,exclude_read:false,exclude_archived:false,...changes});
@@ -63,6 +64,23 @@ describe('dialog snapshot ownership',()=>{
     const current=client.value.accountStates.get('demo')!.chats[0];expect(current.unread_mark).toBe(true);expect(folderContains(state.folders[0],current)).toBe(true);
     const fresh=client.loadDialogs('demo');pending[2].result.resolve(list(snapshot('2',[chat('1',{read_revision:'3'})],[folder(4,{exclude_read:true})])));await fresh;
     expect(client.value.accountStates.get('demo')!.chats[0].unread_mark).toBe(false);
+  });
+  it.each(['list','write'] as const)('a pending %s cannot undo a visible receipt with the same read revision',async(kind)=>{
+    const {client,pending,state}=fixture();client.value.chat='1';
+    const history=client.history('demo','1');history.loaded=true;
+    history.read={revision:'0',cursor:0,unread:1,marked:false};
+    history.messages.set(10,{id:10,outgoing:false} as Message);
+    const change:DialogChange={kind:'muted',muted:true};
+    const stale=kind==='list'?client.loadDialogs('demo'):client.writeDialog('demo','1',change);
+    const receipt=client.readVisible('demo','1',10);
+    pending[1].result.resolve({kind:'read_updated',account:'demo',chat:conversation('1'),accepted:true,dialog_unread:0,marked:false,read:{revision:'0',cursor:10,unread:0,marked:false}});await receipt;
+    const old=snapshot('1',[chat('1',{unread:1,muted:kind==='write'})],[folder(4,{exclude_read:true})]);
+    pending[0].result.resolve(kind==='list'?list(old):changed('1',change,old));await stale;
+    const current=client.value.accountStates.get('demo')!.chats[0];
+    expect(current.unread).toBe(0);expect(folderContains(state.folders[0],current)).toBe(false);
+    // A later request can reconcile new incoming messages at this same revision.
+    const fresh=client.loadDialogs('demo');pending[2].result.resolve(list(snapshot('2',[chat('1',{unread:2})],[folder(4,{exclude_read:true})])));await fresh;
+    expect(client.value.accountStates.get('demo')!.chats[0].unread).toBe(2);
   });
   it('invalid read metadata cannot partly advance the fence before rejecting the snapshot',async()=>{
     const {client,pending}=fixture(),work=client.loadDialogs('demo');pending[0].result.resolve(list(snapshot('1',[chat('1',{read_revision:'99'}),chat('5',{read_revision:'bad'})])));expect(await work).toBe(false);

@@ -61,6 +61,12 @@ export async function checkFolders({script,click,until,keys,chord,screenshot,com
   await action('5','Прочитать весь чат');await until(()=>script('return !!document.querySelector("#read-all-title");'),'Read-all did not require confirmation');await click('dialog .primary');
   await until(async()=>!await present('5'),'Confirmed read-all did not update the unread folder');
   await folder('');await command('POST',`/session/${session}/window/rect`,{width:390,height:760});
+  // Native bounds can arrive before WebKit has dispatched resize. Menus
+  // intentionally close on resize; start keyboard input after layout settles.
+  const settled=await command('POST',`/session/${session}/execute/async`,{
+    script:'const done=arguments[arguments.length-1];let previous="",stable=0,frames=0;function sample(){const next=[innerWidth,innerHeight,document.documentElement.scrollWidth].join(",");stable=next===previous?stable+1:0;previous=next;if(innerWidth===390 && stable>=4)done(true);else if(++frames>120)done(false);else requestAnimationFrame(sample);}requestAnimationFrame(sample);',args:[],
+  });
+  assert.equal(settled,true,'Narrow folder viewport did not settle');
   if(process.env.GDK_BACKEND==='x11') {
     const found=spawnSync('xdotool',['search','--onlyvisible','--name','^tgrust Preview$'],{encoding:'utf8'});assert.equal(found.status,0,found.stderr);
     const focused=spawnSync('xdotool',['windowfocus','--sync',found.stdout.trim().split('\n')[0]],{encoding:'utf8'});assert.equal(focused.status,0,focused.stderr);
