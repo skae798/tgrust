@@ -35,8 +35,14 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
     const album=(9000000000000000000n+BigInt(count)).toString();
     // Completing the last page can still restore its anchor after model arrival.
     await settledHistory();
+    const beforeSeek=await script('const v=document.querySelector(".history");return {scroll:v.scrollTop,positioning:v.dataset.positioning,count:v.dataset.loadedCount,through:v.dataset.historyThrough};');
     await script('document.querySelector(".history").scrollTop=0;');
-    await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);if(n){n.scrollIntoView({block:"center"});return true;}document.querySelector(".history").scrollTop+=250;return false;',[album]),`Album ${count} unavailable`);
+    try {
+      await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);if(n){n.scrollIntoView({block:"center"});return true;}document.querySelector(".history").scrollTop+=250;return false;',[album]),`Album ${count} unavailable`);
+    } catch(error) {
+      const after=await script('const v=document.querySelector(".history");return {scroll:v.scrollTop,max:v.scrollHeight-v.clientHeight,positioning:v.dataset.positioning,count:v.dataset.loadedCount,through:v.dataset.historyThrough,rows:[...v.querySelectorAll(".message-row")].map(n=>n.dataset.rowKey)};');
+      throw new Error(`${error.message}; history=${JSON.stringify({before:beforeSeek,after})}`,{cause:error});
+    }
     await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);return n?.querySelectorAll(".collage-tile").length===arguments[1];',[album,count]),`Album ${count} incomplete`);
     return album;
   }
