@@ -95,7 +95,28 @@ impl Session {
                             if result.is_err() { return Ok(()); }
                             let status = *changes.borrow_and_update();
                             if watch_failed.load(Ordering::Acquire) || *watch_stop.borrow() { return Ok(()); }
-                            let _ = watch_events.send(CoreEvent { account: watch_account.clone(), connection: Some(watch_connection.clone()), failed: false, revision: status.revision.to_string(), reconnecting: status.reconnecting, error: None });
+                            let _ = watch_events.send(CoreEvent { blocked_revision:None, account: watch_account.clone(), connection: Some(watch_connection.clone()), failed: false, revision: status.revision.to_string(), reconnecting: status.reconnecting, error: None });
+                        }
+                    }
+                }
+            });
+            let mut blocked = client.blocked_changes();
+            let mut block_stop = stop.subscribe();
+            let block_status = stop.clone();
+            let block_failed = failed.clone();
+            let block_account = account.clone();
+            let block_connection = connection.clone();
+            let block_events = events.clone();
+            workers.spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _=block_stop.wait_for(|stopped|*stopped)=>return Ok(()),
+                        changed=blocked.changed()=>{
+                            if changed.is_err(){return Ok(());}
+                            let revision=*blocked.borrow_and_update();
+                            if *block_status.borrow() || block_failed.load(Ordering::Acquire){return Ok(());}
+                            let _=block_events.send(CoreEvent{account:block_account.clone(),connection:Some(block_connection.clone()),failed:false,revision:"0".into(),reconnecting:false,error:None,blocked_revision:Some(revision.to_string())});
                         }
                     }
                 }
@@ -272,6 +293,7 @@ fn publish_failure(
     }
     stop.send_replace(true);
     let _ = events.send(CoreEvent {
+        blocked_revision: None,
         account,
         connection: Some(connection),
         failed: true,

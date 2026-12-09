@@ -24,7 +24,7 @@
 </script>
 <article class="message album-message" class:outgoing={first.outgoing} data-album={first.album} data-read-message-id={last.id} aria-label={`Альбом, ${first.sender}, ${messages.length} вложений`}>
   {#if unread}<div class="unread-boundary">Непрочитанные сообщения</div>{/if}
-  <div class="message-meta">{#if first.avatar}<span class="sender-avatar"><RemoteImage {images} {account} reference={first.avatar} avatar /></span>{/if}<strong>{first.sender}</strong><span>Альбом · {messages.length}</span>{#if messages.some(m=>m.pinned)}<span title="Закреплено">⌖</span>{/if}</div>
+  <div class="message-meta">{#if first.avatar}<span class="sender-avatar"><RemoteImage {images} {account} reference={first.avatar} avatar /></span>{/if}{#if first.sender_peer && commands.openProfile}<button class="sender-profile" disabled={!canAct} aria-label={`Открыть профиль отправителя ${first.sender}`} on:click={()=>commands.openProfile?.(first)}><strong>{first.sender}</strong></button>{:else}<strong>{first.sender}</strong>{/if}<span>Альбом · {messages.length}</span>{#if messages.some(m=>m.pinned)}<span title="Закреплено">⌖</span>{/if}</div>
   {#if first.forwarded}<div class="forwarded-hint">Пересланное сообщение</div>{/if}
   <MediaCollage {messages} {commands} {images} {account} {reveals} {canReply} {canAct} {commonReactions} {marking} />
   {#each messages as message, index (message.id)}

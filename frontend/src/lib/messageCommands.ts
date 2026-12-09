@@ -1,5 +1,6 @@
 import type { Message } from './generated/Message';
 export interface MessageCommands {
+  openProfile?: (message:Message)=>void;
   openReply: (message: Message) => void;
   reply: (message: Message) => void;
   remove: (message: Message) => void;

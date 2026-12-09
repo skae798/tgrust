@@ -18,6 +18,7 @@
   export let position = 0;
   export let jump:{message:number;focus:boolean}|null=null;
   export let openingReply:number|null=null;
+  export let openProfile:((message:Message)=>void)|undefined=undefined;
   export let openReply:(message:Message)=>void;
   export let readCursor = 0;
   export let marked = false;
@@ -68,7 +69,7 @@
   }
   $: rows = historyRows(messages);
   $: originals=new Map(messages.map(message=>[message.id,message]));
-  $: commands = {openReply, reply, remove, edit, pin, react, forward, save, play, preview, reveal, openLink};
+  $: commands = {openProfile,openReply, reply, remove, edit, pin, react, forward, save, play, preview, reveal, openLink};
   $: firstUnread = anchor === null ? undefined : messages.find(message=>!message.outgoing && message.id>anchor! )?.id;
   let previousRows: HistoryRow[]=[];
   let previousShape='';

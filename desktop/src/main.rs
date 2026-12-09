@@ -39,6 +39,46 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::GetBlocked {
+            account,
+            scope,
+            request,
+            offset,
+        } => state.get_blocked(&account, &scope, &request, offset).await,
+        Request::CancelBlocked {
+            account,
+            scope,
+            request,
+        } => state.cancel_blocked(&account, &scope, &request).await,
+        Request::SetBlocked {
+            account,
+            peer,
+            blocked,
+        } => state.set_profile_blocked(&account, &peer, blocked).await,
+        Request::UnblockPeer { account, peer } => state.unblock_peer(&account, &peer).await,
+        Request::CopyProfile {
+            account,
+            scope,
+            request,
+            field,
+        } => {
+            let text = state
+                .profile_text(&account, &scope, &request, field)
+                .await?;
+            clipboard::copy_text(app.clone(), text).await?;
+            Ok(Response::Done)
+        }
+        Request::GetProfile {
+            account,
+            scope,
+            request,
+            source,
+        } => state.get_profile(&account, &scope, &request, source).await,
+        Request::CancelProfile {
+            account,
+            scope,
+            request,
+        } => state.cancel_profile(&account, &scope, &request).await,
         Request::Contacts {
             account,
             scope,
@@ -80,6 +120,9 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             scope,
             request,
         } => state.cancel_contacts(&account, &scope, &request).await,
+        Request::DemoProfiles { account, replaced } => {
+            state.demo_profiles(&account, replaced).await
+        }
         Request::DemoContacts { account } => state.demo_contacts(&account).await,
         Request::DemoSearch { account, replaced } => state.demo_search(&account, replaced).await,
         Request::SearchMessages {
@@ -562,6 +605,7 @@ fn main() {
                             let _ = handle.emit(
                                 "core-update",
                                 api::CoreEvent {
+                                    blocked_revision: None,
                                     account: "*".into(),
                                     connection: None,
                                     failed: false,

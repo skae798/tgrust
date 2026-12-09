@@ -121,6 +121,55 @@ mod linux {
         .await
     }
 
+    static TEXT_COPIES: Semaphore = Semaphore::const_new(2);
+    async fn handoff_text(
+        text: crate::service::profiles::TextCopy,
+        schedule: impl FnOnce(Work) -> Result<()>,
+        publish: impl FnOnce(String) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let mut stopped = text.stopped.clone();
+        let mut disconnected = text.disconnected.clone();
+        let (sender, result) = oneshot::channel();
+        schedule(Box::new(move || {
+            if sender.is_closed() {
+                return;
+            }
+            let outcome = if *text.stopped.borrow() || *text.disconnected.borrow() {
+                Err(anyhow::anyhow!("Профиль закрыт"))
+            } else {
+                publish(text.value)
+            };
+            let _ = sender.send(outcome);
+        }))?;
+        tokio::select! {
+            biased;
+            _=stopped.wait_for(|stop|*stop)=>anyhow::bail!("Профиль закрыт"),
+            _=disconnected.wait_for(|stop|*stop)=>anyhow::bail!("Соединение закрыто"),
+            result=tokio::time::timeout(Duration::from_secs(5),result)=>result.context("Буфер обмена не ответил")?.context("Окно закрыто")?,
+        }
+    }
+    pub async fn copy_text(
+        app: tauri::AppHandle,
+        text: crate::service::profiles::TextCopy,
+    ) -> Result<()> {
+        let permit = TEXT_COPIES.try_acquire().context("Копирование занято")?;
+        let scheduler = app.clone();
+        handoff_text(
+            text,
+            move |work| scheduler.run_on_main_thread(work).map_err(Into::into),
+            move |value| {
+                let _permit = permit;
+                let window = app
+                    .get_webview_window("main")
+                    .context("Окно закрыто")?
+                    .gtk_window()?;
+                window.clipboard(&gdk::SELECTION_CLIPBOARD).set_text(&value);
+                Ok(())
+            },
+        )
+        .await
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -149,6 +198,63 @@ mod linux {
                 )
                 .unwrap();
             (media, owner, token, stop)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn queued_profile_text_never_publishes_after_close_disconnect_timeout_or_caller_drop()
+        {
+            for case in ["success", "close", "disconnect", "timeout", "drop"] {
+                let (stop, stopped) = watch::channel(false);
+                let (disconnect, disconnected) = watch::channel(false);
+                let count = Arc::new(AtomicUsize::new(0));
+                let observed = count.clone();
+                let (queue, queued) = oneshot::channel::<Work>();
+                let task = tokio::spawn(handoff_text(
+                    crate::service::profiles::TextCopy {
+                        value: "Synthetic <b>field</b>".into(),
+                        stopped,
+                        disconnected,
+                    },
+                    move |work| {
+                        queue
+                            .send(work)
+                            .map_err(|_| anyhow::anyhow!("queue closed"))
+                    },
+                    move |value| {
+                        assert_eq!(value, "Synthetic <b>field</b>");
+                        observed.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    },
+                ));
+                let work = queued.await.unwrap();
+                match case {
+                    "close" => {
+                        stop.send_replace(true);
+                    }
+                    "disconnect" => {
+                        disconnect.send_replace(true);
+                    }
+                    "timeout" => {
+                        tokio::time::advance(Duration::from_secs(6)).await;
+                        tokio::task::yield_now().await;
+                    }
+                    "drop" => {
+                        task.abort();
+                        tokio::task::yield_now().await;
+                    }
+                    _ => {}
+                }
+                work();
+                let outcome = task.await;
+                assert_eq!(
+                    outcome.is_ok_and(|result| result.is_ok()),
+                    case == "success"
+                );
+                assert_eq!(
+                    count.load(Ordering::Relaxed),
+                    usize::from(case == "success")
+                );
+            }
         }
 
         #[test]
@@ -300,7 +406,7 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::copy;
+pub use linux::{copy, copy_text};
 
 #[cfg(not(target_os = "linux"))]
 pub async fn copy(
@@ -310,4 +416,12 @@ pub async fn copy(
     _: String,
 ) -> anyhow::Result<()> {
     anyhow::bail!("Копирование фото пока доступно только в Linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn copy_text(
+    _: tauri::AppHandle,
+    _: crate::service::profiles::TextCopy,
+) -> anyhow::Result<()> {
+    anyhow::bail!("Копирование пока доступно только в Linux")
 }
