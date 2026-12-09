@@ -6,6 +6,8 @@
   import type { Message } from './lib/generated/Message';
   import type { MessageCommands } from './lib/messageCommands';
   import type { Images } from './lib/images';
+  import type { MediaReveal } from './lib/reveals';
+  export let reveals = new Map<number, MediaReveal>();
   export let messages: Message[];
   export let commands: MessageCommands;
   export let images: Images;
@@ -21,7 +23,7 @@
   {#if unread}<div class="unread-boundary">Непрочитанные сообщения</div>{/if}
   <div class="message-meta">{#if first.avatar}<span class="sender-avatar"><RemoteImage {images} {account} reference={first.avatar} avatar /></span>{/if}<strong>{first.sender}</strong><span>Альбом · {messages.length}</span>{#if messages.some(m=>m.pinned)}<span title="Закреплено">⌖</span>{/if}</div>
   {#if first.forwarded}<div class="forwarded-hint">Пересланное сообщение</div>{/if}
-  <MediaCollage {messages} {commands} {images} {account} {canReply} {canAct} {commonReactions} {marking} />
+  <MediaCollage {messages} {commands} {images} {account} {reveals} {canReply} {canAct} {commonReactions} {marking} />
   {#each messages as message, index (message.id)}
     {#if message.reply_to}<div class="reply-hint">Ответ на сообщение #{message.reply_to}</div>{/if}
     {#if message.text}<p class="message-text album-caption" data-caption-message={message.id} dir="auto"><MessageText text={message.text} spans={message.spans} links={message.links} identity={message.id} openLink={commands.openLink} /></p>{/if}

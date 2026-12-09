@@ -51,6 +51,9 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
     const geometry=await script('const n=document.querySelector(`[data-album="${arguments[0]}"]`),p=n.querySelector(".media-collage").getBoundingClientRect();return {overflow:document.documentElement.scrollWidth>innerWidth,literal:n.textContent.includes("<not markup>")&&!n.querySelector("not"),tiles:[...n.querySelectorAll(".collage-tile")].map(t=>{const r=t.getBoundingClientRect();return {id:Number(t.dataset.messageId),x:r.left-p.left,y:r.top-p.top,w:r.width,h:r.height,right:r.right-p.left};}),width:p.width};',[album]);
     assert(!geometry.overflow && geometry.literal);assert.equal(geometry.tiles.length,count);
     for(const [index,a] of geometry.tiles.entries()){assert.equal(a.id,count*100+index);assert(a.w>0 && a.h>0 && a.x>=-.5 && a.right<=geometry.width+.5);for(const b of geometry.tiles.slice(index+1))assert(a.x+a.w<=b.x+.5 || b.x+b.w<=a.x+.5 || a.y+a.h<=b.y+.5 || b.y+b.h<=a.y+.5);}
+    // Geometry can settle before lazy images load. Check decoded visible tiles
+    // before recording evidence, while concealed tiles still have no image.
+    await until(()=>script('const v=document.querySelector(".history").getBoundingClientRect(),n=document.querySelector(`[data-album="${arguments[0]}"]`);const visible=[...n.querySelectorAll(".collage-open:not(.concealed)")].filter(t=>{const r=t.getBoundingClientRect();return r.bottom>v.top && r.top<v.bottom;});return visible.length>0 && visible.every(t=>{const i=t.querySelector("img");return i?.complete && i.naturalWidth>0;});',[album]),`Album ${count} visible thumbnails did not decode`);
     await screenshot(`tauri-album-${count}.png`);
     if(count===2 || count===10) {
       const id=count*100+(count===10 ? 9 : 0);assert.equal(await script('return document.querySelectorAll(`[data-message-id="${arguments[0]}"]`).length;',[id]),1,'Album member identifier is ambiguous');await script('document.querySelector(`[data-message-id="${arguments[0]}"] .collage-open`).focus();',[id]);await keys('\uE007');
@@ -60,7 +63,10 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
       assert.equal(await script('return !!document.querySelector(`.collage-tile[data-message-id="301"] img`);'),false,'Spoiled album image loaded before a gesture');
       await script('document.querySelector(`.collage-tile[data-message-id="300"] .collage-open`).focus();');await keys('\uE004','\uE004','\uE004');
       assert.equal(await script('return document.activeElement?.matches(".collage-open") && document.activeElement.closest(".collage-tile")?.dataset.messageId;'),'301','Tab order did not follow album message order');
-      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Spoiler gesture opened the wrong member');await click('.photo-modal .close-photo');
+      await keys('\uE007');await until(()=>script('const n=document.querySelector(`.collage-tile[data-message-id="301"]`),i=n?.querySelector("img");return i?.complete && i.naturalWidth>0 && !n.querySelector(".concealed");'),'Album spoiler did not reveal in place');
+      assert.equal(await script('return !!document.querySelector(".photo-modal,.media-modal");'),false,'Album reveal opened media automatically');
+      assert.equal(await script('return document.activeElement?.closest(".collage-tile")?.dataset.messageId;'),'301','Album reveal lost focus');
+      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Revealed album gesture opened the wrong member');await click('.photo-modal .close-photo');
     }
     if(count===5) {
       await click('.collage-tile[data-message-id="504"] .collage-open');await until(()=>script('return document.querySelector(".media-modal")?.dataset.playbackMessage==="504" && document.querySelector("video")?.duration>1;'),'Album video opened the wrong member');

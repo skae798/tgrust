@@ -22,6 +22,9 @@ async fn execute(
     request: Request,
     connection: Option<String>,
 ) -> Result<Response, String> {
+    if request.is_demo_only() && !state.demo {
+        return Err("Сценарий доступен только в деморежиме".into());
+    }
     let _permit = state.admit(&request).map_err(|error| error.to_string())?;
     let account = request.connection_account().map(str::to_owned);
     state
@@ -36,6 +39,16 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::RevealMedia {
+            account,
+            chat,
+            message,
+            reference,
+        } => {
+            state
+                .reveal_media(&account, model_target(&chat)?, message, &reference)
+                .await
+        }
         Request::CopyPhoto {
             account,
             chat,
@@ -55,6 +68,9 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
         Request::DemoExpire { account } => state.demo_expire(&account).await,
         Request::DemoAlbums { account, latest } => state.demo_albums(&account, latest).await,
         Request::DemoMedia { account } => state.demo_media(&account).await,
+        Request::DemoSpoilers { account, replaced } => {
+            state.demo_spoilers(&account, replaced).await
+        }
         Request::DemoUnread { account } => state.demo_unread(&account).await,
         Request::Connect { account } => state.connect(&account).await,
         Request::AddAccount => state.add_account().await,

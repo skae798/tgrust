@@ -12,12 +12,17 @@ const MAX_ITEMS: usize = 16;
 const SMALL_BYTES: usize = 8 * 1024 * 1024;
 const SMALL_ITEMS: usize = 128;
 
+#[cfg(test)]
+mod spoilers;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     ChatAvatar,
     ChatPreview,
     Sender,
     Thumbnail,
+    Concealed,
+    Revealed,
     Preview,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +39,7 @@ struct Entry {
     source: Option<ChatImage>,
     stopped: watch::Receiver<bool>,
     bytes: Option<Arc<Vec<u8>>>,
+    allow_bytes: bool,
     gate: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -149,8 +155,16 @@ impl MediaStore {
         source: ChatImage,
         stopped: watch::Receiver<bool>,
     ) -> Result<String> {
-        ensure!(!*stopped.borrow(), "Соединение закрыто");
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Self::register_in(&mut entries, owner, source, stopped)
+    }
+    fn register_in(
+        entries: &mut VecDeque<Entry>,
+        owner: Owner,
+        source: ChatImage,
+        stopped: watch::Receiver<bool>,
+    ) -> Result<String> {
+        ensure!(!*stopped.borrow(), "Соединение закрыто");
         if let Some(index) = entries.iter().position(|e| {
             e.owner == owner
                 || (owner.role == Role::ChatPreview
@@ -179,6 +193,7 @@ impl MediaStore {
             })
             .map(|e| e.gate.clone())
             .unwrap_or_default();
+        let allow_bytes = !matches!(owner.role, Role::Concealed | Role::Revealed);
         entries.push_back(Entry {
             token: token.clone(),
             owner,
@@ -186,8 +201,117 @@ impl MediaStore {
             source: Some(source),
             stopped,
             bytes: None,
+            allow_bytes,
         });
         Ok(token)
+    }
+    /// Model projection may retire a reveal, but can never authorize a new one.
+    pub fn project_spoiler(
+        &self,
+        owner: Owner,
+        source: Option<ChatImage>,
+        thumbnail: Option<ChatImage>,
+        stopped: watch::Receiver<bool>,
+        epoch: u64,
+    ) -> Result<Option<String>> {
+        ensure!(owner.role == Role::Concealed, "Некорректный спойлер");
+        ensure!(
+            thumbnail.is_none_or(|image| Some(image) == source),
+            "Вложение изменилось"
+        );
+        let _version = self.version(&owner, epoch)?;
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let revealed = Owner {
+            role: Role::Revealed,
+            ..owner.clone()
+        };
+        entries.retain(|e| e.owner != revealed || (source.is_some() && e.source == source));
+        if let Some(entry) = entries.iter_mut().find(|e| e.owner == revealed) {
+            image_access(entry, thumbnail.is_some())?;
+        }
+        if let Some(source) = source {
+            Self::register_in(&mut entries, owner, source, stopped).map(Some)
+        } else {
+            entries.retain(|e| e.owner != owner);
+            Ok(None)
+        }
+    }
+    /// Validate the exact sealed capability and publish its reveal atomically.
+    pub fn reveal(
+        &self,
+        owner: &Owner,
+        reference: &str,
+        expected: ChatImage,
+        thumbnail: Option<ChatImage>,
+    ) -> Result<Option<String>> {
+        ensure!(owner.role == Role::Concealed, "Некорректный спойлер");
+        ensure!(
+            thumbnail.is_none_or(|image| image == expected),
+            "Вложение изменилось"
+        );
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let stopped = entries
+            .iter()
+            .find(|e| {
+                e.token == reference
+                    && e.owner == *owner
+                    && e.source == Some(expected)
+                    && !*e.stopped.borrow()
+            })
+            .map(|e| e.stopped.clone())
+            .context("Спойлер устарел. Обновите историю")?;
+        let revealed = Owner {
+            role: Role::Revealed,
+            ..owner.clone()
+        };
+        let token = Self::register_in(&mut entries, revealed, expected, stopped)?;
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.token == token)
+            .expect("registered reveal");
+        image_access(entry, thumbnail.is_some())?;
+        Ok(thumbnail.map(|_| entry.token.clone()))
+    }
+    /// Offer a late thumbnail only when this exact source already has consent.
+    pub fn revealed_thumbnail(&self, owner: &Owner, source: Option<ChatImage>) -> Option<String> {
+        if owner.role != Role::Concealed {
+            return None;
+        }
+        let source = source?;
+        let revealed = Owner {
+            role: Role::Revealed,
+            ..owner.clone()
+        };
+        self.entries
+            .lock()
+            .ok()?
+            .iter()
+            .find(|e| {
+                e.owner == revealed
+                    && e.source == Some(source)
+                    && e.allow_bytes
+                    && !*e.stopped.borrow()
+            })
+            .map(|e| e.token.clone())
+    }
+    pub fn revoke_spoiler(&self, owner: &Owner, reference: &str) {
+        if owner.role != Role::Concealed {
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(source) = entries
+            .iter()
+            .find(|e| e.token == reference && e.owner == *owner)
+            .and_then(|e| e.source)
+        else {
+            return;
+        };
+        let revealed = Owner {
+            role: Role::Revealed,
+            ..owner.clone()
+        };
+        entries
+            .retain(|e| e.token != reference && !(e.owner == revealed && e.source == Some(source)));
     }
     pub fn insert_at(
         &self,
@@ -208,6 +332,7 @@ impl MediaStore {
         while entries.len() >= MAX_REFERENCES {
             entries.pop_front();
         }
+        let allow_bytes = !matches!(owner.role, Role::Concealed | Role::Revealed);
         entries.push_back(Entry {
             token: token.clone(),
             owner,
@@ -215,6 +340,7 @@ impl MediaStore {
             gate: Arc::default(),
             stopped,
             bytes: Some(Arc::new(bytes)),
+            allow_bytes,
         });
         trim(&mut entries);
         Ok(token)
@@ -268,6 +394,7 @@ impl MediaStore {
             })
             .context("Изображение устарело")?;
         let source = entries[index].source;
+        ensure!(entries[index].allow_bytes, "Миниатюра недоступна");
         let cached = entries
             .iter()
             .find(|e| {
@@ -304,6 +431,7 @@ impl MediaStore {
                     && !*e.stopped.borrow()
             })
             .context("Изображение устарело")?;
+        ensure!(entry.allow_bytes, "Миниатюра недоступна");
         entry.bytes = Some(Arc::new(bytes));
         trim(&mut entries);
         Ok(())
@@ -315,7 +443,7 @@ impl MediaStore {
         let mut entries = self.entries.lock().ok()?;
         let index = entries
             .iter()
-            .position(|e| e.token == token && !*e.stopped.borrow())?;
+            .position(|e| e.token == token && e.allow_bytes && !*e.stopped.borrow())?;
         let entry = entries.remove(index)?;
         let bytes = entry.bytes.clone();
         entries.push_back(entry);
@@ -394,6 +522,16 @@ fn token() -> Result<String> {
     let mut bytes = [0; 24];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Нет источника случайных чисел"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+fn image_access(entry: &mut Entry, enabled: bool) -> Result<()> {
+    if entry.allow_bytes != enabled {
+        // Fail closed if entropy is unavailable; old URLs never regain access.
+        entry.allow_bytes = false;
+        entry.bytes = None;
+        entry.token = token()?;
+        entry.allow_bytes = enabled;
+    }
+    Ok(())
 }
 pub fn mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {

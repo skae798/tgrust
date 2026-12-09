@@ -21,6 +21,7 @@ mod images;
 mod playback;
 mod qr;
 mod reading;
+mod spoilers;
 mod topics;
 
 type Slot = Arc<connections::Slot>;

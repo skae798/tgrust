@@ -10,7 +10,7 @@ import type { Message } from './generated/Message';
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 // Drain the transport codec and follow-up command continuations without advancing timers.
 async function microtasks() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, dimensions: null, avatar: null, thumbnail: null, playback: null, audio: null, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, dimensions: null, avatar: null, thumbnail: null, playback: null, audio: null, spoiler: false, spoiler_token: null, revealed_thumbnail: null, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history_window' }> => ({ kind: 'history_window', account: 'demo', chat: target(chat), messages: ids.map((id) => message(id)), has_older: older, has_newer: false, anchor: null, read: { revision: '1', cursor: 0, unread: 0, marked: false }, topic_state: null });
 class ManualScheduler implements Scheduler {
   next = 0;
@@ -879,4 +879,95 @@ it('discards late copy and save results after replacing or closing a photo',asyn
     expect(await operation).toBe(false);expect(client.value.photo).toMatchObject({message:8,token:'new-photo',busy:null,feedback:'',error:''});
     client.dispose();expect(await client.photoAction(action)).toBe(false);
   }
+});
+
+
+function concealedSetup() {
+  const setupValue=setup(),{client}=setupValue;
+  client.value.chat='1';client.value.accountStates.set('demo',{chats:[],step:'authorized',connection:'1',realm:0,failed:false,reconnecting:false});
+  const hidden={...message(9),photo:true,attachment:'synthetic-hidden.png',spoiler:true,spoiler_token:'sealed-a'};
+  const history=client.history('demo','1');history.messages.set(9,hidden);
+  return {...setupValue,hidden,history};
+}
+const revealedResponse=(reference='sealed-a'):Extract<Response,{kind:'media_revealed'}>=>({kind:'media_revealed',account:'demo',chat:target('1'),message:9,reference,thumbnail:'revealed-image'});
+it('reveals only the captured media reference and preserves it across unchanged history refreshes',async()=>{
+  const {client,pending,hidden,history}=concealedSetup();
+  const revealing=client.revealMedia(hidden);expect(await client.revealMedia(hidden)).toBe(false);expect(pending).toHaveLength(1);
+  expect(pending[0].request).toEqual({kind:'reveal_media',account:'demo',chat:target('1'),message:9,reference:'sealed-a'});expect(pending[0].connection).toBe('1');
+  pending[0].result.resolve(revealedResponse());expect(await revealing).toBe(true);
+  const state=history.reveals.get(9);expect(state).toMatchObject({revealed:true,pending:false,thumbnail:'revealed-image'});
+  expect(await client.revealMedia(hidden)).toBe(true);expect(pending).toHaveLength(1);
+  const refresh=client.load('demo','1'),same=page('1',[]);same.messages=[hidden];pending[1].result.resolve(same);await refresh;
+  expect(history.reveals.get(9)).toBe(state);
+  const replace=client.load('demo','1'),changed=page('1',[]);changed.messages=[{...hidden,spoiler_token:'sealed-b'}];pending[2].result.resolve(changed);await replace;
+  expect(history.reveals.size).toBe(0);
+});
+it('does not accept a reveal after source, account, connection, authorization, deletion or lifetime changes',async()=>{
+  for(const action of ['replacement','timed','deleted','account','connection','realm','failed','dispose']) {
+    const {client,pending,hidden,history}=concealedSetup();const operation=client.revealMedia(hidden);
+    if(action==='replacement')history.messages.set(9,{...hidden,spoiler_token:'sealed-b'});
+    if(action==='timed')history.messages.set(9,{...hidden,ephemeral:true,spoiler_token:null});
+    if(action==='deleted'){history.deleted.add(9);history.messages.delete(9);}
+    if(action==='account')client.value.account='demo-work';
+    if(action==='connection')client.value.accountStates.get('demo')!.connection='2';
+    if(action==='realm')client.value.accountStates.get('demo')!.realm++;
+    if(action==='failed')client.value.accountStates.get('demo')!.failed=true;
+    if(action==='dispose')client.dispose();
+    pending[0].result.resolve(revealedResponse());expect(await operation).toBe(false);expect(history.reveals.size).toBe(0);expect(client.value.photo).toBeNull();expect(client.value.playback).toBeNull();
+  }
+});
+it('an old reveal cannot uncover a new visit or clear that visits pending gesture',async()=>{
+  const {client,pending,hidden,history}=concealedSetup();const old=client.revealMedia(hidden);
+  await client.back();const returning=client.selectChat('1'),response=page('1',[]);response.messages=[hidden];pending[1].result.resolve(response);await returning;
+  const current=client.revealMedia(hidden);pending[0].result.resolve(revealedResponse());expect(await old).toBe(false);expect(history.reveals.get(9)?.pending).toBe(true);
+  pending[2].result.resolve(revealedResponse());expect(await current).toBe(true);
+});
+it('rejects mismatched reveal acknowledgements and retries only after another gesture',async()=>{
+  for(const change of [{kind:'done'},{account:'other'},{chat:target('2')},{message:10},{reference:'old'}]) {
+    const {client,pending,hidden,history}=concealedSetup();const first=client.revealMedia(hidden);
+    pending[0].result.resolve({...revealedResponse(),...change} as Response);expect(await first).toBe(false);
+    expect(history.reveals.get(9)).toMatchObject({revealed:false,pending:false});expect(history.reveals.get(9)?.error).toContain('Некорректный');expect(pending).toHaveLength(1);
+    const retry=client.revealMedia(hidden);pending[1].result.resolve(revealedResponse());expect(await retry).toBe(true);
+  }
+});
+it('a stale revealed row cannot open replacement media that is still concealed in the current model',async()=>{
+  const {client,pending,hidden,history}=concealedSetup();const first=client.revealMedia(hidden);pending[0].result.resolve(revealedResponse());await first;
+  history.messages.set(9,{...hidden,spoiler_token:'sealed-b'});
+  const preview=client.preview(hidden);await microtasks();expect(pending).toHaveLength(1);
+  await preview;await client.play({...hidden,playback:'video'});expect(pending).toHaveLength(1);
+});
+
+it('a late photo response cannot uncover a replacement when both concealed thumbnails are null',async()=>{
+  const {client,pending,hidden,history}=concealedSetup();const reveal=client.revealMedia(hidden);pending[0].result.resolve(revealedResponse());await reveal;
+  const photo=client.preview(hidden);history.messages.set(9,{...hidden,spoiler_token:'sealed-b'});
+  pending[1].result.resolve({kind:'preview',token:'obsolete-photo'});await photo;expect(client.value.photo).toBeNull();
+});
+it('refreshing a different concealed source closes its previously opened photo',async()=>{
+  const {client,pending,hidden}=concealedSetup();const reveal=client.revealMedia(hidden);pending[0].result.resolve(revealedResponse());await reveal;
+  const photo=client.preview(hidden);pending[1].result.resolve({kind:'preview',token:'opened-photo'});await photo;expect(client.value.photo?.message).toBe(9);
+  const refresh=client.load('demo','1'),changed=page('1',[]);changed.messages=[{...hidden,spoiler_token:'sealed-b'}];pending[2].result.resolve(changed);await refresh;expect(client.value.photo).toBeNull();
+});
+
+it('source replacement cancels pending video preparation and releases its late capability',async()=>{
+  const {client,pending,hidden,history}=concealedSetup();const video={...hidden,photo:false,attachment:'fictional.mp4',playback:'video' as const};history.messages.set(9,video);
+  const revealing=client.revealMedia(video);pending[0].result.resolve(revealedResponse());await revealing;pending.length=0;
+  const opening=client.play(video);const request=pending[0].request;if(request.kind!=='prepare_playback')throw new Error('Missing preparation');
+  pending[1].result.resolve({kind:'playback_progress',account:'demo',chat:target('1'),request:request.request,progress:{received:0,total:32}});await microtasks();
+  const refresh=client.load('demo','1'),changed=page('1',[]);changed.messages=[{...video,spoiler_token:'sealed-b'}];pending[2].result.resolve(changed);await refresh;
+  expect(client.value.playback).toBeNull();expect(pending[3].request.kind).toBe('cancel_playback');pending[3].result.resolve({kind:'done'});await microtasks();
+  const token='b'.repeat(48);pending[0].result.resolve({kind:'playback',account:'demo',chat:target('1'),message:9,request:request.request,playback:{streaming:true,token,url:`http://127.0.0.1:32222/play/${token}`,kind:'video',mime:'video/mp4',size:32}});await opening;
+  expect(client.value.playback).toBeNull();expect(pending[4].request.kind).toBe('release_playback');pending[4].result.resolve({kind:'done'});await microtasks();
+});
+
+it('adopts late thumbnails after consent without sending another reveal and keeps a known image across an older empty offer',async()=>{
+  const {client,pending,hidden,history}=concealedSetup();const initial=client.revealMedia(hidden);pending[0].result.resolve({...revealedResponse(),thumbnail:null});await initial;
+  const refresh=client.load('demo','1'),late=page('1',[]);late.messages=[{...hidden,revealed_thumbnail:'late-image'}];pending[1].result.resolve(late);await refresh;
+  expect(history.reveals.get(9)).toMatchObject({revealed:true,thumbnail:'late-image'});expect(pending).toHaveLength(2);
+  const older=client.load('demo','1'),empty=page('1',[]);empty.messages=[hidden];pending[2].result.resolve(empty);await older;expect(history.reveals.get(9)?.thumbnail).toBe('late-image');
+});
+it('an offered thumbnail stays concealed until its matching pending gesture is acknowledged',async()=>{
+  const {client,pending,hidden,history}=concealedSetup();const operation=client.revealMedia(hidden);
+  const refresh=client.load('demo','1'),late=page('1',[]);late.messages=[{...hidden,revealed_thumbnail:'late-image'}];pending[1].result.resolve(late);await refresh;
+  expect(history.reveals.get(9)).toMatchObject({revealed:false,thumbnail:null,pending:true});
+  pending[0].result.resolve({...revealedResponse(),thumbnail:null});expect(await operation).toBe(true);expect(history.reveals.get(9)?.thumbnail).toBe('late-image');
 });

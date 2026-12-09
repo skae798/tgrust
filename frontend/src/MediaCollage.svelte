@@ -6,6 +6,8 @@
   import type { Message } from './lib/generated/Message';
   import type { MessageCommands } from './lib/messageCommands';
   import type { Images } from './lib/images';
+  import { mediaPresentation, type MediaReveal } from './lib/reveals';
+  export let reveals = new Map<number, MediaReveal>();
   export let messages: Message[];
   export let commands: MessageCommands;
   export let images: Images;
@@ -22,14 +24,16 @@
 <div bind:this={node} class="media-collage" role="group" aria-label={`Альбом, ${messages.length} вложений`} style:height={`${height}px`}>
   {#each messages as message, index (message.id)}
     {@const tile=tiles[index]}
+    {@const media=mediaPresentation(message,reveals.get(message.id))}
     {#if tile}
       <div class="collage-tile" data-message-id={message.id} data-message-anchor={message.id} style:left={`${tile.x}px`} style:top={`${tile.y}px`} style:width={`${tile.width}px`} style:height={`${tile.height}px`}>
-        <button class="collage-open" class:concealed={message.spoiler} class:open-playback={message.playback === 'video'} aria-label={`${message.spoiler ? 'Показать скрытое' : 'Открыть'} ${message.playback === 'video' ? 'видео' : 'фото'} ${index+1} из ${messages.length}, ${message.attachment ?? ''}`} on:click={()=>message.playback === 'video' ? commands.play(message) : commands.preview(message)}>
-          <RemoteImage {images} {account} reference={message.spoiler ? null : message.thumbnail} fallback={message.spoiler ? 'Скрытое медиа' : message.playback === 'video' ? '▶' : 'Фото'} />
-          {#if message.playback === 'video' && !message.spoiler}<span class="video-badge" aria-hidden="true">▶</span>{/if}
+        <button class="collage-open" class:concealed={media.concealed} class:open-playback={!media.concealed && message.playback === 'video'} disabled={media.concealed && (!canAct || !message.spoiler_token)} aria-disabled={media.pending} aria-busy={media.pending} aria-label={media.concealed ? `Показать медиа со спойлером, элемент ${index+1} из ${messages.length}` : `Открыть ${message.playback === 'video' ? 'видео' : 'фото'} ${index+1} из ${messages.length}, ${message.attachment ?? ''}`} on:click={()=>{if(media.concealed){if(!media.pending)commands.reveal(message);}else if(message.playback === 'video')commands.play(message);else commands.preview(message);}}>
+          {#if media.concealed}<span>{media.pending ? 'Раскрытие…' : 'Скрытое медиа'}</span>{:else}<RemoteImage {images} {account} reference={media.thumbnail} fallback={message.playback === 'video' ? '▶' : 'Фото'} />{/if}
+          {#if media.error}<span class="spoiler-error" role="alert">{media.error}</span>{/if}
+          {#if message.playback === 'video' && !media.concealed}<span class="video-badge" aria-hidden="true">▶</span>{/if}
         </button>
         <div class="collage-menu"><MessageMenu {message} {commands} {canReply} {canAct} {commonReactions} {marking} /></div>
-        {#if message.attachment}<button class="collage-save" aria-label={`Сохранить ${message.attachment}, элемент ${index+1}`} on:click={()=>commands.save(message)}>↧</button>{/if}
+        {#if message.attachment && !media.concealed}<button class="collage-save" aria-label={`Сохранить ${message.attachment}, элемент ${index+1}`} on:click={()=>commands.save(message)}>↧</button>{/if}
       </div>
     {/if}
   {/each}
