@@ -13,8 +13,8 @@ impl Service {
         );
         let session = self.authorized(key).await?;
         let chats = match &session.backend {
-            Backend::Telegram(client) => client.chats().await?,
-            Backend::Demo(_) => demo::chats(),
+            Backend::Telegram(client) => client.chats_with(Some(target.chat)).await?,
+            Backend::Demo(demo) => demo.lock().await.dialog_chats_with(Some(target.chat)),
         };
         let chat = chats
             .iter()

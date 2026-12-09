@@ -39,7 +39,65 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
-        Request::Dialogs { account } => state.dialogs(&account).await,
+        Request::DemoSearch { account, replaced } => state.demo_search(&account, replaced).await,
+        Request::SearchMessages {
+            account,
+            scope,
+            request,
+            query,
+            dialog,
+        } => {
+            let dialog = dialog
+                .map(|id| {
+                    model_target(&api::Conversation {
+                        chat: id,
+                        topic: None,
+                    })
+                    .map(|target| target.chat)
+                })
+                .transpose()?;
+            state
+                .search_messages(&account, &scope, &request, &query, dialog)
+                .await
+        }
+        Request::SearchPage {
+            account,
+            scope,
+            request,
+            page,
+        } => state.search_page(&account, &scope, &request, page).await,
+        Request::CancelSearch {
+            account,
+            scope,
+            request,
+        } => state.cancel_search(&account, &scope, &request).await,
+        Request::ResolveSearch {
+            account,
+            scope,
+            request,
+            dialog,
+            message,
+        } => {
+            let target = model_target(&api::Conversation {
+                chat: dialog,
+                topic: None,
+            })?;
+            state
+                .resolve_search(&account, &scope, &request, target.chat, message)
+                .await
+        }
+        Request::Dialogs { account, extra } => {
+            let extra = extra
+                .map(|id| {
+                    model_target(&api::Conversation {
+                        chat: id,
+                        topic: None,
+                    })
+                    .map(|target| target.chat)
+                })
+                .transpose()?;
+            state.dialogs(&account, extra).await
+        }
         Request::WriteDialog {
             account,
             dialog,

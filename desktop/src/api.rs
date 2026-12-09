@@ -326,6 +326,26 @@ pub struct DialogSnapshot {
     pub folder_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct SearchHit {
+    pub chat: Chat,
+    pub target: Conversation,
+    pub message: i32,
+    pub sender: String,
+    pub summary: String,
+    pub timestamp: f64,
+    pub ephemeral: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct SearchBatch {
+    pub page: u32,
+    pub hits: Vec<SearchHit>,
+    pub has_more: bool,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(rename_all = "snake_case")]
@@ -622,8 +642,39 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    SearchMessages {
+        account: String,
+        scope: String,
+        request: String,
+        query: String,
+        dialog: Option<String>,
+    },
+    SearchPage {
+        account: String,
+        scope: String,
+        request: String,
+        page: u32,
+    },
+    ResolveSearch {
+        account: String,
+        scope: String,
+        request: String,
+        dialog: String,
+        message: i32,
+    },
+    CancelSearch {
+        account: String,
+        scope: String,
+        request: String,
+    },
+    DemoSearch {
+        account: String,
+        replaced: bool,
+    },
     Dialogs {
         account: String,
+        #[serde(default)]
+        extra: Option<String>,
     },
     WriteDialog {
         account: String,
@@ -839,6 +890,7 @@ impl Request {
         matches!(
             self,
             Self::DemoDisconnect { .. }
+                | Self::DemoSearch { .. }
                 | Self::DemoDialogs { .. }
                 | Self::DemoReplies { .. }
                 | Self::DemoExpire { .. }
@@ -855,6 +907,7 @@ impl Request {
             Self::CancelUploadPreparation { .. }
                 | Self::ReleaseUploads { .. }
                 | Self::CancelQr { .. }
+                | Self::CancelSearch { .. }
                 | Self::CancelPlayback { .. }
                 | Self::ReleasePlayback { .. }
         )
@@ -874,7 +927,12 @@ impl Request {
             | Self::CancelPlayback { .. }
             | Self::ReleasePlayback { .. }
             | Self::PlaybackStatus { .. } => None,
-            Self::Dialogs { account }
+            Self::Dialogs { account, .. }
+            | Self::SearchMessages { account, .. }
+            | Self::SearchPage { account, .. }
+            | Self::ResolveSearch { account, .. }
+            | Self::DemoSearch { account, .. }
+            | Self::CancelSearch { account, .. }
             | Self::WriteDialog { account, .. }
             | Self::DemoDialogs { account, .. }
             | Self::ResolveReply { account, .. }
@@ -917,6 +975,20 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    SearchTarget {
+        account: String,
+        scope: String,
+        request: String,
+        hit: SearchHit,
+    },
+    MessagesFound {
+        account: String,
+        scope: String,
+        request: String,
+        query: String,
+        dialog: Option<String>,
+        batch: SearchBatch,
+    },
     Dialogs {
         account: String,
         snapshot: DialogSnapshot,
@@ -961,6 +1033,9 @@ pub enum Response {
     },
     Startup {
         demo: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        search_scope: Option<String>,
         accounts: Vec<Account>,
         auto_connect: Option<String>,
         has_credentials: bool,
@@ -1110,6 +1185,7 @@ mod tests {
     #[test]
     fn fixture_commands_are_classified_before_connection_or_account_access() {
         for kind in [
+            "demo_search",
             "demo_dialogs",
             "demo_replies",
             "demo_disconnect",

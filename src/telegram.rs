@@ -78,6 +78,58 @@ use crate::storage::{
     PendingSave, PlaybackDownload, SessionRemoval, attachment_name, open_session_file,
 };
 
+async fn remembered_peer(
+    cache: &RwLock<HashMap<i64, PeerRef>>,
+    session: &SqliteSession,
+    id: i64,
+) -> Result<PeerRef> {
+    if let Some(reference) = cache.read().await.get(&id).copied() {
+        return Ok(reference);
+    }
+    // Search peers are remembered by the same account's SQLite session. A
+    // replacement transport can reopen them without enumerating older dialogs.
+    let id_value = PeerId::from_bot_api_dialog_id(id).context("Некорректный чат")?;
+    let reference = session.peer_ref(id_value).await?.context("Чат не найден")?;
+    cache.write().await.insert(id, reference);
+    Ok(reference)
+}
+
+// Search results and explicitly opened peers may not have a current dialog.
+fn peer_chat(id: i64, peer: &Peer, self_id: Option<PeerId>) -> Chat {
+    Chat {
+        id,
+        pinned: false,
+        last_activity: 0,
+        title: match peer {
+            Peer::User(user) if user.is_self() => "Избранное",
+            _ => peer
+                .name()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Без названия"),
+        }
+        .to_owned(),
+        preview: String::new(),
+        preview_sender: None,
+        preview_image: None,
+        group: matches!(peer, Peer::Group(_) | Peer::Community(_)),
+        supergroup: matches!(peer, Peer::Community(_)),
+        forum: forum_topics::is_forum(peer),
+        unread: 0,
+        read_inbox_max_id: 0,
+        unread_mark: false,
+        last_message_id: 0,
+        broadcast: matches!(peer, Peer::Channel(_)),
+        can_write: can_write_chat(peer),
+        slow_mode_enabled: group_permissions::slow_mode_enabled(peer),
+        saved_messages: Some(peer.id()) == self_id
+            || matches!(peer, Peer::User(user) if user.is_self()),
+        avatar: peer_avatar(peer),
+        archived: false,
+        kind: chat_kind(peer),
+        muted: false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginStep {
     Phone,
@@ -783,6 +835,11 @@ impl Telegram {
     }
 
     pub async fn chats(&self) -> Result<Vec<Chat>> {
+        self.chats_with(None).await
+    }
+
+    /// Include one explicitly opened peer without expanding the normal dialog limit.
+    pub async fn chats_with(&self, extra: Option<i64>) -> Result<Vec<Chat>> {
         let profile = self.profile().await;
         let profile = profile.as_deref();
         let now = SystemTime::now();
@@ -790,7 +847,53 @@ impl Telegram {
         let mut peers = HashMap::new();
         let mut notify_defaults = HashMap::new();
         let mut dialogs = self.client.iter_dialogs().limit(150);
+        let mut loaded = Vec::new();
         while let Some(dialog) = dialogs.next().await? {
+            loaded.push(dialog);
+        }
+        if let Some(id) = extra.filter(|id| {
+            !loaded
+                .iter()
+                .any(|dialog| dialog.peer_id().bot_api_dialog_id() == Some(*id))
+        }) {
+            let reference = self.peer(id).await?;
+            let enums::messages::PeerDialogs::Dialogs(result) = self
+                .client
+                .invoke(&grammers_client::tl::functions::messages::GetPeerDialogs {
+                    peers: vec![
+                        types::InputDialogPeer {
+                            peer: reference.into(),
+                        }
+                        .into(),
+                    ],
+                })
+                .await?;
+            let peer = self
+                .peers_from_entities(result.users, result.chats)
+                .remove(&reference.id);
+            let peer = match peer {
+                Some(peer) => peer,
+                None => self.client.resolve_peer(reference).await?,
+            };
+            // Keep the validated reference for deleted/minimal entities without a hash.
+            peers.insert(id, reference);
+            if let Some(raw) = result.dialogs.into_iter().find(|dialog| match dialog {
+                enums::Dialog::Dialog(raw) => {
+                    PeerId::from(raw.peer.clone()).bot_api_dialog_id() == Some(id)
+                }
+                _ => false,
+            }) {
+                loaded.push(grammers_client::peer::Dialog {
+                    raw,
+                    peer,
+                    last_message: None,
+                });
+            } else {
+                // A searchable peer need not have a retained entry in the dialog list.
+                chats.push(peer_chat(id, &peer, self.self_id().await?));
+            }
+        }
+        for dialog in loaded {
             let Some(id) = dialog.peer_id().bot_api_dialog_id() else {
                 continue;
             };
@@ -864,19 +967,14 @@ impl Telegram {
                 kind,
                 muted: is_muted(mute_until, now),
             });
-            peers.insert(id, dialog.peer_ref());
+            peers.entry(id).or_insert_with(|| dialog.peer_ref());
         }
         self.peers.write().await.extend(peers);
         Ok(chats)
     }
 
     async fn peer(&self, id: i64) -> Result<PeerRef> {
-        self.peers
-            .read()
-            .await
-            .get(&id)
-            .copied()
-            .context("Чат не найден")
+        remembered_peer(&self.peers, &self.session, id).await
     }
 
     pub async fn contacts(&self, refresh: bool) -> Result<Arc<Vec<Contact>>> {
@@ -2223,38 +2321,7 @@ impl Telegram {
             self.peers.write().await.insert(id, peer_ref);
             self.remember_chat_author(peer);
             buffer.push(SearchHit {
-                chat: Chat {
-                    id,
-                    pinned: false,
-                    last_activity: 0,
-                    title: match peer {
-                        Peer::User(user) if user.is_self() => "Избранное",
-                        _ => peer
-                            .name()
-                            .filter(|name| !name.is_empty())
-                            .unwrap_or("Без названия"),
-                    }
-                    .to_owned(),
-                    preview: String::new(),
-                    preview_sender: None,
-                    preview_image: None,
-                    group: matches!(peer, Peer::Group(_) | Peer::Community(_)),
-                    supergroup: matches!(peer, Peer::Community(_)),
-                    forum: forum_topics::is_forum(peer),
-                    unread: 0,
-                    read_inbox_max_id: 0,
-                    unread_mark: false,
-                    last_message_id: 0,
-                    broadcast: matches!(peer, Peer::Channel(_)),
-                    can_write: can_write_chat(peer),
-                    slow_mode_enabled: group_permissions::slow_mode_enabled(peer),
-                    saved_messages: Some(peer_ref.id) == self_id
-                        || matches!(peer, Peer::User(user) if user.is_self()),
-                    avatar: peer_avatar(peer),
-                    archived: false,
-                    kind: chat_kind(peer),
-                    muted: false,
-                },
+                chat: peer_chat(id, peer, self_id),
                 message: self.message_view(message, self_id, profile),
             });
             pending.take();
@@ -5169,6 +5236,57 @@ fn save_attachment_from_raw(raw: &enums::MessageMedia, id: i32) -> Option<(Media
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn remembered_search_peers_reopen_from_only_their_own_sqlite_session() {
+        use grammers_session::types::{PeerAuth, PeerInfo};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("synthetic-a.session");
+        let first = SqliteSession::open(&path).await.unwrap();
+        first
+            .cache_peer(PeerInfo::User {
+                id: 151,
+                auth: Some(PeerAuth::from_hash(42)),
+                bot: Some(false),
+                is_self: Some(false),
+            })
+            .await
+            .unwrap();
+        let memory = RwLock::default();
+        let before = remembered_peer(&memory, &first, 151).await.unwrap();
+        drop(first);
+        let reopened = SqliteSession::open(&path).await.unwrap();
+        assert_eq!(
+            remembered_peer(&RwLock::default(), &reopened, 151)
+                .await
+                .unwrap(),
+            before
+        );
+        let other = SqliteSession::open(directory.path().join("synthetic-b.session"))
+            .await
+            .unwrap();
+        let other_memory = RwLock::default();
+        assert!(remembered_peer(&other_memory, &other, 151).await.is_err());
+        assert!(other_memory.read().await.is_empty());
+        other
+            .cache_peer(PeerInfo::User {
+                id: 151,
+                auth: Some(PeerAuth::from_hash(84)),
+                bot: Some(false),
+                is_self: Some(false),
+            })
+            .await
+            .unwrap();
+        let after = remembered_peer(&other_memory, &other, 151).await.unwrap();
+        assert_ne!(before.auth, after.auth);
+        assert_eq!(
+            remembered_peer(&memory, &reopened, 151).await.unwrap(),
+            before
+        );
+        for id in [0, i64::MAX, i64::MIN] {
+            assert!(remembered_peer(&memory, &reopened, id).await.is_err());
+        }
+    }
 
     #[test]
     fn manual_save_errors_explain_unavailable_files_without_reclassifying_other_failures() {

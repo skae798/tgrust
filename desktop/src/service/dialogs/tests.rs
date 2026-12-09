@@ -36,8 +36,8 @@ fn folder(snapshot: &api::DialogSnapshot, id: i32) -> api::ChatFolder {
 #[tokio::test]
 async fn settings_keep_folder_and_global_pins_independent_and_survive_transport_replacement() {
     let service = fixture().await;
-    let initial = snapshot(service.dialogs("demo").await.unwrap());
-    let work = snapshot(service.dialogs("demo-work").await.unwrap());
+    let initial = snapshot(service.dialogs("demo", None).await.unwrap());
+    let work = snapshot(service.dialogs("demo-work", None).await.unwrap());
     assert_eq!(initial.revision, "1");
     assert!(!chat(&initial, "1").muted);
     let global = snapshot(
@@ -85,13 +85,13 @@ async fn settings_keep_folder_and_global_pins_independent_and_survive_transport_
     assert!(chat(&archived, "1").archived);
     assert!(!chat(&archived, "1").pinned);
     assert_eq!(folder(&archived, 2).pinned[0], "1");
-    let unaffected = snapshot(service.dialogs("demo-work").await.unwrap());
+    let unaffected = snapshot(service.dialogs("demo-work", None).await.unwrap());
     assert_eq!(chat(&unaffected, "1").archived, chat(&work, "1").archived);
     assert!(!chat(&unaffected, "1").muted);
     assert!(folder(&unaffected, 2).pinned.is_empty());
     service.demo_disconnect("demo").await.unwrap();
     service.connect("demo").await.unwrap();
-    let recovered = snapshot(service.dialogs("demo").await.unwrap());
+    let recovered = snapshot(service.dialogs("demo", None).await.unwrap());
     assert_eq!(recovered.revision, "1");
     assert!(chat(&recovered, "1").muted && chat(&recovered, "1").archived);
     assert_eq!(folder(&recovered, 2).pinned[0], "1");
@@ -102,7 +102,7 @@ async fn invalid_or_saved_message_settings_fail_before_mutation_and_preserve_fol
     let service = fixture().await;
     service.demo_dialogs("demo", false).await.unwrap();
     let session = service.authorized("demo").await.unwrap();
-    let before = snapshot(service.dialogs("demo").await.unwrap());
+    let before = snapshot(service.dialogs("demo", None).await.unwrap());
     for (id, change) in [
         (0, api::DialogChange::Muted { muted: true }),
         (99999, api::DialogChange::Muted { muted: true }),
@@ -136,7 +136,7 @@ async fn invalid_or_saved_message_settings_fail_before_mutation_and_preserve_fol
         session.dialogs.lock().await.revision,
         before.revision.parse::<u64>().unwrap()
     );
-    let after = snapshot(service.dialogs("demo").await.unwrap());
+    let after = snapshot(service.dialogs("demo", None).await.unwrap());
     let rules = folder(&after, 5);
     assert_eq!(rules.excluded, vec!["1"]);
     assert_eq!(rules.included, vec!["3"]);
@@ -150,7 +150,7 @@ async fn invalid_or_saved_message_settings_fail_before_mutation_and_preserve_fol
             .is_err()
     );
     service.demo_dialogs("demo", true).await.unwrap();
-    let changed = snapshot(service.dialogs("demo").await.unwrap());
+    let changed = snapshot(service.dialogs("demo", None).await.unwrap());
     assert!(
         changed
             .folders
@@ -175,7 +175,7 @@ async fn account_snapshot_queue_is_linearizable_and_stopped_waiters_never_write(
                     .await
                     .unwrap()
             } else {
-                service.dialogs("demo").await.unwrap()
+                service.dialogs("demo", None).await.unwrap()
             }
         });
     }
@@ -225,7 +225,7 @@ async fn account_snapshot_queue_is_linearizable_and_stopped_waiters_never_write(
 async fn snapshots_publish_read_fences_and_revision_exhaustion_precedes_writes() {
     let service = fixture().await;
     service.mark_unread("demo", 1, true, 0).await.unwrap();
-    let data = snapshot(service.dialogs("demo").await.unwrap());
+    let data = snapshot(service.dialogs("demo", None).await.unwrap());
     assert!(chat(&data, "1").unread_mark);
     assert_ne!(chat(&data, "1").read_revision, "0");
     let session = service.authorized("demo-work").await.unwrap();

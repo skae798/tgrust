@@ -18,7 +18,21 @@ pub(super) struct Settings {
 
 impl Demo {
     pub(super) fn dialog_chats(&self) -> Vec<model::Chat> {
+        self.dialog_chats_with(None)
+    }
+
+    pub(super) fn chat_template(&self, id: i64) -> Option<model::Chat> {
+        demo::chats()
+            .into_iter()
+            .find(|chat| chat.id == id)
+            .or_else(|| self.extra_chats.get(&id).cloned())
+    }
+
+    pub(super) fn dialog_chats_with(&self, extra: Option<i64>) -> Vec<model::Chat> {
         let mut chats = demo::chats();
+        if let Some(extra) = extra.and_then(|id| self.extra_chats.get(&id)) {
+            chats.push(extra.clone());
+        }
         for chat in &mut chats {
             chat.preview_image = self
                 .history
@@ -66,6 +80,7 @@ impl Service {
         session: &Session,
         revision: u64,
         known: &[i64],
+        extra: Option<i64>,
     ) -> Result<(api::DialogSnapshot, Vec<i64>)> {
         ensure!(!*session.stop.borrow(), "Соединение закрыто");
         let (chats, folders, read_versions) = match &session.backend {
@@ -75,15 +90,15 @@ impl Service {
                     .iter()
                     .map(|id| (*id, client.read_revision(*id)))
                     .collect();
-                let (chats, folders) = tokio::join!(client.chats(), client.folders());
+                let (chats, folders) = tokio::join!(client.chats_with(extra), client.folders());
                 (chats?, folders, reads)
             }
             Backend::Demo(demo) => {
                 let demo = demo.lock().await;
                 (
-                    demo.dialog_chats(),
+                    demo.dialog_chats_with(extra),
                     Ok(demo.folders.clone()),
-                    demo.dialog_chats()
+                    demo.dialog_chats_with(extra)
                         .iter()
                         .map(|chat| (chat.id, demo.reads.revision(chat.id)))
                         .collect(),
@@ -119,7 +134,7 @@ impl Service {
         ))
     }
 
-    pub async fn dialogs(&self, key: &str) -> Result<api::Response> {
+    pub async fn dialogs(&self, key: &str, extra: Option<i64>) -> Result<api::Response> {
         let session = self.authorized(key).await?;
         let mut revision = session.dialogs.lock().await;
         let next = revision
@@ -127,7 +142,7 @@ impl Service {
             .checked_add(1)
             .context("Слишком много обновлений списка")?;
         let (snapshot, ids) = self
-            .dialog_snapshot(key, &session, next, &revision.ids)
+            .dialog_snapshot(key, &session, next, &revision.ids, extra)
             .await?;
         revision.revision = next;
         revision.ids = ids;
@@ -162,7 +177,7 @@ impl Service {
         match &session.backend {
             Backend::Telegram(client) => {
                 let chat = client
-                    .chats()
+                    .chats_with(Some(id))
                     .await?
                     .into_iter()
                     .find(|chat| chat.id == id)
@@ -199,7 +214,7 @@ impl Service {
             Backend::Demo(demo) => {
                 let mut demo = demo.lock().await;
                 let chat = demo
-                    .dialog_chats()
+                    .dialog_chats_with(Some(id))
                     .into_iter()
                     .find(|chat| chat.id == id)
                     .context("Чат больше недоступен")?;
@@ -250,7 +265,7 @@ impl Service {
             }
         }
         let (snapshot, ids) = self
-            .dialog_snapshot(key, &session, next, &revision.ids)
+            .dialog_snapshot(key, &session, next, &revision.ids, Some(id))
             .await?;
         if matches!(
             change,

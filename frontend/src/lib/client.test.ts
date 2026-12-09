@@ -995,10 +995,10 @@ describe('reply navigation',()=>{
     const {client,pending,source,history}=await fixture();history.messages.set(20,message(20));client.value.accountStates.get('demo')!.failed=true;
     expect(await client.openReply(source)).toBe(true);expect(pending).toHaveLength(1);expect(history.jump).toEqual({message:20,focus:true});expect(history.draft).toBe('Synthetic draft');expect(history.reply?.id).toBe(888);
   });
-  it('a loaded original cannot cross the conversation topic or bypass a known timer',async()=>{
+  it('a loaded original cannot cross topics but can locate an available timed message without IPC',async()=>{
     const {client,pending,source,history}=await fixture();client.value.accountStates.get('demo')!.failed=true;
     history.messages.set(20,{...message(20),topic:200});expect(await client.openReply(source)).toBe(false);
-    history.messages.set(20,{...message(20),ephemeral:true});expect(await client.openReply(source)).toBe(false);expect(pending).toHaveLength(1);expect(history.jump).toBeNull();
+    history.messages.set(20,{...message(20),ephemeral:true});expect(await client.openReply(source)).toBe(true);expect(pending).toHaveLength(1);expect(history.jump?.message).toBe(20);
   });
   it('loads the exact original window without changing drafts or starting duplicate requests',async()=>{
     const {client,pending,source,history}=await fixture();const position=history.position;
@@ -1031,11 +1031,17 @@ describe('reply navigation',()=>{
     const reopen=client.selectChat('1');pending[3].result.resolve({...page('1',[]),messages:[source]});await reopen;
     pending[2].result.resolve(page('1',[20]));expect(await work).toBe(false);expect(history.messages.has(340)).toBe(true);expect(history.messages.has(20)).toBe(false);expect(history.jump).toBeNull();
   });
-  it.each(['connection','realm','failure','changed','timed','deleted','dispose'] as const)('drops a pending window after %s',async(action)=>{
+  it('keeps navigation when the source and available target become timed without preparing media',async()=>{
+    const {client,pending,source,history}=await fixture(),work=client.openReply(source);pending[1].result.resolve(resolved());await microtasks();
+    history.messages.set(340,{...source,ephemeral:true});pending[2].result.resolve({...page('1',[20]),messages:[{...message(20),ephemeral:true}]});
+    expect(await work).toBe(true);expect(history.jump?.message).toBe(20);expect(history.draft).toBe('Synthetic draft');
+    const count=pending.length;await client.play(history.messages.get(20)!);await client.preview(history.messages.get(20)!);expect(pending).toHaveLength(count);
+  });
+  it.each(['connection','realm','failure','changed','deleted','dispose'] as const)('drops a pending window after %s',async(action)=>{
     const {client,pending,source,history}=await fixture(),work=client.openReply(source);pending[1].result.resolve(resolved());await microtasks();
     const account=client.value.accountStates.get('demo')!;
     if(action==='connection')account.connection='replacement';if(action==='realm')account.realm++;if(action==='failure')account.failed=true;
-    if(action==='changed')history.messages.set(340,{...source,reply_to:21});if(action==='timed')history.messages.set(340,{...source,ephemeral:true});if(action==='deleted')history.deleted.add(340);if(action==='dispose')client.dispose();
+    if(action==='changed')history.messages.set(340,{...source,reply_to:21});if(action==='deleted')history.deleted.add(340);if(action==='dispose')client.dispose();
     pending[2].result.resolve(page('1',[20]));expect(await work).toBe(false);expect(history.messages.has(20)).toBe(false);expect(history.jump).toBeNull();expect(history.openingReply).toBeNull();
   });
   it('a newer quote wins without being cancelled by the older result',async()=>{
