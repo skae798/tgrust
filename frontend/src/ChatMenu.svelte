@@ -13,6 +13,7 @@
   export let mark:()=>void;
   export let all:()=>void;
   export let change:(value:DialogChange)=>void;
+  export let search:(()=>void)|undefined=undefined;
   $: pinned=folder ? folder.pinned.includes(chat.id) : chat.pinned;
   function close(event:MouseEvent) {
     const menu=(event.currentTarget as HTMLElement).closest('details')!;menu.open=false;menu.querySelector<HTMLElement>('summary')?.focus();
@@ -26,6 +27,7 @@
       <button role="menuitem" disabled={disabled || writing} on:click={(event)=>{close(event);change({kind:'muted',muted:!chat.muted});}}>{chat.muted ? 'Включить уведомления' : 'Выключить уведомления'}</button>
       <button role="menuitem" disabled={disabled || writing} on:click={(event)=>{close(event);change({kind:'archived',archived:!chat.archived});}}>{chat.archived ? 'Вернуть из архива' : 'Переместить в архив'}</button>
     {/if}
+    {#if search}<button role="menuitem" {disabled} on:click={(event)=>{close(event);search?.();}}>Поиск сообщений</button>{/if}
     <button role="menuitem" {disabled} on:click={(event)=>{close(event);mark();}}>Отметить непрочитанным</button>
     <button role="menuitem" disabled={disabled || !(chat.unread>0 || chat.unread_mark)} on:click={(event)=>{close(event);all();}}>Прочитать весь чат…</button>
   </div>

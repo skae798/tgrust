@@ -39,11 +39,13 @@ export async function checkReplies({script,click,until,keys,screenshot,command,s
   await script('document.querySelector(`.message[data-message-id="5348"] .reply-link`).click();document.querySelector("#message").focus();');
   await until(()=>script('const v=document.querySelector(".history");return v?.dataset.jumpMessage==="4500" && v.dataset.positioning==="false";'),'Reply navigation did not settle after a focus change');
   assert.equal(await script('return document.activeElement?.id;'),'message','Pending navigation stole focus from the composer');
-  for(const [id,error] of [[5341,'недоступно'],[5342,'самоуничтожающемуся']]) {
+  for(const [id,error] of [[5341,'недоступно']]) {
     await openChat();await quote(id);await keys('\uE007');
-    await until(()=>script('return [...document.querySelectorAll(".error-banner")].some(n=>n.textContent.includes(arguments[0]));',[error]),'Missing or timed original was not rejected');
+    await until(()=>script('return [...document.querySelectorAll(".error-banner")].some(n=>n.textContent.includes(arguments[0]));',[error]),'Missing original was not rejected');
     assert.equal(await script('return document.querySelector(".history").dataset.historyThrough;'),'5360','Failed jump replaced the source history');
   }
+  await openChat();await quote(5342);await keys('\uE007');await target(5023);
+  assert(await script('const n=document.querySelector(`[data-message-anchor="5023"]`);return !n.querySelector(".open-playback,.open-photo,.reveal-media,video,audio");'),'Timed original navigation opened media');
   await openChat();await quote(5346);await keys('\uE007');await target(5121);
   await until(()=>script('const i=document.querySelector(`.collage-tile[data-message-id="5121"] img`);return i?.complete && i.naturalWidth>0;'),'Original album tile did not decode');await screenshot('tauri-reply-album-target.png');
   await openChat();await quote(5347);

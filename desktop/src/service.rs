@@ -23,6 +23,7 @@ mod playback;
 mod qr;
 mod reading;
 mod replies;
+mod search;
 mod spoilers;
 mod topics;
 
@@ -33,6 +34,7 @@ pub struct Service {
     sessions: Mutex<HashMap<String, Slot>>,
     demo_servers: Mutex<HashMap<String, Arc<Mutex<Demo>>>>,
     next_connection: AtomicU64,
+    next_search_scope: AtomicU64,
     pub events: broadcast::Sender<CoreEvent>,
     pub media: MediaStore,
     pub playback: crate::playback::Playback,
@@ -65,6 +67,7 @@ struct Demo {
     dialog_settings: HashMap<i64, dialogs::Settings>,
     folders: Vec<model::ChatFolder>,
     pinned_dialogs: Vec<i64>,
+    extra_chats: HashMap<i64, model::Chat>,
 }
 
 impl Demo {
@@ -108,6 +111,7 @@ pub struct Session {
     send: Mutex<()>,
     actions: Mutex<()>,
     dialogs: Mutex<dialogs::Tracking>,
+    search: search::Catalog,
     qr: qr::Qr,
 }
 
@@ -128,6 +132,7 @@ impl Service {
             sessions: Mutex::default(),
             demo_servers: Mutex::default(),
             next_connection: AtomicU64::new(0),
+            next_search_scope: AtomicU64::new(0),
             events: broadcast::channel(64).0,
             media: MediaStore::default(),
             image_slots: Semaphore::new(4),
@@ -177,9 +182,17 @@ impl Service {
     }
 
     pub async fn startup(&self) -> Result<api::Response> {
+        let search_scope = self
+            .next_search_scope
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                value.checked_add(1)
+            })
+            .map_err(|_| anyhow::anyhow!("Слишком много запусков интерфейса"))?
+            + 1;
         if self.demo {
             return Ok(api::Response::Startup {
                 demo: true,
+                search_scope: Some(search_scope.to_string()),
                 accounts: vec![
                     api::Account {
                         key: "demo".into(),
@@ -198,7 +211,7 @@ impl Service {
                     .collect(),
             });
         }
-        tokio::task::spawn_blocking(|| {
+        tokio::task::spawn_blocking(move || {
             let profiles = storage::saved_accounts()?;
             let auto_connect = launch::automatic_account(&profiles).map(model::AccountProfile::key);
             let accounts = profiles
@@ -215,6 +228,7 @@ impl Service {
                 .collect();
             Ok(api::Response::Startup {
                 demo: false,
+                search_scope: Some(search_scope.to_string()),
                 accounts,
                 auto_connect,
                 has_credentials: launch::application_credentials().ok().flatten().is_some(),
@@ -322,6 +336,7 @@ impl Service {
                                 .filter(|chat| chat.pinned)
                                 .map(|chat| chat.id)
                                 .collect(),
+                            extra_chats: HashMap::new(),
                         }))
                     })
                     .clone(),
@@ -350,6 +365,7 @@ impl Service {
             send: Mutex::new(()),
             actions: Mutex::new(()),
             dialogs: Mutex::default(),
+            search: search::Catalog::default(),
             qr: qr::Qr::default(),
         }))
     }

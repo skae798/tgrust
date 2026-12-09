@@ -17,9 +17,8 @@ impl Demo {
                 .nth(metadata.unread.max(0) as usize)
                 .map_or(0, |message| message.id))
         } else {
-            Ok(demo::chats()
-                .into_iter()
-                .find(|chat| chat.id == target.chat)
+            Ok(self
+                .chat_template(target.chat)
                 .context("Чат недоступен")?
                 .read_inbox_max_id)
         }
@@ -35,7 +34,7 @@ impl Demo {
             .count() as i32
     }
     pub(super) fn dialog_unread(&self, chat: i64) -> i32 {
-        let Some(base) = demo::chats().into_iter().find(|c| c.id == chat) else {
+        let Some(base) = self.chat_template(chat) else {
             return 0;
         };
         if !base.forum {
@@ -130,7 +129,7 @@ impl Service {
             Backend::Telegram(client) => {
                 let revision = client.read_revision(target.chat).to_string();
                 let chat = client
-                    .chats()
+                    .chats_with(Some(target.chat))
                     .await?
                     .into_iter()
                     .find(|chat| chat.id == target.chat)
@@ -376,7 +375,7 @@ impl Service {
             Backend::Telegram(client) => {
                 let revision = client.begin_read_change(chat);
                 let data = client
-                    .chats()
+                    .chats_with(Some(chat))
                     .await?
                     .into_iter()
                     .find(|c| c.id == chat)
@@ -386,7 +385,10 @@ impl Service {
                     .await?
             }
             Backend::Demo(demo) => {
-                ensure!(demo::chats().iter().any(|c| c.id == chat), "Чат недоступен");
+                ensure!(
+                    demo.lock().await.chat_template(chat).is_some(),
+                    "Чат недоступен"
+                );
                 let reads = demo.lock().await.reads.clone();
                 let revision = reads.advance(chat);
                 reads

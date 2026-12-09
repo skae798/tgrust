@@ -127,7 +127,7 @@ impl Service {
         ensure!(id > 0 && reply > 0, "Некорректное сообщение");
         let message = self.message(key, source, id).await?;
         ensure!(
-            !message.ephemeral && message.reply_to == Some(reply),
+            message.reply_to == Some(reply),
             "Цитата изменилась. Обновите историю"
         );
         let session = self.authorized(key).await?;
@@ -147,10 +147,6 @@ impl Service {
                 .cloned(),
         }
         .context("Исходное сообщение больше недоступно")?;
-        ensure!(
-            !original.ephemeral,
-            "Переход к самоуничтожающемуся сообщению недоступен"
-        );
         let destination = model::Conversation {
             chat: source.chat,
             topic: original
@@ -236,12 +232,38 @@ mod tests {
         assert_eq!(read.cursor, 5);
         assert!(read.marked);
         assert_eq!(read.revision, revision.to_string());
+        let api::Response::ReplyTarget { destination, .. } = service
+            .resolve_reply("demo", 1_i64.into(), 5342, 5023)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let api::Response::HistoryWindow { messages, .. } = service
+            .history_window(
+                "demo",
+                destination.try_into().unwrap(),
+                api::WindowQuery::Around { message: 5023 },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let timed = messages.iter().find(|message| message.id == 5023).unwrap();
+        assert!(timed.ephemeral);
+        assert!(
+            !timed.photo
+                && timed.playback.is_none()
+                && timed.audio.is_none()
+                && timed.dimensions.is_none()
+                && timed.thumbnail.is_none()
+        );
         for (key, chat, id, reply) in [
             ("demo-work", 1, 5340, 5020),
             ("demo", 5, 5340, 5020),
             ("demo", 1, 5340, 21),
             ("demo", 1, 5341, 59999),
-            ("demo", 1, 5342, 5023),
             ("demo", 1, 5344, 5020),
         ] {
             assert!(

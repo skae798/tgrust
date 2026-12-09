@@ -104,3 +104,26 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 .chat-settings-menu>div[popover]:not(:popover-open) { display:none; }
 .dialog-error { padding:6px 10px; margin:0; color:var(--text); background:var(--bubble); overflow-wrap:anywhere; }
 .dialog-muted,.dialog-pinned { color:var(--muted); font-size:.85em; }
+.message-search-open { margin:6px 16px 0; background:transparent; color:var(--accent); text-align:start; font-size:12px; }
+.message-search-modal { width:min(620px,calc(100vw - 24px)); height:min(720px,calc(100dvh - 24px)); padding:18px; border-radius:14px; background:var(--surface); }
+.message-search-modal[open] { display:flex; flex-direction:column; gap:10px; }
+.message-search-modal header { display:flex; align-items:center; gap:10px; }
+.message-search-modal header h2 { flex:1; min-width:0; }
+.message-search-modal form { display:grid; gap:6px; }
+.message-search-modal select { max-width:100%; width:100%; }
+.message-search-form { display:flex; gap:8px; }
+.message-search-form input { min-width:0; flex:1; }
+.search-status,.search-error { font-size:12px; overflow-wrap:anywhere; }
+.search-error { max-height:6em; overflow:auto; }
+.message-search-results { flex:1; min-height:100px; overflow:auto; overflow-anchor:none; padding:4px; }
+.message-search-results ol { position:relative; margin:0; padding:0; list-style:none; }
+.message-search-results li { position:absolute; left:0; right:0; height:96px; }
+.message-search-result { width:100%; height:96px; text-align:start; display:flex; flex-direction:column; gap:4px; overflow:hidden; }
+.message-search-result strong,.message-search-result>span { display:block; width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.message-search-result strong { font-size:13px; line-height:18px; flex:0 0 auto; }
+.message-search-result>span { font-size:12px; line-height:17px; flex:0 0 auto; }
+.message-search-result p { margin:0; font-size:12px; line-height:16px; flex:0 0 auto; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.message-search-modal footer { display:flex; flex-direction:column; align-items:center; gap:8px; }
+.message-search-modal footer small { font-size:11px; color:var(--muted); }
+
+.message-text.timed { user-select:none; -webkit-user-select:none; }
