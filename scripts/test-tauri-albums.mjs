@@ -54,13 +54,13 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
     await screenshot(`tauri-album-${count}.png`);
     if(count===2 || count===10) {
       const id=count*100+(count===10 ? 9 : 0);assert.equal(await script('return document.querySelectorAll(`[data-message-id="${arguments[0]}"]`).length;',[id]),1,'Album member identifier is ambiguous');await script('document.querySelector(`[data-message-id="${arguments[0]}"] .collage-open`).focus();',[id]);await keys('\uE007');
-      await until(()=>script('const n=document.querySelector(".photo-modal");const i=n?.querySelector("img");return n?.dataset.photoMessage===String(arguments[0]) && i?.complete && i.naturalWidth>0;',[id]),'Album photo opened the wrong member');await click('.photo-modal button');
+      await until(()=>script('const n=document.querySelector(".photo-modal");const i=n?.querySelector("img");return n?.dataset.photoMessage===String(arguments[0]) && i?.complete && i.naturalWidth>0;',[id]),'Album photo opened the wrong member');await click('.photo-modal .close-photo');
     }
     if(count===3) {
       assert.equal(await script('return !!document.querySelector(`.collage-tile[data-message-id="301"] img`);'),false,'Spoiled album image loaded before a gesture');
       await script('document.querySelector(`.collage-tile[data-message-id="300"] .collage-open`).focus();');await keys('\uE004','\uE004','\uE004');
       assert.equal(await script('return document.activeElement?.matches(".collage-open") && document.activeElement.closest(".collage-tile")?.dataset.messageId;'),'301','Tab order did not follow album message order');
-      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Spoiler gesture opened the wrong member');await click('.photo-modal button');
+      await keys('\uE007');await until(()=>script('return document.querySelector(".photo-modal")?.dataset.photoMessage==="301";'),'Spoiler gesture opened the wrong member');await click('.photo-modal .close-photo');
     }
     if(count===5) {
       await click('.collage-tile[data-message-id="504"] .collage-open');await until(()=>script('return document.querySelector(".media-modal")?.dataset.playbackMessage==="504" && document.querySelector("video")?.duration>1;'),'Album video opened the wrong member');

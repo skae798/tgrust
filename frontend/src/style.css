@@ -77,3 +77,7 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 /* The bottom gap belongs to scroll padding: a second sticky inset clips the last row. */
 .history { padding-bottom:8px; }
 .history-newer { bottom:0; }
+.photo-modal header { flex-wrap:wrap; gap:10px; }
+.photo-modal header strong { min-width:0; overflow-wrap:anywhere; }
+.photo-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; margin-inline-start:auto; }
+.photo-feedback:empty { margin:0; }

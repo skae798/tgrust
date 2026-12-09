@@ -321,6 +321,16 @@ impl MediaStore {
         entries.push_back(entry);
         bytes
     }
+    pub fn preview(&self, owner: &Owner, token: &str) -> Result<Arc<Vec<u8>>> {
+        ensure!(owner.role == Role::Preview, "Нет открытого фото");
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|e| e.token == token && e.owner == *owner && !*e.stopped.borrow())
+            .and_then(|e| e.bytes.clone())
+            .context("Предпросмотр устарел. Откройте фото заново")
+    }
     pub fn clear_role(
         &self,
         account: &str,
