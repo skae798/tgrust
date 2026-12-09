@@ -59,9 +59,9 @@ async function settledHistory() {
   // Focus and virtualized row measurement can still scroll the viewport. Its
   // intended scroll handler closes menus, so open only after layout settles.
   const settled = await command('POST', `/session/${session}/execute/async`, {
-    script: 'const done=arguments[arguments.length-1],v=document.querySelector(".history");let previous="",stable=0,frames=0;function sample(){const next=[v.scrollTop,v.scrollHeight,v.clientHeight,...[...v.querySelectorAll(".message-row")].map(n=>n.getBoundingClientRect().height)].join(",");stable=next===previous?stable+1:0;previous=next;if(stable>=4)done(true);else if(++frames>120)done(false);else requestAnimationFrame(sample);}requestAnimationFrame(sample);', args: [],
+    script: 'const done=arguments[arguments.length-1],v=document.querySelector(".history");let previous="",stable=0,frames=0;function sample(){const next=[v.scrollTop,v.scrollHeight,v.clientHeight,...[...v.querySelectorAll(".message-row")].map(n=>n.getBoundingClientRect().height)].join(",");stable=next===previous?stable+1:0;previous=next;if(stable>=4 && v.dataset.positioning!=="true")done(true);else if(++frames>120)done(false);else requestAnimationFrame(sample);}requestAnimationFrame(sample);', args: [],
   });
-  assert.equal(settled, true, 'Virtual history did not settle before keyboard navigation');
+  assert.equal(settled, true, 'Virtual history did not settle before interaction');
 }
 async function recoverDemo() {
   const previous = await script('return document.querySelector(".sidebar-footer").dataset.connection;');
@@ -83,7 +83,7 @@ try {
     await until(()=>script('return !document.querySelector(".account-bar select").disabled && document.querySelector(".sidebar-footer").textContent.includes("Подключено");'),'Album account did not connect');
     await script('[...document.querySelectorAll(".chat-button")].find(n=>n.querySelector("strong")?.textContent==="Демомедиа").click();');
     await until(()=>script('return !!document.querySelector(".history");'),'Album chat unavailable');
-    await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,onlyBoundary:process.env.TGRUST_TAURI_SCENARIO==='album-tail',onlyPrepend:process.env.TGRUST_TAURI_SCENARIO==='album-prepend'});
+    await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,settledHistory,onlyBoundary:process.env.TGRUST_TAURI_SCENARIO==='album-tail',onlyPrepend:process.env.TGRUST_TAURI_SCENARIO==='album-prepend'});
     console.log(`Album subset passed; artifacts: ${output}`);
   } else {
   await click('.chat-button');
@@ -537,7 +537,7 @@ try {
     if (id === 1) assert.equal(await script('return document.activeElement?.matches(".open-playback") && document.activeElement.closest(".message")?.dataset.messageId==="1" && document.querySelector(".conversation-header h2").textContent==="Демомедиа";'), true, 'Escape lost the playback opener or chat');
     await until(async () => (await fetch(uri)).status === 410, 'Closed playback capability remained readable');
   }
-  await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output});
+  await checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,settledHistory});
   await writeFile(resolve(output, 'result.json'), JSON.stringify({ passed: true, renderedRows: rendered, scenarios: ['startup IPC', 'automatic transport recovery', 'explicit expired-session login', 'fictional QR display/cancel/2FA', 'audio/video/voice decode and seek', 'literal audio metadata and voice waveform keyboard/pointer seek', 'rotated MP4 decoded pixels and portrait geometry', 'binary HTTP ranges and capability revocation', 'whole-file playback fallback', '2–10 item photo/video collages, keyboard, spoiler and item save', 'partial album read boundary and append/prepend anchors', 'narrow login/account navigation', 'account switch', 'history virtualization', 'text send', 'message menu keyboard', 'pin/unpin IPC', 'emoji reaction add/remove', 'reply draft/send', 'cancel/confirm deletion', 'Unicode formatting', 'concealed spoiler DOM', 'safe demo link IPC', 'formatted edit/cancel', 'forward/cancel IPC', 'forwarded formatting and concealed spoilers', 'forward draft isolation at 390px', 'draft isolation', 'literal untrusted text', 'binary photo protocol', 'scoped avatars and inline/chat thumbnails', 'image revocation on reconnect', ...(process.env.GDK_BACKEND === 'x11' ? ['native save picker', 'immutable file upload/save after reconnect', 'attachment drafts', 'photo-only upload/preview', 'two-file album', 'album reorder', 'narrow attachment draft'] : []), 'narrow layout', 'forum topic navigation and management', 'unread boundary and forward paging', 'native focus loss/restoration', 'manual unread marker', 'confirmed read all', 'explicit latest jump'] }, null, 2));
   console.log(`Tauri demo smoke passed; artifacts: ${output}`);
   }

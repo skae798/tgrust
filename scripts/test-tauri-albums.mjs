@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-export async function checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,onlyBoundary=false,onlyPrepend=false}) {
+export async function checkAlbums({script,click,until,screenshot,keys,command,session,frame,nativePicker,output,settledHistory,onlyBoundary=false,onlyPrepend=false}) {
   if(!onlyPrepend) {
   await script('window.__albumsReady=false;window.__TAURI_INTERNALS__.invoke("execute",{request:{kind:"demo_albums",account:"demo-work",latest:false},connection:document.querySelector(".sidebar-footer").dataset.connection}).then(()=>window.__albumsReady=true);');
   await until(()=>script('return window.__albumsReady;'),'Album fixtures unavailable');
@@ -33,8 +33,16 @@ export async function checkAlbums({script,click,until,screenshot,keys,command,se
   await command('POST',`/session/${session}/window/rect`,{width:340,height:760});
   async function seekAlbum(count) {
     const album=(9000000000000000000n+BigInt(count)).toString();
+    // Completing the last page can still restore its anchor after model arrival.
+    await settledHistory();
+    const beforeSeek=await script('const v=document.querySelector(".history");return {scroll:v.scrollTop,positioning:v.dataset.positioning,count:v.dataset.loadedCount,through:v.dataset.historyThrough};');
     await script('document.querySelector(".history").scrollTop=0;');
-    await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);if(n){n.scrollIntoView({block:"center"});return true;}document.querySelector(".history").scrollTop+=250;return false;',[album]),`Album ${count} unavailable`);
+    try {
+      await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);if(n){n.scrollIntoView({block:"center"});return true;}document.querySelector(".history").scrollTop+=250;return false;',[album]),`Album ${count} unavailable`);
+    } catch(error) {
+      const after=await script('const v=document.querySelector(".history");return {scroll:v.scrollTop,max:v.scrollHeight-v.clientHeight,positioning:v.dataset.positioning,count:v.dataset.loadedCount,through:v.dataset.historyThrough,rows:[...v.querySelectorAll(".message-row")].map(n=>n.dataset.rowKey)};');
+      throw new Error(`${error.message}; history=${JSON.stringify({before:beforeSeek,after})}`,{cause:error});
+    }
     await until(()=>script('const n=document.querySelector(`[data-album="${arguments[0]}"]`);return n?.querySelectorAll(".collage-tile").length===arguments[1];',[album,count]),`Album ${count} incomplete`);
     return album;
   }
