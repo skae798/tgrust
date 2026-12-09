@@ -135,6 +135,7 @@ jobs:
             target/debug/tgrust-tauri
             /tmp/tgrust-tauri-ui.*/*.png
             /tmp/tgrust-tauri-ui.*/result.json
+            /tmp/tgrust-tauri-ui.*/failure.json
             /tmp/tgrust-tauri-ui.*/webdriver.log
           retention-days: 7
 

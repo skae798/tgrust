@@ -98,7 +98,7 @@ export interface View {
   error: string;
   hasCredentials: boolean;
   commonReactions: string[];
-  photo: { token: string; name: string } | null;
+  photo: { token: string; name: string; account: string; chat: string; message: number } | null;
   photoLoading: boolean;
   forward: ForwardDraft | null;
 }
@@ -205,7 +205,7 @@ export class Client {
       if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
     }, delay);
   }
-  dispose() { this.images.dispose(); this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
+  dispose() { this.closePhoto(); this.images.dispose(); this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
   async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {
@@ -480,6 +480,8 @@ export class Client {
         const current = history.messages.get(playing.message.id);
         if (!current || current.ephemeral || current.playback !== playing.message.playback) this.player.close();
       }
+      const photo=this.value.photo;
+      if(photo?.account===account && photo.chat===chat){const current=history.messages.get(photo.message);if(!current || current.ephemeral || !current.photo)this.closePhoto();}
       for (const [id, changes] of history.changes) {
         const current = history.messages.get(id);
         if (current && !history.deleted.has(id)) history.messages.set(id, overlay(current, changes, actionVersion));
@@ -585,17 +587,18 @@ export class Client {
   async preview(message: Message) {
     this.player.close();
     const { account, chat } = this.value;
+    const history=this.history(account,chat);
+    const known=history.messages.get(message.id);
+    const state=this.value.accountStates.get(account), connection=state?.connection, realm=state?.realm;
     const generation = ++this.previewGeneration;
+    const current=()=>!this.disposed && generation===this.previewGeneration && this.value.account===account && this.value.chat===chat && this.value.accountStates.get(account)?.connection===connection && this.value.accountStates.get(account)?.realm===realm && !state?.failed && this.value.histories.get(scope(account,chat))===history && !history.deleted.has(message.id) && (!known || (!!history.messages.get(message.id)?.photo && !history.messages.get(message.id)?.ephemeral && history.messages.get(message.id)?.thumbnail===known.thumbnail));
     this.value.photoLoading = true; this.notify();
     try {
       const response = await this.call({ kind: 'preview', account, chat, message: message.id });
       if (response.kind !== 'preview') throw new Error('Некорректный ответ предпросмотра');
-      if (generation === this.previewGeneration && this.value.account === account && this.value.chat === chat) {
-        this.value.photo = { token: response.token, name: message.attachment ?? 'Фото' };
-      }
-    } catch (error) {
-      if (generation === this.previewGeneration && this.value.account === account && this.value.chat === chat) this.history(account, chat).error = String(error);
-    } finally { if (generation === this.previewGeneration) this.value.photoLoading = false; this.notify(); }
+      if (current()) this.value.photo = { token: response.token, name: message.attachment ?? 'Фото', account, chat, message:message.id };
+    } catch (error) { if(current()) history.error=String(error); }
+    finally { if(generation===this.previewGeneration)this.value.photoLoading=false;this.notify(); }
   }
   async play(message: Message, whole = false) { this.closePhoto(); await this.player.open(message, whole); }
   replyTo(message: Message | null) {
@@ -692,6 +695,7 @@ export class Client {
       if (!this.owns(account, chat, history)) return false;
       if (response.kind !== 'deleted' || response.account !== account || response.chat !== chat || response.message !== id) throw new Error('Некорректный ответ удаления');
       if (this.value.playback?.account === account && this.value.playback?.chat === chat && this.value.playback.message.id === id) this.player.close();
+      if (this.value.photo?.account===account && this.value.photo.chat===chat && this.value.photo.message===id)this.closePhoto();
       history.deleted.add(id); history.messages.delete(id); history.changes.delete(id);
       if (history.reply?.id === id) { history.reply = null; history.replyVersion++; }
       return true;

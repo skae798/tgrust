@@ -270,7 +270,7 @@
   <dialog use:dialog class="modal" aria-labelledby="credentials-title" on:cancel={() => { credentialsOpen = false; apiHash = ''; }}><h2 id="credentials-title">Ключи приложения Telegram</h2><p>Используйте собственную пару с my.telegram.org. Она хранится локально с правами 0600.</p><form on:submit|preventDefault={saveCredentials}><label for="api-id">API ID</label><input id="api-id" bind:value={apiId} inputmode="numeric" pattern="[0-9]+" required /><label for="api-hash">API hash</label><input id="api-hash" type="password" bind:value={apiHash} autocomplete="off" required minlength="32" maxlength="32" /><div class="dialog-actions"><button type="button" on:click={() => { credentialsOpen = false; apiHash = ''; }}>Отмена</button><button class="primary" disabled={working}>Сохранить</button></div></form></dialog>
 {/if}
 {#if photo}
-  <dialog use:dialog class="modal photo-modal" aria-label={photoName} on:cancel={() => client.closePhoto()}><header><strong>{photoName}</strong><button on:click={() => client.closePhoto()} aria-label="Закрыть фото">×</button></header><img src={photo} alt={photoName} on:error={() => notice('Предпросмотр устарел. Откройте фото заново.')} /></dialog>
+  <dialog use:dialog class="modal photo-modal" data-photo-message={$view.photo?.message} aria-label={photoName} on:cancel={() => client.closePhoto()}><header><strong>{photoName}</strong><button on:click={() => client.closePhoto()} aria-label="Закрыть фото">×</button></header><img src={photo} alt={photoName} on:error={() => notice('Предпросмотр устарел. Откройте фото заново.')} /></dialog>
 {/if}
 
 {#if $view.playback}

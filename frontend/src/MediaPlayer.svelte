@@ -18,7 +18,7 @@
   function dialog(node: HTMLDialogElement) { const previous = document.activeElement as HTMLElement | null; node.showModal(); return { destroy() { node.close(); if (previous?.isConnected) previous.focus(); } }; }
   onDestroy(() => { if (element) { element.pause(); element.removeAttribute('src'); element.load(); } });
 </script>
-<dialog use:dialog class="modal media-modal" data-source-mode={view.source ? view.source.streaming ? 'stream' : 'file' : 'loading'} aria-labelledby="media-title" on:cancel={close}>
+<dialog use:dialog class="modal media-modal" data-playback-message={view.message.id} data-source-mode={view.source ? view.source.streaming ? 'stream' : 'file' : 'loading'} aria-labelledby="media-title" on:cancel={close}>
   <header><h2 id="media-title">{mediaTitle(view.message)}</h2><button class="close-playback" aria-label="Закрыть плеер" on:click={close}>×</button></header>
   {#if view.message.audio?.performer}<p class="audio-performer" dir="auto">{view.message.audio.performer}</p>{/if}
   {#if view.loading}<p role="status">Подготовка медиа…</p>{#if view.progress && view.progress.total > 0}<progress max={view.progress.total} value={view.progress.received} aria-label="Загрузка медиа"></progress>{/if}{/if}

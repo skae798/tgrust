@@ -10,7 +10,7 @@ import type { Message } from './generated/Message';
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 // Drain the transport codec and follow-up command continuations without advancing timers.
 async function microtasks() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
-const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, avatar: null, thumbnail: null, playback: null, audio: null, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
+const message = (id: number, text = `message ${id}`): Message => ({ id, text, summary: text, spans: [], links: [], sender: 'Synthetic', timestamp: 1, outgoing: false, attachment: null, photo: false, dimensions: null, avatar: null, thumbnail: null, playback: null, audio: null, spoiler: false, ephemeral: false, reply_to: null, edited: false, pinned: false, forwarded: false, reactions: [], can_edit: false, can_delete: false, can_reply: true, can_forward: true, topic: null, album: null });
 const page = (chat: string, ids: number[], older = false): Extract<Response, { kind: 'history_window' }> => ({ kind: 'history_window', account: 'demo', chat: target(chat), messages: ids.map((id) => message(id)), has_older: older, has_newer: false, anchor: null, read: { revision: '1', cursor: 0, unread: 0, marked: false }, topic_state: null });
 class ManualScheduler implements Scheduler {
   next = 0;
@@ -821,4 +821,31 @@ it('releases a late media capability after disposing the client without reopenin
   const token='a'.repeat(48); const nonce=request.kind==='prepare_playback'?request.request:'';
   pending[0].result.resolve({kind:'playback',account:'demo',chat:target('1'),message:1,request:nonce,playback:{streaming:true,token,url:`http://127.0.0.1:32222/play/${token}`,kind:'audio',mime:'audio/wav',size:32}}); await playing;
   expect(client.value.playback).toBe(null); expect(pending[3].request.kind).toBe('release_playback'); pending[3].result.resolve({kind:'done'});
+});
+
+it('binds each album photo to its own message and rejects an older member response', async()=>{
+  const {client,pending}=setup();client.value.chat='1';
+  const first=client.preview({...message(1),photo:true,attachment:'one.png'});
+  const second=client.preview({...message(2),photo:true,attachment:'two.png'});
+  pending[1].result.resolve({kind:'preview',token:'second'});await second;
+  pending[0].result.resolve({kind:'preview',token:'first'});await first;
+  expect(client.value.photo).toMatchObject({message:2,account:'demo',chat:'1',name:'two.png',token:'second'});
+});
+it('discards photo results after deletion, connection or authorization changes and disposal',async()=>{
+  for(const action of ['deleted','connection','realm','dispose']) {
+    const {client,pending}=setup();client.value.chat='1';
+    client.value.accountStates.set('demo',{chats:[],step:'authorized',connection:'1',realm:0,failed:false,reconnecting:false});
+    const photo=client.preview({...message(1),photo:true});
+    if(action==='deleted')client.history('demo','1').deleted.add(1);
+    if(action==='connection')client.value.accountStates.get('demo')!.connection='2';
+    if(action==='realm')client.value.accountStates.get('demo')!.realm++;
+    if(action==='dispose')client.dispose();
+    pending[0].result.resolve({kind:'preview',token:'obsolete'});await photo;
+    expect(client.value.photo).toBeNull();expect(client.value.photoLoading).toBe(false);
+  }
+});
+it('closes an album photo when a refreshed model removes its item',async()=>{
+  const {client,pending}=setup();client.value.chat='1';
+  const photo=client.preview({...message(1),photo:true});pending[0].result.resolve({kind:'preview',token:'current'});await photo;
+  const refresh=client.load('demo','1');pending[1].result.resolve(page('1',[]));await refresh;expect(client.value.photo).toBeNull();
 });

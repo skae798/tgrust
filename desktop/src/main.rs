@@ -40,6 +40,7 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
         Request::OpenLink { uri } => links::open(uri, state.demo).await,
         Request::DemoDisconnect { account } => state.demo_disconnect(&account).await,
         Request::DemoExpire { account } => state.demo_expire(&account).await,
+        Request::DemoAlbums { account, latest } => state.demo_albums(&account, latest).await,
         Request::DemoMedia { account } => state.demo_media(&account).await,
         Request::DemoUnread { account } => state.demo_unread(&account).await,
         Request::Connect { account } => state.connect(&account).await,

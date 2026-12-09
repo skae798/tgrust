@@ -15,6 +15,7 @@ use crate::api::{self, CoreEvent};
 use crate::media::MediaStore;
 
 mod actions;
+mod albums;
 mod connections;
 mod images;
 mod playback;
