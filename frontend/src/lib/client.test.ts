@@ -287,7 +287,7 @@ describe('formatted drafts and acknowledged edits', () => {
 
 
 const connection = (id: string, step: 'authorized' | 'phone' = 'authorized'): Response => ({ kind: 'connection', account: 'demo', connection: id, step });
-const chatsResponse: Response = { kind: 'chats', account: 'demo', chats: [{ id: '1', title: 'Synthetic', preview: '', avatar: null, thumbnail: null, unread: 0, unread_mark: false, last_message_id: 0, archived: false, can_write: true, forum: false, pinned: false }] };
+const chatsResponse: Response = { kind: 'dialogs', account: 'demo', snapshot:{revision:'1',folders:[],folder_error:null,chats: [{ id: '1', title: 'Synthetic', preview: '', avatar: null, thumbnail: null, unread: 0, unread_mark: false, last_message_id: 0, archived: false, can_write: true, forum: false, pinned: false, muted:false,saved_messages:false,last_activity:1,chat_kind:'group',read_revision:'0' }] } };
 const failure = (id: string) => ({ account: 'demo', connection: id, failed: true, reconnecting: false, revision: '0', error: 'synthetic disconnect' });
 
 describe('connection generations and bounded automatic retries', () => {
@@ -415,8 +415,8 @@ describe('independent pin/reaction acknowledgements', () => {
 
 async function forwardSetup() {
   const env = setup(); const opening = env.client.connect('demo'); env.pending[0].result.resolve(connection('1')); await microtasks();
-  const base = chatsResponse.kind === 'chats' ? chatsResponse.chats[0] : (() => { throw new Error(); })();
-  env.pending[1].result.resolve({ kind: 'chats', account: 'demo', chats: [base, { ...base, id: '2' }, { ...base, id: '3' }, { ...base, id: '4', can_write: false }, { ...base, id: '5', forum: true }] }); await opening;
+  const base = chatsResponse.kind === 'dialogs' ? chatsResponse.snapshot.chats[0] : (() => { throw new Error(); })();
+  env.pending[1].result.resolve({ kind: 'dialogs', account: 'demo', snapshot:{revision:'1',folders:[],folder_error:null,chats: [base, { ...base, id: '2' }, { ...base, id: '3' }, { ...base, id: '4', can_write: false }, { ...base, id: '5', forum: true }] } }); await opening;
   env.pending.length = 0; env.client.value.chat = '1'; env.client.history('demo', '1').messages.set(10, message(10, 'source'));
   const choose = (destination = '2') => { env.client.beginForward(message(10, 'source')); env.client.value.forward!.destination = destination; };
   return { ...env, choose };
@@ -808,14 +808,14 @@ it('refreshes QR grids with one timer and accepts a direct authorized QR result 
   const latePoll = clock.fire();
   pending[0].result.resolve({ kind: 'connection', account: 'demo', connection: '1', step: 'authorized' }); await microtasks();
   pending[3].result.resolve({ kind: 'qr', account: 'demo', attempt, code: qrCode() }); await latePoll;
-  pending[4].result.resolve({ kind: 'chats', account: 'demo', chats: [] }); await login;
+  pending[4].result.resolve({kind:'dialogs',account:'demo',snapshot:{revision:'1',folders:[],folder_error:null,chats:[]}}); await login;
   expect(client.value.qr).toBe(null); expect(client.value.accountStates.get('demo')?.step).toBe('authorized'); expect(clock.jobs.size).toBe(0);
 });
 
 it('releases a late media capability after disposing the client without reopening its UI', async () => {
   const {client,pending}=setup(); const connected=client.connect('demo');
   pending[0].result.resolve({kind:'connection',account:'demo',connection:'1',step:'authorized'}); await microtasks();
-  pending[1].result.resolve({kind:'chats',account:'demo',chats:[]}); await connected; pending.length=0;
+  pending[1].result.resolve({kind:'dialogs',account:'demo',snapshot:{revision:'1',folders:[],folder_error:null,chats:[]}}); await connected; pending.length=0;
   client.value.chat='1'; const playing=client.play({...message(1),attachment:'fictional.wav',playback:'audio'}); const request=pending[0].request;
   expect(request.kind).toBe('prepare_playback'); client.dispose(); pending[2].result.resolve({kind:'done'}); await microtasks();
   const token='a'.repeat(48); const nonce=request.kind==='prepare_playback'?request.request:'';

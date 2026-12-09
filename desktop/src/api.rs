@@ -244,6 +244,86 @@ pub struct Chat {
     pub can_write: bool,
     pub forum: bool,
     pub pinned: bool,
+    pub muted: bool,
+    pub saved_messages: bool,
+    pub last_activity: f64,
+    pub chat_kind: ChatKind,
+    pub read_revision: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum ChatKind {
+    Contact,
+    User,
+    Group,
+    Broadcast,
+    Bot,
+}
+impl From<tgrust::model::ChatKind> for ChatKind {
+    fn from(kind: tgrust::model::ChatKind) -> Self {
+        use tgrust::model::ChatKind as K;
+        match kind {
+            K::Contact => Self::Contact,
+            K::User => Self::User,
+            K::Group => Self::Group,
+            K::Broadcast => Self::Broadcast,
+            K::Bot => Self::Bot,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct ChatFolder {
+    pub id: i32,
+    pub title: String,
+    pub pinned: Vec<String>,
+    pub included: Vec<String>,
+    pub excluded: Vec<String>,
+    pub kinds: Vec<ChatKind>,
+    pub exclude_muted: bool,
+    pub exclude_read: bool,
+    pub exclude_archived: bool,
+}
+impl From<tgrust::model::ChatFolder> for ChatFolder {
+    fn from(folder: tgrust::model::ChatFolder) -> Self {
+        Self {
+            id: folder.id,
+            title: folder.title,
+            pinned: folder.pinned.into_iter().map(|id| id.to_string()).collect(),
+            included: folder
+                .included
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect(),
+            excluded: folder
+                .excluded
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect(),
+            kinds: folder.kinds.into_iter().map(Into::into).collect(),
+            exclude_muted: folder.exclude_muted,
+            exclude_read: folder.exclude_read,
+            exclude_archived: folder.exclude_archived,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum DialogChange {
+    Pinned { pinned: bool, folder: Option<i32> },
+    Muted { muted: bool },
+    Archived { archived: bool },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct DialogSnapshot {
+    pub revision: String,
+    pub chats: Vec<Chat>,
+    pub folders: Option<Vec<ChatFolder>>,
+    pub folder_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
@@ -484,6 +564,11 @@ impl From<tgrust::model::Chat> for Chat {
             can_write: chat.can_write,
             forum: chat.forum,
             pinned: chat.pinned,
+            muted: chat.muted,
+            saved_messages: chat.saved_messages,
+            last_activity: chat.last_activity as f64,
+            chat_kind: chat.kind.into(),
+            read_revision: "0".into(),
         }
     }
 }
@@ -537,6 +622,18 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    Dialogs {
+        account: String,
+    },
+    WriteDialog {
+        account: String,
+        dialog: String,
+        change: DialogChange,
+    },
+    DemoDialogs {
+        account: String,
+        replaced: bool,
+    },
     ResolveReply {
         account: String,
         chat: Conversation,
@@ -742,6 +839,7 @@ impl Request {
         matches!(
             self,
             Self::DemoDisconnect { .. }
+                | Self::DemoDialogs { .. }
                 | Self::DemoReplies { .. }
                 | Self::DemoExpire { .. }
                 | Self::DemoAlbums { .. }
@@ -776,7 +874,10 @@ impl Request {
             | Self::CancelPlayback { .. }
             | Self::ReleasePlayback { .. }
             | Self::PlaybackStatus { .. } => None,
-            Self::ResolveReply { account, .. }
+            Self::Dialogs { account }
+            | Self::WriteDialog { account, .. }
+            | Self::DemoDialogs { account, .. }
+            | Self::ResolveReply { account, .. }
             | Self::DemoReplies { account, .. }
             | Self::PreparePlayback { account, .. }
             | Self::QrLogin { account, .. }
@@ -816,6 +917,16 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Dialogs {
+        account: String,
+        snapshot: DialogSnapshot,
+    },
+    DialogChanged {
+        account: String,
+        dialog: String,
+        change: DialogChange,
+        snapshot: DialogSnapshot,
+    },
     ReplyTarget {
         account: String,
         source: Conversation,
@@ -999,6 +1110,7 @@ mod tests {
     #[test]
     fn fixture_commands_are_classified_before_connection_or_account_access() {
         for kind in [
+            "demo_dialogs",
             "demo_replies",
             "demo_disconnect",
             "demo_expire",
