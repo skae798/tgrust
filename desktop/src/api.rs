@@ -236,6 +236,102 @@ pub struct ProfileDetails {
     pub last_name: String,
     pub about: String,
 }
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum PrivacyKey {
+    PhoneNumber,
+    AddedByPhone,
+    LastSeen,
+    ProfilePhoto,
+}
+impl PrivacyKey {
+    pub const ALL: [Self; 4] = [
+        Self::PhoneNumber,
+        Self::AddedByPhone,
+        Self::LastSeen,
+        Self::ProfilePhoto,
+    ];
+    pub fn index(self) -> usize {
+        match self {
+            Self::PhoneNumber => 0,
+            Self::AddedByPhone => 1,
+            Self::LastSeen => 2,
+            Self::ProfilePhoto => 3,
+        }
+    }
+}
+impl From<PrivacyKey> for tgrust::model::PrivacyKey {
+    fn from(value: PrivacyKey) -> Self {
+        match value {
+            PrivacyKey::PhoneNumber => Self::PhoneNumber,
+            PrivacyKey::AddedByPhone => Self::AddedByPhone,
+            PrivacyKey::LastSeen => Self::LastSeen,
+            PrivacyKey::ProfilePhoto => Self::ProfilePhoto,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum PrivacyAudience {
+    Everyone,
+    Contacts,
+    Nobody,
+}
+impl From<PrivacyAudience> for tgrust::model::PrivacyAudience {
+    fn from(value: PrivacyAudience) -> Self {
+        match value {
+            PrivacyAudience::Everyone => Self::Everyone,
+            PrivacyAudience::Contacts => Self::Contacts,
+            PrivacyAudience::Nobody => Self::Nobody,
+        }
+    }
+}
+impl From<tgrust::model::PrivacyAudience> for PrivacyAudience {
+    fn from(value: tgrust::model::PrivacyAudience) -> Self {
+        match value {
+            tgrust::model::PrivacyAudience::Everyone => Self::Everyone,
+            tgrust::model::PrivacyAudience::Contacts => Self::Contacts,
+            tgrust::model::PrivacyAudience::Nobody => Self::Nobody,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct PrivacySetting {
+    pub audience: Option<PrivacyAudience>,
+    pub exception_rules: u32,
+    pub editable: bool,
+}
+impl From<&tgrust::model::PrivacySetting> for PrivacySetting {
+    fn from(value: &tgrust::model::PrivacySetting) -> Self {
+        Self {
+            audience: value.audience.map(Into::into),
+            exception_rules: value.exception_rules.try_into().unwrap_or(u32::MAX),
+            editable: value.editable,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum PrivacyStatus {
+    Saved,
+    Conflict,
+    DifferentAudience,
+    ExceptionsChanged,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum PrivacyDemoChange {
+    Conflict,
+    ExceptionsChanged,
+    DifferentAudience,
+    ReadFailure,
+}
 impl From<tgrust::model::ProfileDetails> for ProfileDetails {
     fn from(value: tgrust::model::ProfileDetails) -> Self {
         Self {
@@ -816,6 +912,30 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    DemoPrivacy {
+        account: String,
+        key: PrivacyKey,
+        change: PrivacyDemoChange,
+    },
+    GetPrivacy {
+        account: String,
+        scope: String,
+        request: String,
+        key: PrivacyKey,
+        refresh: bool,
+    },
+    SetPrivacy {
+        account: String,
+        scope: String,
+        request: String,
+        key: PrivacyKey,
+        audience: PrivacyAudience,
+    },
+    CancelPrivacy {
+        account: String,
+        scope: String,
+        request: String,
+    },
     GetOwnProfile {
         account: String,
         scope: String,
@@ -1176,7 +1296,8 @@ impl Request {
     pub fn is_demo_only(&self) -> bool {
         matches!(
             self,
-            Self::DemoDisconnect { .. }
+            Self::DemoPrivacy { .. }
+                | Self::DemoDisconnect { .. }
                 | Self::DemoChooseOwnPhoto { .. }
                 | Self::DemoOwnProfile { .. }
                 | Self::DemoProfiles { .. }
@@ -1203,6 +1324,7 @@ impl Request {
                 | Self::CancelProfile { .. }
                 | Self::CancelOwnProfile { .. }
                 | Self::CancelOwnPhoto { .. }
+                | Self::CancelPrivacy { .. }
                 | Self::CancelBlocked { .. }
                 | Self::CancelPlayback { .. }
                 | Self::ReleasePlayback { .. }
@@ -1224,6 +1346,10 @@ impl Request {
             | Self::ReleasePlayback { .. }
             | Self::PlaybackStatus { .. } => None,
             Self::GetOwnProfile { account, .. }
+            | Self::DemoPrivacy { account, .. }
+            | Self::GetPrivacy { account, .. }
+            | Self::SetPrivacy { account, .. }
+            | Self::CancelPrivacy { account, .. }
             | Self::DemoChooseOwnPhoto { account, .. }
             | Self::DemoOwnProfile { account, .. }
             | Self::ChooseOwnPhoto { account, .. }
@@ -1291,6 +1417,21 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Privacy {
+        account: String,
+        scope: String,
+        request: String,
+        key: PrivacyKey,
+        setting: PrivacySetting,
+    },
+    PrivacySaved {
+        account: String,
+        scope: String,
+        request: String,
+        key: PrivacyKey,
+        setting: PrivacySetting,
+        status: PrivacyStatus,
+    },
     OwnProfile {
         account: String,
         scope: String,
@@ -1578,6 +1719,12 @@ mod tests {
             .unwrap();
             assert!(request.is_demo_only(), "{kind}");
         }
+        let privacy: Request = serde_json::from_value(serde_json::json!({
+            "kind":"demo_privacy","account":"fictional","key":"phone_number","change":"conflict"
+        }))
+        .unwrap();
+        assert!(privacy.is_demo_only());
+        assert_eq!(privacy.connection_account(), Some("fictional"));
         assert!(!Request::Startup.is_demo_only());
         assert!(
             !Request::Connect {
