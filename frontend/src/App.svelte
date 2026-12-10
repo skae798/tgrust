@@ -13,6 +13,7 @@
   import SearchDialog from './MessageSearch.svelte';
   import ContactsDialog from './Contacts.svelte';
   import ProfileDialog from './Profiles.svelte';
+  import OwnProfileDialog from './OwnProfile.svelte';
   import {visibleDialogs,folderContains} from './lib/dialogs';
   import type {Chat} from './lib/generated/Chat';
   import type {DialogChange} from './lib/generated/DialogChange';
@@ -155,7 +156,7 @@
     finally { working = false; }
   }
   function keydown(event: KeyboardEvent) {
-    if($view.profiles)return;
+    if($view.profiles || $view.ownProfile)return;
     if($view.contacts){if(event.key==='Escape'){event.preventDefault();client.contacts.close();}return;}
     if($view.search){if(event.key==='Escape'){event.preventDefault();client.messageSearch.close();}return;}
     if((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='f' && !document.querySelector('dialog[open]') && step==='authorized'){
@@ -227,7 +228,7 @@
     </div>
     {#if accountsView && step && step !== 'authorized'}<button class="resume-login" on:click={() => accountsView = false}>Продолжить вход</button>{/if}
     <div class="search-box"><span aria-hidden="true">⌕</span><input bind:this={search} bind:value={query} type="search" placeholder="Поиск чатов" aria-label="Поиск чатов" /></div>
-    <div class="account-actions"><button class="own-profile-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>void client.openProfile({kind:'own'})}>Мой профиль</button><button class="blocked-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>void client.openProfile(null)}>Заблокированные</button></div>
+    <div class="account-actions"><button class="own-profile-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>void client.openOwnProfile()}>Мой профиль</button><button class="blocked-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>void client.openProfile(null)}>Заблокированные</button></div>
     <button class="contacts-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>void client.openContacts()}>Контакты</button>
     <button class="message-search-open" disabled={step!=='authorized' || $view.connecting || !!accountState?.failed} on:click={()=>client.openMessageSearch()}>Поиск по сообщениям</button>
     <nav class="chat-tabs" aria-label="Список чатов"><button class:active={!archive} aria-pressed={!archive} on:click={() => client.archiveView($view.account,false)}>{folder?.title ?? 'Все чаты'}</button><button class:active={archive} aria-pressed={archive} on:click={() => client.archiveView($view.account,true)}>Архив</button></nav>
@@ -345,4 +346,6 @@
 
 {#if $view.contacts}<ContactsDialog manager={client.contacts} state={$view.contacts} images={client.images} />{/if}
 
-{#if $view.profiles}{#key $view.profiles}<ProfileDialog manager={client.profiles} state={$view.profiles} images={client.images} />{/key}{/if}
+{#if $view.profiles}{#key JSON.stringify([$view.profiles.account,$view.profiles.connection,$view.profiles.realm,$view.profiles.scope,$view.profiles.request])}<ProfileDialog manager={client.profiles} state={$view.profiles} images={client.images} />{/key}{/if}
+
+{#if $view.ownProfile}{#key JSON.stringify([$view.ownProfile.account,$view.ownProfile.connection,$view.ownProfile.realm,$view.ownProfile.scope,$view.ownProfile.request])}<OwnProfileDialog manager={client.ownEditor} state={$view.ownProfile} images={client.images} demo={$view.demo} />{/key}{/if}

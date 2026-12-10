@@ -231,6 +231,72 @@ pub struct Account {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct ProfileDetails {
+    pub first_name: String,
+    pub last_name: String,
+    pub about: String,
+}
+impl From<tgrust::model::ProfileDetails> for ProfileDetails {
+    fn from(value: tgrust::model::ProfileDetails) -> Self {
+        Self {
+            first_name: value.first_name,
+            last_name: value.last_name,
+            about: value.about,
+        }
+    }
+}
+impl From<ProfileDetails> for tgrust::model::ProfileDetails {
+    fn from(value: ProfileDetails) -> Self {
+        Self {
+            first_name: value.first_name,
+            last_name: value.last_name,
+            about: value.about,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct OwnProfile {
+    pub id: String,
+    pub details: ProfileDetails,
+    pub username: String,
+    pub avatar: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum OwnProfileChange {
+    Details { details: ProfileDetails },
+    Username { username: String },
+}
+impl From<OwnProfileChange> for tgrust::model::ProfileEdit {
+    fn from(value: OwnProfileChange) -> Self {
+        match value {
+            OwnProfileChange::Details { details } => Self::Details(details.into()),
+            OwnProfileChange::Username { username } => Self::Username(username),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum OwnProfileStatus {
+    Saved,
+    Conflict,
+    Confirmed,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum OwnDemoChange {
+    Details,
+    Username,
+    Photo,
+    Confirmed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
 pub struct Chat {
     pub id: String,
     pub title: String,
@@ -566,6 +632,9 @@ pub struct Message {
     pub sender: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub self_authored: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub sender_peer: Option<String>,
     pub text: String,
     pub summary: String,
@@ -624,6 +693,7 @@ impl From<tgrust::model::Message> for Message {
                 .filter(|id| *id > 0)
                 .map(|id| id.to_string()),
             sender: message.sender,
+            self_authored: Some(message.self_authored),
             text: message.text,
             summary,
             spans,
@@ -746,6 +816,54 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    GetOwnProfile {
+        account: String,
+        scope: String,
+        request: String,
+        #[serde(default)]
+        refresh: bool,
+    },
+    DemoChooseOwnPhoto {
+        account: String,
+        scope: String,
+        request: String,
+    },
+    DemoOwnProfile {
+        account: String,
+        change: OwnDemoChange,
+    },
+    CancelOwnProfile {
+        account: String,
+        scope: String,
+        request: String,
+    },
+    EditOwnProfile {
+        account: String,
+        scope: String,
+        request: String,
+        change: OwnProfileChange,
+        keep_details: bool,
+        keep_username: bool,
+    },
+    ChooseOwnPhoto {
+        account: String,
+        scope: String,
+        request: String,
+    },
+    CancelOwnPhoto {
+        account: String,
+        scope: String,
+        request: String,
+        reference: String,
+    },
+    SaveOwnPhoto {
+        account: String,
+        scope: String,
+        request: String,
+        reference: String,
+        keep_details: bool,
+        keep_username: bool,
+    },
     GetBlocked {
         account: String,
         scope: String,
@@ -1059,6 +1177,8 @@ impl Request {
         matches!(
             self,
             Self::DemoDisconnect { .. }
+                | Self::DemoChooseOwnPhoto { .. }
+                | Self::DemoOwnProfile { .. }
                 | Self::DemoProfiles { .. }
                 | Self::DemoContacts { .. }
                 | Self::DemoSearch { .. }
@@ -1081,6 +1201,8 @@ impl Request {
                 | Self::CancelSearch { .. }
                 | Self::CancelContacts { .. }
                 | Self::CancelProfile { .. }
+                | Self::CancelOwnProfile { .. }
+                | Self::CancelOwnPhoto { .. }
                 | Self::CancelBlocked { .. }
                 | Self::CancelPlayback { .. }
                 | Self::ReleasePlayback { .. }
@@ -1101,7 +1223,15 @@ impl Request {
             | Self::CancelPlayback { .. }
             | Self::ReleasePlayback { .. }
             | Self::PlaybackStatus { .. } => None,
-            Self::GetBlocked { account, .. }
+            Self::GetOwnProfile { account, .. }
+            | Self::DemoChooseOwnPhoto { account, .. }
+            | Self::DemoOwnProfile { account, .. }
+            | Self::ChooseOwnPhoto { account, .. }
+            | Self::CancelOwnPhoto { account, .. }
+            | Self::SaveOwnPhoto { account, .. }
+            | Self::CancelOwnProfile { account, .. }
+            | Self::EditOwnProfile { account, .. }
+            | Self::GetBlocked { account, .. }
             | Self::CancelBlocked { account, .. }
             | Self::SetBlocked { account, .. }
             | Self::UnblockPeer { account, .. }
@@ -1161,6 +1291,30 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    OwnProfile {
+        account: String,
+        scope: String,
+        request: String,
+        profile: OwnProfile,
+        identity_saved: bool,
+        revision: String,
+    },
+    OwnProfileSaved {
+        account: String,
+        scope: String,
+        request: String,
+        profile: OwnProfile,
+        status: OwnProfileStatus,
+        identity_saved: bool,
+        revision: String,
+        unchanged: bool,
+    },
+    OwnPhoto {
+        account: String,
+        scope: String,
+        request: String,
+        reference: Option<String>,
+    },
     Blocked {
         account: String,
         scope: String,
@@ -1401,6 +1555,8 @@ mod tests {
     #[test]
     fn fixture_commands_are_classified_before_connection_or_account_access() {
         for kind in [
+            "demo_choose_own_photo",
+            "demo_own_profile",
             "demo_profiles",
             "demo_contacts",
             "demo_search",
@@ -1417,6 +1573,7 @@ mod tests {
             let request: Request = serde_json::from_value(serde_json::json!({
                 "kind": kind, "account": "fictional", "latest": false,
                 "replaced": false, "attempt": "fictional",
+                "scope":"0","request":"1","change":"details",
             }))
             .unwrap();
             assert!(request.is_demo_only(), "{kind}");

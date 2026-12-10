@@ -74,6 +74,10 @@ struct Demo {
     blocked: Vec<i64>,
     blocked_revision: u64,
     profile_overrides: HashMap<i64, model::PeerProfile>,
+    own_profile: model::OwnProfile,
+    own_photo: Option<(model::Avatar, Arc<[u8]>)>,
+    own_photo_revision: i64,
+    own_confirmed: bool,
 }
 
 impl Demo {
@@ -115,12 +119,15 @@ pub struct Session {
     tasks: StdMutex<Vec<JoinHandle<()>>>,
     // Same account sends are bounded and retries with the same random_id serialized.
     send: Mutex<()>,
-    actions: Mutex<()>,
+    actions: Arc<Mutex<()>>,
+    own_revision: AtomicU64,
+    own_identity: StdMutex<Option<model::OwnProfile>>,
     dialogs: Mutex<dialogs::Tracking>,
     search: search::Catalog,
     contacts: contacts::Catalog,
     profiles: profiles::Reads,
     blocked_reads: profiles::Reads,
+    own_profiles: profiles::OwnReads,
     qr: qr::Qr,
 }
 
@@ -263,6 +270,12 @@ impl Service {
         if step != LoginStep::Authorized {
             session.contacts.clear();
             session.profiles.clear();
+            session.own_profiles.clear();
+            session
+                .own_identity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             session.blocked_reads.clear();
             self.uploads.clear_account(key);
             self.playback.clear_account(key);
@@ -353,6 +366,10 @@ impl Service {
                             blocked: std::iter::once(12).chain(10001..=10043).collect(),
                             blocked_revision: 0,
                             profile_overrides: HashMap::new(),
+                            own_profile: demo::own_profile(),
+                            own_photo: None,
+                            own_photo_revision: 0,
+                            own_confirmed: false,
                         }))
                     })
                     .clone(),
@@ -379,11 +396,14 @@ impl Service {
             stop: watch::channel(false).0,
             tasks: StdMutex::default(),
             send: Mutex::new(()),
-            actions: Mutex::new(()),
+            actions: Arc::new(Mutex::new(())),
+            own_revision: AtomicU64::new(0),
+            own_identity: StdMutex::default(),
             dialogs: Mutex::default(),
             search: search::Catalog::default(),
             contacts: contacts::Catalog::default(),
             profiles: profiles::Reads::default(),
+            own_profiles: profiles::OwnReads::default(),
             blocked_reads: profiles::Reads::default(),
             qr: qr::Qr::default(),
         }))

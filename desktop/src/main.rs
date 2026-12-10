@@ -39,6 +39,69 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::DemoOwnProfile { account, change } => {
+            state.demo_own_profile(&account, change).await
+        }
+        Request::DemoChooseOwnPhoto {
+            account,
+            scope,
+            request,
+        } => {
+            state
+                .demo_choose_own_photo(&account, &scope, &request)
+                .await
+        }
+        Request::ChooseOwnPhoto {
+            account,
+            scope,
+            request,
+        } => {
+            let preparation = state.begin_own_photo(&account, &scope, &request).await?;
+            let (sender, selected) = tokio::sync::oneshot::channel();
+            app.dialog()
+                .file()
+                .set_title("Выберите фото профиля")
+                .add_filter("JPEG и PNG", &["jpg", "jpeg", "png"])
+                .pick_file(move |file| {
+                    let _ = sender.send((preparation, file));
+                });
+            let (preparation, file) = selected.await.context("Диалог выбора закрыт")?;
+            let path = file
+                .map(|file| {
+                    file.into_path()
+                        .map_err(|_| anyhow::anyhow!("Выберите локальный файл"))
+                })
+                .transpose()?;
+            state.finish_own_photo(preparation, path).await
+        }
+        Request::CancelOwnPhoto {
+            account,
+            scope,
+            request,
+            reference,
+        } => {
+            state
+                .cancel_own_photo(&account, (&scope, &request), &reference)
+                .await
+        }
+        Request::SaveOwnPhoto {
+            account,
+            scope,
+            request,
+            reference,
+            keep_details,
+            keep_username,
+        } => {
+            state
+                .save_own_photo(
+                    &account,
+                    (&scope, &request),
+                    &reference,
+                    keep_details,
+                    keep_username,
+                )
+                .await
+        }
         Request::GetBlocked {
             account,
             scope,
@@ -120,6 +183,41 @@ async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> 
             scope,
             request,
         } => state.cancel_contacts(&account, &scope, &request).await,
+        Request::GetOwnProfile {
+            account,
+            scope,
+            request,
+            refresh,
+        } => {
+            if refresh {
+                state.refresh_own_profile(&account, &scope, &request).await
+            } else {
+                state.get_own_profile(&account, &scope, &request).await
+            }
+        }
+        Request::CancelOwnProfile {
+            account,
+            scope,
+            request,
+        } => state.cancel_own_profile(&account, &scope, &request).await,
+        Request::EditOwnProfile {
+            account,
+            scope,
+            request,
+            change,
+            keep_details,
+            keep_username,
+        } => {
+            state
+                .edit_own_profile(
+                    &account,
+                    (&scope, &request),
+                    change,
+                    keep_details,
+                    keep_username,
+                )
+                .await
+        }
         Request::DemoProfiles { account, replaced } => {
             state.demo_profiles(&account, replaced).await
         }

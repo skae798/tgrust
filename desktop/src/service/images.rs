@@ -76,9 +76,19 @@ impl Service {
         key: &str,
         session: &Session,
         target: model::Conversation,
-        message: model::Message,
+        mut message: model::Message,
         epoch: u64,
     ) -> api::Message {
+        if message.self_authored
+            && let Some(profile) = session
+                .own_identity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+        {
+            message.sender = profile.details.display_name();
+            message.sender_avatar = profile.avatar;
+        }
         let owner = |role| Owner {
             account: key.into(),
             connection: session.connection,
@@ -227,13 +237,24 @@ impl Service {
             }
             let bytes = match &session.backend {
                 Backend::Telegram(client) => client.chat_image(image).await?,
-                Backend::Demo(_) => match image {
-                    model::ChatImage::Attachment {
-                        media: model::AttachmentThumbnail::Document(9999),
-                        ..
-                    } => include_bytes!("../../../data/demo-sticker.webp").to_vec(),
-                    _ => include_bytes!("../../../data/demo-sticker.png").to_vec(),
-                },
+                Backend::Demo(demo) => {
+                    let demo = demo.lock().await;
+                    match image {
+                        model::ChatImage::Avatar(avatar)
+                            if demo
+                                .own_photo
+                                .as_ref()
+                                .is_some_and(|(photo, _)| *photo == avatar) =>
+                        {
+                            demo.own_photo.as_ref().expect("matched photo").1.to_vec()
+                        }
+                        model::ChatImage::Attachment {
+                            media: model::AttachmentThumbnail::Document(9999),
+                            ..
+                        } => include_bytes!("../../../data/demo-sticker.webp").to_vec(),
+                        _ => include_bytes!("../../../data/demo-sticker.png").to_vec(),
+                    }
+                }
             };
             self.media
                 .finish(key, session.connection, reference, bytes)?;
