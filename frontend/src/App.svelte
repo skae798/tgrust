@@ -10,6 +10,7 @@
   import Topics from './Topics.svelte';
   import TopicEditor from './TopicEditor.svelte';
   import ChatMenu from './ChatMenu.svelte';
+  import {openMessageMenu} from './lib/messageMenu';
   import SearchDialog from './MessageSearch.svelte';
   import ContactsDialog from './Contacts.svelte';
   import ProfileDialog from './Profiles.svelte';
@@ -179,8 +180,7 @@
   }
   function openChatMenu(event:Event){
     event.preventDefault();const row=(event.currentTarget as HTMLElement).closest('.chat-list-row');
-    const menu=row?.querySelector<HTMLDetailsElement>('.chat-settings-menu');if(!menu)return;menu.open=true;
-    requestAnimationFrame(()=>{if(menu.isConnected && menu.open)menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();});
+    const menu=row?.querySelector<HTMLDetailsElement>('.chat-settings-menu');if(!menu)return;openMessageMenu(menu);
   }
   function chatKeys(event: KeyboardEvent) {
     if(event.key==='ContextMenu' || (event.shiftKey && event.key==='F10')){openChatMenu(event);return;}

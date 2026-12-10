@@ -72,14 +72,17 @@ export async function checkFolders({script,click,until,keys,chord,screenshot,com
     const focused=spawnSync('xdotool',['windowfocus','--sync',found.stdout.trim().split('\n')[0]],{encoding:'utf8'});assert.equal(focused.status,0,focused.stderr);
   }
   await until(()=>script('return document.hasFocus();'),'Folder keyboard scenario lacks native focus');
+  // Exercise repeated independent details-toggle/paint ordering on actual WebKit.
+  for(let iteration=0;iteration<6;iteration++){
   await script('document.querySelector(`.chat-list-row[data-dialog-id="6"] .chat-button`).focus();');
   await chord(['\uE008'],'\uE03A'); // Shift+F10, native WebDriver keys.
   await until(()=>script('const n=document.activeElement;return n?.matches("[role=menuitem]") && n.closest("details").open;'),'Keyboard context menu did not focus its first action');
   await keys('\uE010'); // End.
   assert(await script('return document.activeElement===[...document.querySelectorAll(`.chat-list-row[data-dialog-id="6"] [role=menuitem]:not(:disabled)`)].at(-1);'),'Menu End did not focus its last action');
   assert(await script('const n=document.activeElement.closest("[role=menu]"),r=n.getBoundingClientRect();return n.matches(":popover-open") && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight && document.documentElement.scrollWidth<=innerWidth;'),'Narrow menu was clipped or overflowed');
-  await screenshot('tauri-folder-menu-narrow.png');await keys('\uE00C');
+  if(iteration===5)await screenshot('tauri-folder-menu-narrow.png');await keys('\uE00C');
   assert(await script('return !document.querySelector(".chat-settings-menu[open]") && document.activeElement.matches(`.chat-list-row[data-dialog-id="6"] summary`);'),'Escape did not restore menu focus');
+  }
   await account('demo-work');await root();await folder(4);
   await account('demo');await root();await folder(2);await fixture(true);
   assert.equal(await script('return document.querySelector("#dialog-folder").value;'),'','Removed folder did not fall back to All');
