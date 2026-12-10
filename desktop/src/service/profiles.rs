@@ -3,135 +3,13 @@ use crate::media::{Owner, Role};
 
 mod own;
 pub(super) type OwnReads = Reads<own::Editing>;
+use super::views::{Read, Reads, request as attempt};
 
-pub(super) struct Reads<T = api::PeerProfile>(StdMutex<Reading<T>>);
-struct Reading<T> {
-    scope: u64,
-    latest: u64,
-    active: Option<Arc<Read<T>>>,
-}
-impl<T> Default for Reads<T> {
-    fn default() -> Self {
-        Self(StdMutex::new(Reading {
-            scope: 0,
-            latest: 0,
-            active: None,
-        }))
-    }
-}
-struct Read<T> {
-    scope: u64,
-    request: u64,
-    source: Option<api::ProfileSource>,
-    value: Mutex<Option<T>>,
-    stop: watch::Sender<bool>,
-}
-impl<T> Reads<T> {
-    fn advance(state: &mut Reading<T>, scope: u64) -> Result<()> {
-        ensure!(scope >= state.scope, "Профиль уже закрыт");
-        if scope > state.scope {
-            if let Some(old) = state.active.take() {
-                old.stop.send_replace(true);
-            }
-            state.scope = scope;
-            state.latest = 0;
-        }
-        Ok(())
-    }
-    fn begin(
-        &self,
-        scope: u64,
-        request: u64,
-        source: Option<api::ProfileSource>,
-    ) -> Result<Arc<Read<T>>> {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        Self::advance(&mut state, scope)?;
-        ensure!(request >= state.latest, "Профиль уже заменён");
-        if request == state.latest {
-            let active = state.active.as_ref().context("Профиль закрыт")?;
-            ensure!(active.source == source, "Источник профиля изменён");
-            return Ok(active.clone());
-        }
-        if let Some(old) = state.active.take() {
-            old.stop.send_replace(true);
-        }
-        let read = Arc::new(Read {
-            scope,
-            request,
-            source,
-            value: Mutex::new(None),
-            stop: watch::channel(false).0,
-        });
-        state.latest = request;
-        state.active = Some(read.clone());
-        Ok(read)
-    }
-    fn cancel(&self, scope: u64, request: u64) {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if Self::advance(&mut state, scope).is_err() || request < state.latest {
-            return;
-        }
-        state.latest = request;
-        if let Some(old) = state.active.take() {
-            old.stop.send_replace(true);
-        }
-    }
-    pub(super) fn clear(&self) {
-        if let Some(old) = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-            .take()
-        {
-            old.stop.send_replace(true);
-        }
-    }
-}
-impl<T> Reads<T> {
-    fn current(&self, scope: u64, request: u64) -> Result<Arc<Read<T>>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-            .as_ref()
-            .filter(|active| active.scope == scope && active.request == request)
-            .cloned()
-            .context("Окно профиля закрыто")
-    }
-}
 /// Only a field of the currently displayed native profile can reach the clipboard.
 pub(crate) struct TextCopy {
     pub value: String,
     pub stopped: watch::Receiver<bool>,
     pub disconnected: watch::Receiver<bool>,
-}
-impl<T> Read<T> {
-    async fn run<R>(
-        &self,
-        session: &Session,
-        work: impl std::future::Future<Output = Result<R>>,
-    ) -> Result<R> {
-        let mut cancelled = self.stop.subscribe();
-        let mut disconnected = session.stop.subscribe();
-        ensure!(
-            !*cancelled.borrow() && !*disconnected.borrow(),
-            "Профиль закрыт"
-        );
-        tokio::select! {
-            biased;
-            _=cancelled.wait_for(|stop|*stop)=>anyhow::bail!("Загрузка профиля отменена"),
-            _=disconnected.wait_for(|stop|*stop)=>anyhow::bail!("Соединение закрыто"),
-            result=work=>result,
-        }
-    }
-}
-fn attempt(value: &str) -> Result<u64> {
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id > 0 && id.to_string() == value)
-        .context("Некорректная загрузка профиля")
 }
 fn peer(value: &str) -> Result<i64> {
     let target: model::Conversation = api::Conversation {

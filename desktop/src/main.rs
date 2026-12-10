@@ -39,6 +39,38 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::DemoPrivacy {
+            account,
+            key,
+            change,
+        } => state.demo_privacy(&account, key, change).await,
+        Request::GetPrivacy {
+            account,
+            scope,
+            request,
+            key,
+            refresh,
+        } => {
+            state
+                .get_privacy(&account, (&scope, &request), key, refresh)
+                .await
+        }
+        Request::SetPrivacy {
+            account,
+            scope,
+            request,
+            key,
+            audience,
+        } => {
+            state
+                .set_privacy(&account, (&scope, &request), key, audience)
+                .await
+        }
+        Request::CancelPrivacy {
+            account,
+            scope,
+            request,
+        } => state.cancel_privacy(&account, (&scope, &request)).await,
         Request::DemoOwnProfile { account, change } => {
             state.demo_own_profile(&account, change).await
         }

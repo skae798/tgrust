@@ -21,6 +21,7 @@ mod contacts;
 mod dialogs;
 mod images;
 mod playback;
+mod privacy;
 pub(crate) mod profiles;
 mod qr;
 mod reading;
@@ -28,6 +29,7 @@ mod replies;
 mod search;
 mod spoilers;
 mod topics;
+mod views;
 
 type Slot = Arc<connections::Slot>;
 
@@ -78,6 +80,8 @@ struct Demo {
     own_photo: Option<(model::Avatar, Arc<[u8]>)>,
     own_photo_revision: i64,
     own_confirmed: bool,
+    privacy: HashMap<model::PrivacyKey, model::PrivacySetting>,
+    privacy_changes: HashMap<model::PrivacyKey, api::PrivacyDemoChange>,
 }
 
 impl Demo {
@@ -125,9 +129,10 @@ pub struct Session {
     dialogs: Mutex<dialogs::Tracking>,
     search: search::Catalog,
     contacts: contacts::Catalog,
-    profiles: profiles::Reads,
-    blocked_reads: profiles::Reads,
+    profiles: views::Reads,
+    blocked_reads: views::Reads,
     own_profiles: profiles::OwnReads,
+    privacy: privacy::Catalog,
     qr: qr::Qr,
 }
 
@@ -271,6 +276,7 @@ impl Service {
             session.contacts.clear();
             session.profiles.clear();
             session.own_profiles.clear();
+            session.privacy.clear();
             session
                 .own_identity
                 .lock()
@@ -370,6 +376,8 @@ impl Service {
                             own_photo: None,
                             own_photo_revision: 0,
                             own_confirmed: false,
+                            privacy: demo::privacy_settings(),
+                            privacy_changes: HashMap::new(),
                         }))
                     })
                     .clone(),
@@ -402,9 +410,10 @@ impl Service {
             dialogs: Mutex::default(),
             search: search::Catalog::default(),
             contacts: contacts::Catalog::default(),
-            profiles: profiles::Reads::default(),
+            profiles: views::Reads::default(),
             own_profiles: profiles::OwnReads::default(),
-            blocked_reads: profiles::Reads::default(),
+            privacy: privacy::Catalog::default(),
+            blocked_reads: views::Reads::default(),
             qr: qr::Qr::default(),
         }))
     }

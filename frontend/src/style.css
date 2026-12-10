@@ -104,7 +104,7 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 .chat-settings-menu>div[popover]:not(:popover-open) { display:none; }
 .dialog-error { padding:6px 10px; margin:0; color:var(--text); background:var(--bubble); overflow-wrap:anywhere; }
 .dialog-muted,.dialog-pinned { color:var(--muted); font-size:.85em; }
-.message-search-open { margin:6px 16px 0; background:transparent; color:var(--accent); text-align:start; font-size:12px; }
+.message-search-open,.privacy-open { margin:6px 16px 0; background:transparent; color:var(--accent); text-align:start; font-size:12px; }
 .message-search-modal { width:min(620px,calc(100vw - 24px)); height:min(720px,calc(100dvh - 24px)); padding:18px; border-radius:14px; background:var(--surface); }
 .message-search-modal[open] { display:flex; flex-direction:column; gap:10px; }
 .message-search-modal header { display:flex; align-items:center; gap:10px; }
