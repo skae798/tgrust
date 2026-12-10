@@ -18,6 +18,8 @@ Preview’s “My profile” saves name/surname/about and username separately, r
 
 Preview’s Privacy dialog provides four audience settings: phone visibility, discoverability by phone, last seen and profile photos. Rows load and save independently; special rules remain read-only. The Rust core preserves existing exceptions and reports conflicts or server-adjusted rules. There is no exception editor. Live Telegram changes remain unverified.
 
+Preview’s Devices dialog lists current and other sessions, device/application details, IP/location and Telegram flags. Individual and all-other termination require confirmation with Cancel selected; the current session is protected. Inactivity choices are 7, 30, 90, 180 or 365 days; another existing value is displayed without allowing it as a new write. Confirmed changes stay visible even if the follow-up refresh fails. Live Telegram operations remain unverified.
+
 An already loaded quote original can be reached locally, including during transport recovery. Other jumps validate the source and topic with the same account; missing targets leave the current window and draft intact; an available timed target is located in history without opening its media. Quotes without a message reference remain plain text.
 
 Preview reveals concealed media with a separate action inside the message or collage; revealing does not open a viewer or start playback. Leaving the chat, switching accounts or reconnecting conceals it again; replacement content requires another reveal. Late artwork appears only for an already revealed source. Timed attachments keep their separate policy: manual saving of available files without preview or playback. Sending media spoilers and attachments in still-unported polls remain unavailable in Preview.

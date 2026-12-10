@@ -5,6 +5,7 @@ import type {DialogSnapshot} from './generated/DialogSnapshot';
 import {Profiles,type ProfileView} from './profiles';
 import {OwnEditor,type OwnView} from './ownProfile';
 import {Privacy,type PrivacyView} from './privacy';
+import {Devices,type DevicesView} from './devices';
 import type {OwnProfile} from './generated/OwnProfile';
 import type {SearchOwner} from './search';
 import type {ProfileSource} from './generated/ProfileSource';
@@ -106,6 +107,7 @@ export interface PhotoView {
 }
 export interface View {
   privacy:PrivacyView|null;
+  devices:DevicesView|null;
   ownProfile:OwnView|null;
   profiles:ProfileView|null;
   contacts:ContactView|null;
@@ -132,7 +134,7 @@ export interface View {
 }
 
 export class Client {
-  readonly value: View = { privacy:null, ownProfile:null, profiles:null, contacts:null, search:null, dialogs:new Map(), playback: null, qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
+  readonly value: View = { devices:null, privacy:null, ownProfile:null, profiles:null, contacts:null, search:null, dialogs:new Map(), playback: null, qr: null, demo: false, accounts: [], account: '', chat: '', accountStates: new Map(), histories: new Map(), forums: new Map(), connecting: false, retrying: false, initialized: false, error: '', hasCredentials: false, commonReactions: [], photo: null, photoLoading: false, forward: null };
   readonly store = writable(this.value);
   readonly player: Player;
   readonly messageSearch:MessageSearch;
@@ -140,6 +142,7 @@ export class Client {
   readonly profiles:Profiles;
   readonly ownEditor:OwnEditor;
   readonly privacy:Privacy;
+  readonly devices:Devices;
   private ownVersions=new Map<string,{connection:string;realm:number;revision:bigint;profile:OwnProfile}>();
   private selection = 0;
   private replyJob?: {account:string; chat:string; history:History; message:number; reply:number};
@@ -192,6 +195,10 @@ export class Client {
       const account=this.value.account,state=this.value.accountStates.get(account);
       return !this.disposed && state?.step==='authorized' && !state.failed?{account,connection:state.connection,realm:state.realm}:null;
     },()=>{this.value.ownProfile=this.ownEditor.value;this.notify();},(owner,profile,revision)=>this.rememberOwn(owner,profile,revision));
+    this.devices=new Devices((request,connection)=>this.transport.call(request,connection),()=>{
+      const account=this.value.account,state=this.value.accountStates.get(account);
+      return !this.disposed && state?.step==='authorized' && !state.failed?{account,connection:state.connection,realm:state.realm}:null;
+    },()=>{this.value.devices=this.devices.value;this.notify();});
     this.privacy=new Privacy((request,connection)=>this.transport.call(request,connection),()=>{
       const account=this.value.account,state=this.value.accountStates.get(account);
       return !this.disposed && state?.step==='authorized' && !state.failed?{account,connection:state.connection,realm:state.realm}:null;
@@ -206,12 +213,13 @@ export class Client {
     this.notify();
   }
   private decorateOwn(account:string,message:Message){const known=this.ownVersions.get(account);if(!known)return;const name=[known.profile.details.first_name,known.profile.details.last_name].filter(Boolean).join(' ');if(message.self_authored){message.sender=name;message.avatar=known.profile.avatar;}if(message.reply_preview?.self_authored)message.reply_preview.sender=name;}
-  openPrivacy(){this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();this.closePhoto();return this.privacy.open();}
-  openOwnProfile(){this.privacy.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();this.closePhoto();return this.ownEditor.open();}
-  openProfile(source:ProfileSource|null){this.privacy.close(false);this.ownEditor.close(false);this.contacts.close();this.messageSearch.close();this.closePhoto();return this.profiles.open(source);}
+  openDevices(){this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();this.closePhoto();return this.devices.open();}
+  openPrivacy(){this.devices.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();this.closePhoto();return this.privacy.open();}
+  openOwnProfile(){this.devices.close(false);this.privacy.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();this.closePhoto();return this.ownEditor.open();}
+  openProfile(source:ProfileSource|null){this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.contacts.close();this.messageSearch.close();this.closePhoto();return this.profiles.open(source);}
   openSender(message:Message){const current=this.history(this.value.account,this.value.chat).messages.get(message.id);if(!message.sender_peer || current?.sender_peer!==message.sender_peer || this.history(this.value.account,this.value.chat).deleted.has(message.id))return;return this.openProfile({kind:'sender',peer:message.sender_peer,message:message.id,target:conversation(this.value.chat)});}
-  openContacts(){this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.messageSearch.close();this.closePhoto();return this.contacts.open();}
-  openMessageSearch(scoped=false){this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.closePhoto();return this.messageSearch.open(scoped && this.value.chat?parentChat(this.value.chat):null);}
+  openContacts(){this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.messageSearch.close();this.closePhoto();return this.contacts.open();}
+  openMessageSearch(scoped=false){this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.closePhoto();return this.messageSearch.open(scoped && this.value.chat?parentChat(this.value.chat):null);}
   private async showContact(contact:Contact,current:()=>boolean,complete:()=>void):Promise<boolean>{
     const account=this.value.account,source=this.value.chat,selection=this.selection,id=contact.chat.id;
     const revision=this.value.dialogs.get(account)?.revision;
@@ -269,6 +277,7 @@ export class Client {
   }
   private hideMedia() { this.cancelReply(); this.value.histories.get(scope(this.value.account,this.value.chat))?.reveals.clear(); }
   private invalidateConnection(account: string) {
+    if(this.devices.value?.account===account)this.devices.close(false);
     if(this.privacy.value?.account===account)this.privacy.close(false);
     if(this.ownEditor.value?.account===account)this.ownEditor.close(false);
     this.ownVersions.delete(account);
@@ -297,6 +306,7 @@ export class Client {
     if (next === current && state.failed) throw new Error('Соединение аккаунта завершено');
     if (next !== current) { state.connection = response.connection; state.failed = false; state.reconnecting = false; this.invalidateConnection(response.account); }
     if (state.step === 'authorized' && response.step !== 'authorized') {
+      if(this.devices.value?.account===response.account)this.devices.close(false);
       if(this.privacy.value?.account===response.account)this.privacy.close(false);
       if(this.ownEditor.value?.account===response.account)this.ownEditor.close(false);
       this.ownVersions.delete(response.account);
@@ -329,7 +339,7 @@ export class Client {
       if (!this.disposed && account === this.value.account && selected === this.selection) await this.connect(account, true, true);
     }, delay);
   }
-  dispose() { this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close(); this.hideMedia(); this.closePhoto(); this.images.dispose(); this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
+  dispose() { this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close(); this.hideMedia(); this.closePhoto(); this.images.dispose(); this.player.dispose(); this.dismissQr(); this.disposed = true; this.selection++; this.cancelRetry(); if (this.cleanupHandle !== undefined) this.scheduler.clear(this.cleanupHandle); this.cleanupHandle = undefined; this.releases.clear(); this.value.forward = null; this.forwardAttempts.clear(); }
   async reconnect() { if (this.value.account) await this.connect(this.value.account, true); }
   async startup() {
     try {
@@ -339,6 +349,7 @@ export class Client {
       this.contacts.setScope(response.search_scope ?? '0');
       this.profiles.setScope(response.search_scope ?? '0');
       this.ownEditor.setScope(response.search_scope ?? '0');
+      this.devices.setScope(response.search_scope ?? '0');
       this.privacy.setScope(response.search_scope ?? '0');
       this.value.demo = response.demo;
       this.value.accounts = response.accounts;
@@ -350,7 +361,7 @@ export class Client {
   }
   async connect(account: string, keepChat = false, automatic = false) {
     if (this.disposed) return;
-    this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
+    this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
     this.dismissQr();
     this.cancelRetry(); if (!automatic) this.retryAttempt = 0;
     const chat = keepChat && this.value.account === account ? this.value.chat : '';
@@ -510,7 +521,7 @@ export class Client {
     if(!accepted && this.value.dialogs.get(account)?.error)throw new Error(this.dialogs(account).error);
   }
   async selectChat(chat: string) {
-    this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
+    this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
     this.hideMedia(); this.closePhoto();
     this.adjustDialogView(this.value.account,parentChat(chat));
     this.value.chat = chat; this.notify();
@@ -532,14 +543,14 @@ export class Client {
     else await this.load(account, key, false, explicit ? { kind: 'open' } : undefined);
   }
   async selectTopic(topic: number) {
-    this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
+    this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
     const { account, chat } = this.value; const parent = parentChat(chat); const metadata = this.forum(account, parent).items.get(topic);
     if (!metadata) return;
     const key = conversationKey({ chat: parent, topic }); this.hideMedia(); this.closePhoto(); this.value.chat = key;
     this.history(account,key).topic = metadata; this.manualReads.delete(scope(account, parent)); this.notify(); await this.load(account,key,false,{ kind: 'open' });
   }
   async back() {
-    this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
+    this.devices.close(false);this.privacy.close(false);this.ownEditor.close(false);this.profiles.close(false);this.contacts.close();this.messageSearch.close();
     this.hideMedia(); this.closePhoto();
     const { account, chat } = this.value;
     if (chat && conversation(chat).topic !== null) { this.value.chat = parentChat(chat); this.notify(); await this.loadTopics(account, this.value.chat); }
