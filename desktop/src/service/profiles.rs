@@ -1,23 +1,33 @@
 use super::*;
 use crate::media::{Owner, Role};
 
-#[derive(Default)]
-pub(super) struct Reads(StdMutex<Reading>);
-#[derive(Default)]
-struct Reading {
+mod own;
+pub(super) type OwnReads = Reads<own::Editing>;
+
+pub(super) struct Reads<T = api::PeerProfile>(StdMutex<Reading<T>>);
+struct Reading<T> {
     scope: u64,
     latest: u64,
-    active: Option<Arc<Read>>,
+    active: Option<Arc<Read<T>>>,
 }
-struct Read {
+impl<T> Default for Reads<T> {
+    fn default() -> Self {
+        Self(StdMutex::new(Reading {
+            scope: 0,
+            latest: 0,
+            active: None,
+        }))
+    }
+}
+struct Read<T> {
     scope: u64,
     request: u64,
     source: Option<api::ProfileSource>,
-    value: Mutex<Option<api::PeerProfile>>,
+    value: Mutex<Option<T>>,
     stop: watch::Sender<bool>,
 }
-impl Reads {
-    fn advance(state: &mut Reading, scope: u64) -> Result<()> {
+impl<T> Reads<T> {
+    fn advance(state: &mut Reading<T>, scope: u64) -> Result<()> {
         ensure!(scope >= state.scope, "Профиль уже закрыт");
         if scope > state.scope {
             if let Some(old) = state.active.take() {
@@ -33,7 +43,7 @@ impl Reads {
         scope: u64,
         request: u64,
         source: Option<api::ProfileSource>,
-    ) -> Result<Arc<Read>> {
+    ) -> Result<Arc<Read<T>>> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         Self::advance(&mut state, scope)?;
         ensure!(request >= state.latest, "Профиль уже заменён");
@@ -78,8 +88,8 @@ impl Reads {
         }
     }
 }
-impl Reads {
-    fn current(&self, scope: u64, request: u64) -> Result<Arc<Read>> {
+impl<T> Reads<T> {
+    fn current(&self, scope: u64, request: u64) -> Result<Arc<Read<T>>> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -96,12 +106,12 @@ pub(crate) struct TextCopy {
     pub stopped: watch::Receiver<bool>,
     pub disconnected: watch::Receiver<bool>,
 }
-impl Read {
-    async fn run<T>(
+impl<T> Read<T> {
+    async fn run<R>(
         &self,
         session: &Session,
-        work: impl std::future::Future<Output = Result<T>>,
-    ) -> Result<T> {
+        work: impl std::future::Future<Output = Result<R>>,
+    ) -> Result<R> {
         let mut cancelled = self.stop.subscribe();
         let mut disconnected = session.stop.subscribe();
         ensure!(
@@ -209,6 +219,16 @@ impl Service {
                     .cloned()
                     .or_else(|| demo::peer_profile(id))
                     .context("Профиль больше недоступен")?;
+                if id == demo.own_profile.id {
+                    profile.title = demo.own_profile.details.display_name();
+                    profile.about = demo.own_profile.details.about.clone();
+                    profile.usernames = if demo.own_profile.username.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![format!("@{}", demo.own_profile.username)]
+                    };
+                    profile.avatar = demo.own_profile.avatar;
+                }
                 if profile.blocked.is_some() {
                     profile.blocked = Some(demo.blocked.contains(&id));
                 }
@@ -243,7 +263,7 @@ impl Service {
                         connection: session.connection,
                         target: profile.id.into(),
                         message: None,
-                        role: Role::ChatAvatar,
+                        role: Role::ProfileAvatar,
                     },
                     profile.avatar.map(model::ChatImage::Avatar),
                     session.stop.subscribe(),

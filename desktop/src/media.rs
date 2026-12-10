@@ -24,6 +24,8 @@ pub enum Role {
     Concealed,
     Revealed,
     Preview,
+    ProfilePhoto,
+    ProfileAvatar,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owner {
@@ -38,9 +40,19 @@ struct Entry {
     owner: Owner,
     source: Option<ChatImage>,
     stopped: watch::Receiver<bool>,
+    view_stopped: Option<watch::Receiver<bool>>,
     bytes: Option<Arc<Vec<u8>>>,
     allow_bytes: bool,
     gate: Arc<tokio::sync::Mutex<()>>,
+}
+impl Entry {
+    fn live(&self) -> bool {
+        !*self.stopped.borrow()
+            && self
+                .view_stopped
+                .as_ref()
+                .is_none_or(|stop| !*stop.borrow())
+    }
 }
 
 pub struct Registered {
@@ -174,7 +186,7 @@ impl MediaStore {
                     && e.owner.target == owner.target)
         }) {
             let entry = entries.remove(index).expect("known index");
-            if entry.source == Some(source) && !*entry.stopped.borrow() {
+            if entry.source == Some(source) && entry.live() {
                 let token = entry.token.clone();
                 entries.push_back(entry);
                 return Ok(token);
@@ -200,6 +212,7 @@ impl MediaStore {
             gate,
             source: Some(source),
             stopped,
+            view_stopped: None,
             bytes: None,
             allow_bytes,
         });
@@ -253,10 +266,7 @@ impl MediaStore {
         let stopped = entries
             .iter()
             .find(|e| {
-                e.token == reference
-                    && e.owner == *owner
-                    && e.source == Some(expected)
-                    && !*e.stopped.borrow()
+                e.token == reference && e.owner == *owner && e.source == Some(expected) && e.live()
             })
             .map(|e| e.stopped.clone())
             .context("Спойлер устарел. Обновите историю")?;
@@ -286,12 +296,7 @@ impl MediaStore {
             .lock()
             .ok()?
             .iter()
-            .find(|e| {
-                e.owner == revealed
-                    && e.source == Some(source)
-                    && e.allow_bytes
-                    && !*e.stopped.borrow()
-            })
+            .find(|e| e.owner == revealed && e.source == Some(source) && e.allow_bytes && e.live())
             .map(|e| e.token.clone())
     }
     pub fn revoke_spoiler(&self, owner: &Owner, reference: &str) {
@@ -339,11 +344,32 @@ impl MediaStore {
             source: None,
             gate: Arc::default(),
             stopped,
+            view_stopped: None,
             bytes: Some(Arc::new(bytes)),
             allow_bytes,
         });
         trim(&mut entries);
         Ok(token)
+    }
+    pub fn scope(
+        &self,
+        account: &str,
+        connection: u64,
+        token: &str,
+        stopped: watch::Receiver<bool>,
+    ) -> Result<()> {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = entries
+            .iter_mut()
+            .find(|entry| {
+                entry.owner.account == account
+                    && entry.owner.connection == connection
+                    && entry.token == token
+            })
+            .context("Предпросмотр устарел")?;
+        entry.view_stopped = Some(stopped);
+        ensure!(entry.live(), "Окно предпросмотра закрыто");
+        Ok(())
     }
     #[cfg(test)]
     pub fn insert(
@@ -372,7 +398,7 @@ impl MediaStore {
                 e.token == token
                     && e.owner.account == account
                     && e.owner.connection == connection
-                    && !*e.stopped.borrow()
+                    && e.live()
             })
             .context("Изображение устарело")?;
         Ok(Registered {
@@ -390,7 +416,7 @@ impl MediaStore {
                 e.token == token
                     && e.owner.account == account
                     && e.owner.connection == connection
-                    && !*e.stopped.borrow()
+                    && e.live()
             })
             .context("Изображение устарело")?;
         let source = entries[index].source;
@@ -402,7 +428,7 @@ impl MediaStore {
                     && e.owner.connection == connection
                     && e.source == source
                     && e.bytes.is_some()
-                    && !*e.stopped.borrow()
+                    && e.live()
             })
             .and_then(|e| e.bytes.clone());
         let ready = cached.is_some();
@@ -428,7 +454,7 @@ impl MediaStore {
                 e.token == token
                     && e.owner.account == account
                     && e.owner.connection == connection
-                    && !*e.stopped.borrow()
+                    && e.live()
             })
             .context("Изображение устарело")?;
         ensure!(entry.allow_bytes, "Миниатюра недоступна");
@@ -443,7 +469,7 @@ impl MediaStore {
         let mut entries = self.entries.lock().ok()?;
         let index = entries
             .iter()
-            .position(|e| e.token == token && e.allow_bytes && !*e.stopped.borrow())?;
+            .position(|e| e.token == token && e.allow_bytes && e.live())?;
         let entry = entries.remove(index)?;
         let bytes = entry.bytes.clone();
         entries.push_back(entry);
@@ -455,7 +481,7 @@ impl MediaStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|e| e.token == token && e.owner == *owner && !*e.stopped.borrow())
+            .find(|e| e.token == token && e.owner == *owner && e.live())
             .and_then(|e| e.bytes.clone())
             .context("Предпросмотр устарел. Откройте фото заново")
     }

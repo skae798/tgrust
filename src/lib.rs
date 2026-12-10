@@ -12,6 +12,7 @@ pub mod poll_photo;
 pub mod poll_video;
 pub mod privacy_rules;
 pub mod profile_edit;
+pub mod profile_image;
 pub mod proxy;
 pub mod qr_login;
 pub mod read_state;
