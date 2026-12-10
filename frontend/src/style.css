@@ -131,3 +131,5 @@ dialog.modal{border:0;color:var(--text)}dialog::backdrop{background:#0007}
 .account-actions{display:flex;gap:4px;padding:0 16px 8px}.account-actions button{flex:1;font-size:12px;padding:7px 4px}.sender-profile{color:inherit;background:transparent;padding:0;text-align:start;min-width:0;overflow-wrap:anywhere}
 
 .chat-profile-title{font:inherit;background:transparent;padding:0;text-align:start;max-width:100%;white-space:inherit}
+
+.privacy-devices-actions .privacy-open,.privacy-devices-actions .devices-open{margin:0;min-width:0;white-space:normal;overflow-wrap:anywhere;font-size:12px}

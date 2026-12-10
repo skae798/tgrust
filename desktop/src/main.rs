@@ -39,6 +39,32 @@ async fn execute(
 
 async fn dispatch(app: &tauri::AppHandle, state: &Service, request: Request) -> Result<Response> {
     match request {
+        Request::DemoDevices { account, change } => state.demo_devices(&account, change).await,
+        Request::GetDevices {
+            account,
+            scope,
+            request,
+            refresh,
+        } => {
+            state
+                .get_devices(&account, (&scope, &request), refresh)
+                .await
+        }
+        Request::CancelDevices {
+            account,
+            scope,
+            request,
+        } => state.cancel_devices(&account, (&scope, &request)).await,
+        Request::ChangeDevices {
+            account,
+            scope,
+            request,
+            change,
+        } => {
+            state
+                .change_devices(&account, (&scope, &request), change)
+                .await
+        }
         Request::DemoPrivacy {
             account,
             key,

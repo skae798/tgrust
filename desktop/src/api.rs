@@ -237,6 +237,83 @@ pub struct ProfileDetails {
     pub about: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct DeviceSession {
+    pub id: String,
+    pub current: bool,
+    pub device: String,
+    pub platform: String,
+    pub system_version: String,
+    pub application: String,
+    pub app_version: String,
+    pub created: String,
+    pub active: String,
+    pub ip: String,
+    pub country: String,
+    pub region: String,
+    pub official: bool,
+    pub password_pending: bool,
+    pub unconfirmed: bool,
+    pub can_terminate: bool,
+}
+impl From<&tgrust::model::DeviceSession> for DeviceSession {
+    fn from(value: &tgrust::model::DeviceSession) -> Self {
+        Self {
+            id: value.id.to_string(),
+            current: value.current,
+            device: value.device.clone(),
+            platform: value.platform.clone(),
+            system_version: value.system_version.clone(),
+            application: value.application.clone(),
+            app_version: value.app_version.clone(),
+            created: value.created.to_string(),
+            active: value.active.to_string(),
+            ip: value.ip.clone(),
+            country: value.country.clone(),
+            region: value.region.clone(),
+            official: value.official,
+            password_pending: value.password_pending,
+            unconfirmed: value.unconfirmed,
+            can_terminate: value.can_terminate(),
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub struct DeviceSessions {
+    pub sessions: Vec<DeviceSession>,
+    pub inactive_ttl_days: i32,
+}
+impl From<&tgrust::model::DeviceSessions> for DeviceSessions {
+    fn from(value: &tgrust::model::DeviceSessions) -> Self {
+        Self {
+            sessions: value.sessions.iter().map(Into::into).collect(),
+            inactive_ttl_days: value.inactive_ttl_days,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum DeviceDemoChange {
+    Reset,
+    ReadFailure,
+    AddSession,
+    RemoveTarget,
+    NonstandardTtl,
+    ChangeFailure,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export, export_to = "../../frontend/src/lib/generated/")]
+pub enum DeviceChange {
+    Terminate { session: String },
+    TerminateOthers,
+    SetTtl { days: i32 },
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
@@ -912,6 +989,27 @@ pub struct Submission {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
     Startup,
+    DemoDevices {
+        account: String,
+        change: DeviceDemoChange,
+    },
+    GetDevices {
+        account: String,
+        scope: String,
+        request: String,
+        refresh: bool,
+    },
+    CancelDevices {
+        account: String,
+        scope: String,
+        request: String,
+    },
+    ChangeDevices {
+        account: String,
+        scope: String,
+        request: String,
+        change: DeviceChange,
+    },
     DemoPrivacy {
         account: String,
         key: PrivacyKey,
@@ -1296,7 +1394,8 @@ impl Request {
     pub fn is_demo_only(&self) -> bool {
         matches!(
             self,
-            Self::DemoPrivacy { .. }
+            Self::DemoDevices { .. }
+                | Self::DemoPrivacy { .. }
                 | Self::DemoDisconnect { .. }
                 | Self::DemoChooseOwnPhoto { .. }
                 | Self::DemoOwnProfile { .. }
@@ -1324,6 +1423,7 @@ impl Request {
                 | Self::CancelProfile { .. }
                 | Self::CancelOwnProfile { .. }
                 | Self::CancelOwnPhoto { .. }
+                | Self::CancelDevices { .. }
                 | Self::CancelPrivacy { .. }
                 | Self::CancelBlocked { .. }
                 | Self::CancelPlayback { .. }
@@ -1347,6 +1447,10 @@ impl Request {
             | Self::PlaybackStatus { .. } => None,
             Self::GetOwnProfile { account, .. }
             | Self::DemoPrivacy { account, .. }
+            | Self::DemoDevices { account, .. }
+            | Self::GetDevices { account, .. }
+            | Self::CancelDevices { account, .. }
+            | Self::ChangeDevices { account, .. }
             | Self::GetPrivacy { account, .. }
             | Self::SetPrivacy { account, .. }
             | Self::CancelPrivacy { account, .. }
@@ -1417,6 +1521,19 @@ impl Request {
 #[ts(export, export_to = "../../frontend/src/lib/generated/")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
+    Devices {
+        account: String,
+        scope: String,
+        request: String,
+        sessions: DeviceSessions,
+    },
+    DevicesChanged {
+        account: String,
+        scope: String,
+        request: String,
+        sessions: DeviceSessions,
+        refresh_error: Option<String>,
+    },
     Privacy {
         account: String,
         scope: String,
@@ -1725,6 +1842,12 @@ mod tests {
         .unwrap();
         assert!(privacy.is_demo_only());
         assert_eq!(privacy.connection_account(), Some("fictional"));
+        let devices: Request = serde_json::from_value(
+            serde_json::json!({"kind":"demo_devices","account":"fictional","change":"reset"}),
+        )
+        .unwrap();
+        assert!(devices.is_demo_only());
+        assert_eq!(devices.connection_account(), Some("fictional"));
         assert!(!Request::Startup.is_demo_only());
         assert!(
             !Request::Connect {

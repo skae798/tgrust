@@ -18,6 +18,7 @@ mod actions;
 mod albums;
 mod connections;
 mod contacts;
+mod devices;
 mod dialogs;
 mod images;
 mod playback;
@@ -80,6 +81,9 @@ struct Demo {
     own_photo: Option<(model::Avatar, Arc<[u8]>)>,
     own_photo_revision: i64,
     own_confirmed: bool,
+    devices: model::DeviceSessions,
+    device_read_failure: bool,
+    device_change_failure: bool,
     privacy: HashMap<model::PrivacyKey, model::PrivacySetting>,
     privacy_changes: HashMap<model::PrivacyKey, api::PrivacyDemoChange>,
 }
@@ -133,6 +137,7 @@ pub struct Session {
     blocked_reads: views::Reads,
     own_profiles: profiles::OwnReads,
     privacy: privacy::Catalog,
+    devices: devices::Catalog,
     qr: qr::Qr,
 }
 
@@ -277,6 +282,7 @@ impl Service {
             session.profiles.clear();
             session.own_profiles.clear();
             session.privacy.clear();
+            session.devices.clear();
             session
                 .own_identity
                 .lock()
@@ -376,6 +382,9 @@ impl Service {
                             own_photo: None,
                             own_photo_revision: 0,
                             own_confirmed: false,
+                            devices: demo::device_sessions(),
+                            device_read_failure: false,
+                            device_change_failure: false,
                             privacy: demo::privacy_settings(),
                             privacy_changes: HashMap::new(),
                         }))
@@ -413,6 +422,7 @@ impl Service {
             profiles: views::Reads::default(),
             own_profiles: profiles::OwnReads::default(),
             privacy: privacy::Catalog::default(),
+            devices: devices::Catalog::default(),
             blocked_reads: views::Reads::default(),
             qr: qr::Qr::default(),
         }))
