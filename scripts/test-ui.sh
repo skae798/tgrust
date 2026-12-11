@@ -142,32 +142,18 @@ if [[ $mode == tests ]]; then
         "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
             cargo test --locked -- "${test_options[@]}" "$@" 2>&1 | tee "$XDG_RUNTIME_DIR/ui-tests.log"
     else
-        # Reset the GTK main context periodically. Every process also verifies
+        # Isolate each GTK scene in its own process. Every process also verifies
         # that its own graphical fixtures released their native windows.
         lifecycle=zz_gtk_lifecycle::gui_fixtures_release_native_windows
         cargo test --locked -- "${test_options[@]}" --list >"$XDG_RUNTIME_DIR/ui-tests.list"
         grep -Fxq "$lifecycle: test" "$XDG_RUNTIME_DIR/ui-tests.list"
         mapfile -t cases < <(sed -n -e "/^$lifecycle: test$/d" -e 's/: test$//p' "$XDG_RUNTIME_DIR/ui-tests.list")
         (( ${#cases[@]} > 0 ))
-        run_cases() {
-            "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
-                cargo test --locked -- "${test_options[@]}" --exact "$@" "$lifecycle" \
-                2>&1 | tee -a "$XDG_RUNTIME_DIR/ui-tests.log"
-        }
-        batch=()
         for case_name in "${cases[@]}"; do
-            case "$case_name" in
-                ui::notification_tests::*|ui::poll_answers::tests::*)
-                    if (( ${#batch[@]} )); then run_cases "${batch[@]}"; batch=(); fi
-                    run_cases "$case_name"
-                    ;;
-                *)
-                    batch+=("$case_name")
-                    if (( ${#batch[@]} == 24 )); then run_cases "${batch[@]}"; batch=(); fi
-                    ;;
-            esac
+            "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
+                cargo test --locked -- "${test_options[@]}" --exact "$case_name" "$lifecycle" \
+                2>&1 | tee -a "$XDG_RUNTIME_DIR/ui-tests.log"
         done
-        if (( ${#batch[@]} )); then run_cases "${batch[@]}"; fi
     fi
     bash scripts/check-ui-test-log.sh "$XDG_RUNTIME_DIR/ui-tests.log"
 else
