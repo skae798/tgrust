@@ -49,6 +49,7 @@ pub type SaveAttachment = Box<dyn Fn(&adw::Window)>;
 pub(crate) fn viewer_window(parent: &adw::ApplicationWindow, title: &str) -> adw::Window {
     let window = adw::Window::builder()
         .title(title)
+        .css_classes(["tgrust-window"])
         .modal(false)
         .resizable(false)
         .build();
@@ -455,7 +456,9 @@ impl Viewer {
             .visible_child_name()
             .is_some_and(|name| name == "player");
         let media = self.media.borrow().clone();
-        let dimensions = if let Some(media) = media.filter(|media| playing && media.has_video()) {
+        let video = media.filter(|media| playing && media.has_video());
+        let allow_upscale = video.is_some();
+        let dimensions = if let Some(media) = video {
             let width = media.intrinsic_width();
             let height = media.intrinsic_height();
             if width > 0 && height > 0 {
@@ -495,7 +498,13 @@ impl Viewer {
             header_width.max(control_width),
             header_height + control_height + 2,
         );
-        let (width, height) = fit_viewport(dimensions, self.screen, chrome, frame_spacing(&window));
+        let (width, height) = fit_viewport(
+            dimensions,
+            self.screen,
+            chrome,
+            frame_spacing(&window),
+            allow_upscale,
+        );
         // Wayland places a toplevel on map. Let GNOME centre the final size after
         // switching sizes, without interrupting input after the chat regains focus.
         let remap = window.is_visible()
@@ -646,7 +655,8 @@ pub fn constrain_to_workspace(window: &adw::Window, screen: (i32, i32)) {
                     let width = window.default_width();
                     let height = window.default_height();
                     if width > bounds.0 || height > bounds.1 {
-                        let (width, height) = fit_viewport((width, height), bounds, (1, 0), (0, 0));
+                        let (width, height) =
+                            fit_viewport((width, height), bounds, (1, 0), (0, 0), false);
                         unsafe {
                             ffi::gdk_toplevel_size_set_min_size(size, width, height);
                             ffi::gdk_toplevel_size_set_size(size, width, height);
@@ -677,6 +687,7 @@ pub fn fit_viewport(
     (screen_width, screen_height): (i32, i32),
     (chrome_width, chrome_height): (i32, i32),
     (frame_width, frame_height): (i32, i32),
+    allow_upscale: bool,
 ) -> (i32, i32) {
     let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
     let (screen_width, screen_height) = (
@@ -689,16 +700,19 @@ pub fn fit_viewport(
     );
     let chrome_width = f64::from(chrome_width.max(1)) + frame_width;
     let chrome_height = f64::from(chrome_height.max(0)) + frame_height;
-    let area = screen_width * screen_height / 4.0;
+    let area = screen_width * screen_height * 0.30;
     // Solve (width * scale + frame_width) * (height * scale + chrome_height) <= area.
     let remaining = (area - frame_width * chrome_height).max(0.0);
     let linear = width * chrome_height + height * frame_width;
-    let scale = (2.0 * remaining
+    let mut scale = (2.0 * remaining
         / (linear.hypot((4.0 * width * height * remaining).sqrt()) + linear))
         .min((area / chrome_width - chrome_height) / height)
         .min((screen_width - frame_width) / width)
         .min((screen_height - chrome_height) / height)
-        .clamp(0.0, 1.0);
+        .max(0.0);
+    if !allow_upscale {
+        scale = scale.min(1.0);
+    }
     (
         (width * scale).floor().max(1.0) as i32,
         (height * scale).floor().max(1.0) as i32,
@@ -735,18 +749,18 @@ mod tests {
     }
 
     #[test]
-    fn frame_and_controls_fit_inside_a_quarter_screen_for_video_audio_and_portraits() {
+    fn frame_and_controls_fit_inside_the_screen_area_limit_for_video_audio_and_portraits() {
         for screen in [(1280, 800), (800, 1280), (640, 480)] {
             for dimensions in [(1920, 1080), (1080, 1920), (360, 96), (15, 1600), (1600, 9)] {
                 for chrome in [(52, 46), (188, 82), (260, 110)] {
                     for frame in [(0, 0), (10, 10), (24, 24)] {
-                        let fitted = fit_viewport(dimensions, screen, chrome, frame);
+                        let fitted = fit_viewport(dimensions, screen, chrome, frame, true);
                         let outer = (
                             (fitted.0.max(chrome.0) + frame.0),
                             (fitted.1 + chrome.1 + frame.1),
                         );
                         assert!(
-                            4 * outer.0 * outer.1 <= screen.0 * screen.1,
+                            10 * outer.0 * outer.1 <= 3 * screen.0 * screen.1,
                             "{dimensions:?} {chrome:?} {frame:?} -> {outer:?}"
                         );
                         assert!(outer.0 <= screen.0 && outer.1 <= screen.1);
@@ -759,8 +773,22 @@ mod tests {
             }
         }
         assert_eq!(
-            fit_viewport((0, -1), (1280, 800), (188, 82), (10, 10)),
+            fit_viewport((0, -1), (1280, 800), (188, 82), (10, 10), false),
             (1, 1)
+        );
+    }
+    #[test]
+    fn small_visual_media_uses_close_to_thirty_percent_of_the_screen() {
+        let screen = (1920, 1080);
+        let chrome = (250, 88);
+        let frame = (16, 16);
+        let (width, height) = fit_viewport((320, 180), screen, chrome, frame, true);
+        let area = (width + frame.0) * (height + chrome.1 + frame.1);
+        assert!(area * 100 >= 29 * screen.0 * screen.1);
+        assert!(area * 100 <= 30 * screen.0 * screen.1);
+        assert_eq!(
+            fit_viewport((320, 180), screen, chrome, frame, false),
+            (320, 180)
         );
     }
 }
