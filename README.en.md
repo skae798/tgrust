@@ -6,11 +6,11 @@ An unofficial Telegram client built with Rust, GTK4, and Libadwaita. Windows x86
 
 ## Quick start on Windows
 
-Extract the complete `tgrust-windows-x86_64.zip` from Windows CI artifacts and open `tgrust.cmd`. For a demo with fictional data, run `.\tgrust.cmd --demo` in PowerShell. The package includes GTK and media codecs. See the [Windows guide](docs/windows.md#english) for build commands, session locations, and manual updates.
+Download `tgrust-windows-x86_64.zip` from [GitHub Releases](https://github.com/skae798/tgrust/releases/latest) and extract the whole archive. Run `.\install-windows.ps1` in PowerShell from the package folder, then open **Start → All apps → tgrust**. The installed client checks for GitHub updates. To launch from the folder, open `tgrust.cmd`, or run `.\tgrust.cmd --demo` for fictional data. [Windows guide](docs/windows.md#english)
 
 ## Launching on Linux
 
-For Fedora 45 x86_64, download `tgrust-fedora45-x86_64` from the [latest release](https://github.com/skae798/tgrust/releases/latest). Install the client and launch the demo from the download folder.
+For Fedora 45 x86_64, download `tgrust-fedora45-x86_64` from the [Fedora 45 release](https://github.com/skae798/tgrust/releases?q=native-fedora45-). Install the client and launch the demo from the download folder.
 
 ~~~sh
 sudo dnf install gtk4 libadwaita gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free
@@ -34,11 +34,11 @@ Received peer lists are persisted in bulk; unchanged entries skip SQLite writes.
 
 New [releases](https://github.com/skae798/tgrust/releases) attach `tgrust-x86_64.flatpak` and its `.sha256` after a separate SDK build, source-version checks, Wayland startup and isolated installation. Download both files, run `sha256sum -c tgrust-x86_64.flatpak.sha256`, then install through the application manager or `flatpak install --user ./tgrust-x86_64.flatpak`. Demo: `flatpak run io.github.skae798.tgrust --demo`.
 
-Flatpak shows the short source revision in `--version` and About. A permanent app-update repository is not configured yet: download a new bundle and use `flatpak install --user --reinstall ./tgrust-x86_64.flatpak` to update. The built-in automatic updater applies to the Fedora build.
+Flatpak shows the short source revision in `--version` and About. A permanent app-update repository is not configured yet: download a new bundle and use `flatpak install --user --reinstall ./tgrust-x86_64.flatpak` to update. Windows and native Fedora use separate automatic update channels.
 
 Containerized Flatpak CI needs nested namespace support. Rust, SDK builds and package checks run as a dedicated unprivileged container user; the main-only SDK job is described in the [guide](docs/guide.md#вложенный-sandbox-sdk-в-ci--nested-sdk-sandbox-in-ci).
 
-Maintainers can run the full release manually with Actions → Rust checks → Run workflow → main. Other branches run checks only; publication requires current main and all mandatory checks.
+Maintainers can run a Windows release manually with Actions → Windows x86-64 → Run workflow → main. Rust checks publishes Fedora and Flatpak releases. Other branches run checks only; publication requires current main and all mandatory checks.
 
 ## Features
 

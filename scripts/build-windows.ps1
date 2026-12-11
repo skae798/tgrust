@@ -135,6 +135,7 @@ try {
             }
         }
     }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-windows.ps1') -Destination $OutputDirectory
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $OutputDirectory
     Copy-Item -LiteralPath (Join-Path $root 'docs\windows.md') -Destination (Join-Path $OutputDirectory 'WINDOWS.md')
     @'
@@ -149,7 +150,7 @@ set "GST_PLUGIN_SCANNER=%~dp0libexec\gstreamer-1.0\gst-plugin-scanner.exe"
 set "GIO_MODULE_DIR=%~dp0lib\gio\modules"
 start "" "%~dp0bin\tgrust.exe" %*
 '@ | Set-Content -LiteralPath (Join-Path $OutputDirectory 'tgrust.cmd') -Encoding ascii
-    $manifest = [ordered]@{ revision=$(if (-not $SkipBuild) { $revision }); sourceDirty=$(if (-not $SkipBuild) { $dirty }); reusedBinary=[bool]$SkipBuild; profile=$Profile; target='x86_64-pc-windows-gnu'; runtime='MSYS2 UCRT64'; files=@() }
+    $manifest = [ordered]@{ revision=$(if (-not $SkipBuild) { $revision }); sourceDirty=$(if (-not $SkipBuild) { $dirty }); reusedBinary=[bool]$SkipBuild; updateBuild=$(if (-not $SkipBuild -and $env:TGRUST_WINDOWS_UPDATE_BUILD) { [uint64]$env:TGRUST_WINDOWS_UPDATE_BUILD }); profile=$Profile; target='x86_64-pc-windows-gnu'; runtime='MSYS2 UCRT64'; files=@() }
     $manifest.files = @(Get-ChildItem -LiteralPath $OutputDirectory -Recurse -File | ForEach-Object {
         @{ path=[IO.Path]::GetRelativePath($OutputDirectory, $_.FullName); sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })

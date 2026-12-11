@@ -6,11 +6,11 @@
 
 ## Быстрый старт на Windows
 
-Распакуйте весь архив `tgrust-windows-x86_64.zip` из артефактов Windows CI и запустите `tgrust.cmd`. Для первого знакомства выполните `.\tgrust.cmd --demo` в PowerShell. Демо работает с вымышленными данными. Для обычного запуска достаточно Windows: GTK и медиакодеки включены в пакет. Команды сборки, расположение сессий и порядок ручного обновления описаны в [руководстве Windows](docs/windows.md).
+Скачайте `tgrust-windows-x86_64.zip` из [GitHub Releases](https://github.com/skae798/tgrust/releases/latest) и распакуйте весь архив. В PowerShell в папке пакета запустите `.\install-windows.ps1`, затем откройте **Пуск → Все приложения → tgrust**. Установленный клиент проверяет обновления с GitHub. Для запуска из папки используйте `tgrust.cmd`, для демо с вымышленными данными — `.\tgrust.cmd --demo`. [Подробности для Windows](docs/windows.md)
 
 ## Запуск на Linux
 
-Для Fedora 45 x86_64 скачайте `tgrust-fedora45-x86_64` из [последнего выпуска](https://github.com/skae798/tgrust/releases/latest). Из папки со скачанным файлом установите клиент и запустите деморежим.
+Для Fedora 45 x86_64 скачайте `tgrust-fedora45-x86_64` из [выпуска Fedora 45](https://github.com/skae798/tgrust/releases?q=native-fedora45-). Из папки со скачанным файлом установите клиент и запустите деморежим.
 
 ~~~sh
 sudo dnf install gtk4 libadwaita gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free
@@ -32,11 +32,11 @@ UI-проверки также дают приложению и активиру
 
 В новых [выпусках](https://github.com/skae798/tgrust/releases) CI прикрепляет `tgrust-x86_64.flatpak` и его `.sha256` после отдельной SDK-сборки, проверки ревизии, Wayland-запуска и установки в частный профиль. Скачайте оба файла, проверьте `sha256sum -c tgrust-x86_64.flatpak.sha256` и установите пакет через менеджер приложений или `flatpak install --user ./tgrust-x86_64.flatpak`. Деморежим: `flatpak run io.github.skae798.tgrust --demo`.
 
-Flatpak показывает короткую ревизию исходников в `--version` и «О программе». Постоянный репозиторий обновлений приложения пока не настроен: для обновления скачайте новый пакет и выполните `flatpak install --user --reinstall ./tgrust-x86_64.flatpak`. Встроенный автообновлятор относится к сборке Fedora.
+Flatpak показывает короткую ревизию исходников в `--version` и «О программе». Постоянный репозиторий обновлений приложения пока не настроен: для обновления скачайте новый пакет и выполните `flatpak install --user --reinstall ./tgrust-x86_64.flatpak`. Flatpak использует этот способ обновления. Для нативных сборок Windows и Fedora предусмотрены отдельные каналы.
 
 Для сборки Flatpak в контейнере CI нужна поддержка вложенных namespaces. Rust, SDK и проверки пакета запускаются от отдельного непривилегированного пользователя этого контейнера; настройка main-only SDK job описана в [руководстве](docs/guide.md#вложенный-sandbox-sdk-в-ci--nested-sdk-sandbox-in-ci).
 
-Сопровождающий может запустить полный выпуск вручную через Actions → Rust checks → Run workflow → main. Для других веток выполняются только проверки; публикация доступна лишь из актуального main после всех обязательных проверок.
+Для ручного выпуска выберите Actions → Windows x86-64 → Run workflow → main. Выпуски Fedora и Flatpak публикуются через Rust checks. Для других веток выполняются только проверки; публикация доступна лишь из актуального main после всех обязательных проверок.
 
 ## Возможности
 

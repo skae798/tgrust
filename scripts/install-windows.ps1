@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$PackageDirectory)
+param([string]$PackageDirectory = $PSScriptRoot)
 
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
@@ -35,7 +35,18 @@ call "%~dp0versions\%version%\tgrust.cmd" %*
 "@ | Set-Content -LiteralPath $launcher -Encoding ascii
 $pointer = Join-Path $install "current-$version.txt"
 Set-Content -LiteralPath $pointer -Value $version -Encoding ascii
-[IO.File]::Move($pointer, (Join-Path $install 'current.txt'), $true)
+$current = Join-Path $install 'current.txt'
+$lock = [IO.File]::Open((Join-Path $install 'update.lock'), 'OpenOrCreate', 'Write', 'ReadWrite')
+try {
+    $lock.Lock(0, 1)
+    if ([IO.File]::Exists($current)) {
+        [IO.File]::Replace($pointer, $current, [NullString]::Value)
+    } else {
+        [IO.File]::Move($pointer, $current)
+    }
+} finally {
+    $lock.Dispose()
+}
 
 $programs = [Environment]::GetFolderPath('Programs')
 $shortcutPath = Join-Path $programs 'tgrust.lnk'
@@ -43,7 +54,7 @@ $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $launcher
 $shortcut.WorkingDirectory = $install
 $shortcut.IconLocation = "$(Join-Path $destination 'bin\tgrust.exe'),0"
-$shortcut.Description = 'tgrust — Telegram'
+$shortcut.Description = 'tgrust - Telegram'
 $shortcut.WindowStyle = 7
 $shortcut.Save()
 Write-Output "Installed tgrust in $destination"

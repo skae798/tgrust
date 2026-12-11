@@ -64,6 +64,9 @@ jobs:
         env:
           MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
+          if ($env:GITHUB_REF -eq 'refs/heads/main' -and $env:GITHUB_REPOSITORY -eq 'skae798/tgrust') {
+            $env:TGRUST_WINDOWS_UPDATE_BUILD = $env:GITHUB_RUN_NUMBER
+          }
           ./scripts/build-windows.ps1 -MsysRoot $env:MSYS_ROOT
           ./scripts/smoke-windows-package.ps1 -PackageDirectory 'dist/tgrust-windows-x86_64'
           $archive = 'dist/tgrust-windows-x86_64.zip'
@@ -77,3 +80,38 @@ jobs:
             dist/tgrust-windows-x86_64.zip
             dist/tgrust-windows-x86_64.zip.sha256
           if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'skae798/tgrust' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: native-windows-x86-64-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: tgrust-windows-x86_64
+      - name: Publish the verified Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            printf '%s\n' 'main has advanced. Its workflow will publish the next release.'
+            exit 0
+          fi
+          tag="native-windows-x86_64-$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:12}"
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            exit 0
+          fi
+          sha256sum -c tgrust-windows-x86_64.zip.sha256
+          gh release create "$tag" tgrust-windows-x86_64.zip tgrust-windows-x86_64.zip.sha256 \
+            --target "$GITHUB_SHA" --latest \
+            --title "tgrust для Windows x86-64, сборка $GITHUB_RUN_NUMBER" \
+            --notes "Сборка $GITHUB_SHA. Распакуйте ZIP и запустите tgrust.cmd или установите клиент через install-windows.ps1 для автоматических обновлений."

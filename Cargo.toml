@@ -3,7 +3,7 @@ name = "tgrust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Неофициальный клиент Telegram для GNOME"
+description = "Неофициальный клиент Telegram на GTK4 для Windows и Linux"
 license = "GPL-3.0-only"
 publish = false
 
@@ -33,6 +33,7 @@ sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "rt-multi-thread", "sync", "time"] }
 url = "2.5.8"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 zeroize = "1.9"
 
 [dev-dependencies]
@@ -42,11 +43,11 @@ tokio = { version = "1", features = ["test-util"] }
 debug = 0
 
 [target.'cfg(windows)'.dependencies]
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 
 [workspace]
 resolver = "3"

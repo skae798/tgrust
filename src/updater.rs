@@ -8,11 +8,11 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const RELEASE_API: &str = "https://api.github.com/repos/skae798/tgrust/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/skae798/tgrust/releases?per_page=100";
 const DOWNLOADS: &str = "https://github.com/skae798/tgrust/releases/download";
 const TAG_PREFIX: &str = "native-fedora45-";
 const ASSET: &str = "tgrust-fedora45-x86_64";
-const MAX_METADATA: u64 = 256 * 1024;
+const MAX_METADATA: u64 = 8 * 1024 * 1024;
 const MAX_BINARY: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +148,18 @@ impl Installation {
             bytes.len() as u64 <= MAX_METADATA,
             "Ответ GitHub слишком большой"
         );
-        let release = serde_json::from_slice(&bytes).context("Неверные сведения о выпуске")?;
+        let releases: Vec<Release> =
+            serde_json::from_slice(&bytes).context("Неверные сведения о выпуске")?;
+        let release = releases
+            .into_iter()
+            .filter(|release| !release.draft && !release.prerelease)
+            .filter_map(|release| {
+                let (build, _) = release.tag_name.strip_prefix(TAG_PREFIX)?.split_once('-')?;
+                Some((build.parse::<u64>().ok()?, release))
+            })
+            .max_by_key(|(build, _)| *build)
+            .map(|(_, release)| release)
+            .context("GitHub не вернул выпуски Fedora 45")?;
         let Some(update) = select_update(release, self.build)? else {
             return Ok(Outcome::Current);
         };

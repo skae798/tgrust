@@ -26,13 +26,18 @@ Unix-права 0700/0600 сохраняются на Linux. Дополните�
 независимые потоки чтения. Сохранение по выбранному пути завершается без
 перезаписи существующего файла.
 
-Для установки в профиль Windows из папки исходников выполните
-`./scripts/install-windows.ps1 -PackageDirectory ПАПКА`. Установщик проверяет
-SHA-256 файлов, копирует выпуск в `%LOCALAPPDATA%\Programs\tgrust` и
-добавляет ярлык в «Пуск → Все приложения». Для обновления запустите ту же
-команду с новой сборкой и перезапустите клиент. Папки программы отделены
-от данных аккаунтов. Для portable-копии закройте клиент и замените всю
-папку приложения. GNOME/Wayland и Flatpak проверяются на Linux.
+Для установки выполните `.\install-windows.ps1` из папки распакованного
+выпуска. Установщик сверяет SHA-256 файлов, копирует выпуск в
+`%LOCALAPPDATA%\Programs\tgrust` и добавляет ярлык в «Пуск → Все приложения».
+
+Установленный клиент проверяет выпуск GitHub при запуске и каждые шесть
+часов. Ручная проверка доступна в меню приложения → «Обновления клиента».
+Клиент сверяет размер и SHA-256 ZIP с метаданными GitHub, проверяет
+манифест пакета и активирует новую папку только после полной распаковки.
+Новая версия открывается при следующем запуске. Данные аккаунтов
+хранятся отдельно. Для демо и запуска из распакованной portable-папки
+доступна ручная замена пакета. Если текущая установка создана сборкой
+без автообновления, выполните установку нового выпуска один раз.
 
 ## Сборка
 
@@ -102,12 +107,19 @@ KeyFile formats are unchanged. DACLs protect private files; a separate
 while either client is running. Linux authorization import and live
 Telegram behavior require separate account-level verification.
 
-To install for the current Windows user, run
-`./scripts/install-windows.ps1 -PackageDirectory DIRECTORY` from the
-source checkout. The installer verifies the file hashes, copies the
+To install for the current user, run `.\install-windows.ps1` from the
+extracted release. The installer verifies file hashes, copies the
 release to `%LOCALAPPDATA%\Programs\tgrust`, and adds a Start menu shortcut.
-To update, run the same command with a new build and restart the client.
-For a portable copy, close the application and replace its complete folder. Keep GNOME/Wayland and Flatpak
+The installed client checks GitHub on startup and every six hours. You
+can also check from the application menu under **Обновления клиента**
+(Client updates). The client verifies the ZIP size and GitHub SHA-256
+and stages the complete package before switching the launcher to it.
+Restart to use the new version. Account data uses separate directories.
+To update an extracted portable copy, close the client and replace the
+complete folder. Install the new release once to enable updates if you
+previously used a build without the updater.
+
+Keep GNOME/Wayland and Flatpak
 checks on Linux. Run the verification commands above and use demo
 data for graphical checks. Offline tests do not establish real Telegram
 authentication, delivery or authorization restoration.
