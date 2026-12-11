@@ -492,7 +492,9 @@ fn viewer_frames(
                 let surface = viewer.surface().unwrap();
                 let area = i64::from(surface.width()) * i64::from(surface.height());
                 let screen = i64::from(screen_width) * i64::from(screen_height);
-                area * 100 >= screen * 28 && area * 100 <= screen * 32
+                // A portrait can hit the work-area height before reaching 30%.
+                let minimum = if rotated { 25 } else { 28 };
+                area * 100 >= screen * minimum && area * 100 <= screen * 32
             });
         }
         let startup = capture(&picture, &paintable, &media);
