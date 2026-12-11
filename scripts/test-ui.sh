@@ -149,11 +149,25 @@ if [[ $mode == tests ]]; then
         grep -Fxq "$lifecycle: test" "$XDG_RUNTIME_DIR/ui-tests.list"
         mapfile -t cases < <(sed -n -e "/^$lifecycle: test$/d" -e 's/: test$//p' "$XDG_RUNTIME_DIR/ui-tests.list")
         (( ${#cases[@]} > 0 ))
-        for ((offset=0; offset<${#cases[@]}; offset+=24)); do
+        run_cases() {
             "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
-                cargo test --locked -- "${test_options[@]}" --exact "${cases[@]:offset:24}" "$lifecycle" \
+                cargo test --locked -- "${test_options[@]}" --exact "$@" "$lifecycle" \
                 2>&1 | tee -a "$XDG_RUNTIME_DIR/ui-tests.log"
+        }
+        batch=()
+        for case_name in "${cases[@]}"; do
+            case "$case_name" in
+                ui::notification_tests::*|ui::poll_answers::tests::*)
+                    if (( ${#batch[@]} )); then run_cases "${batch[@]}"; batch=(); fi
+                    run_cases "$case_name"
+                    ;;
+                *)
+                    batch+=("$case_name")
+                    if (( ${#batch[@]} == 24 )); then run_cases "${batch[@]}"; batch=(); fi
+                    ;;
+            esac
         done
+        if (( ${#batch[@]} )); then run_cases "${batch[@]}"; fi
     fi
     bash scripts/check-ui-test-log.sh "$XDG_RUNTIME_DIR/ui-tests.log"
 else
