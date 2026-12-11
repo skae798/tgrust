@@ -41,6 +41,7 @@ struct Viewer {
     source: RefCell<Option<PlaybackSource>>,
     task: RefCell<Option<tokio::task::AbortHandle>>,
     screen: (i32, i32),
+    frame: (i32, i32),
     closed: Cell<bool>,
 }
 
@@ -52,6 +53,7 @@ pub(crate) fn viewer_window(parent: &adw::ApplicationWindow, title: &str) -> adw
         .modal(false)
         .resizable(false)
         .build();
+    #[cfg(windows)]
     window.add_css_class("tgrust-window");
     window.set_display(&gtk::prelude::WidgetExt::display(parent));
     window.set_application(parent.application().as_ref());
@@ -174,6 +176,7 @@ pub fn open(
         source: RefCell::new(None),
         task: RefCell::new(None),
         screen,
+        frame: frame_spacing(&window),
         closed: Cell::new(false),
     });
     state.retry.connect_clicked(glib::clone!(
@@ -457,7 +460,10 @@ impl Viewer {
             .is_some_and(|name| name == "player");
         let media = self.media.borrow().clone();
         let video = media.filter(|media| playing && media.has_video());
-        let allow_upscale = video.is_some();
+        let waiting_for_video = !playing
+            && self.stack.visible_child_name().as_deref() == Some("loading")
+            && matches!(self.context.media, PlayableMedia::Video { .. });
+        let allow_upscale = video.is_some() || waiting_for_video;
         let dimensions = if let Some(media) = video {
             let width = media.intrinsic_width();
             let height = media.intrinsic_height();
@@ -487,6 +493,8 @@ impl Viewer {
             }
         } else if playing {
             PlayableMedia::Audio.dimensions()
+        } else if waiting_for_video {
+            self.context.media.dimensions()
         } else {
             (360, 144)
         };
@@ -498,23 +506,29 @@ impl Viewer {
             header_width.max(control_width),
             header_height + control_height + 2,
         );
-        let (width, height) = fit_viewport(
-            dimensions,
-            self.screen,
-            chrome,
-            frame_spacing(&window),
-            allow_upscale,
-        );
-        // Wayland places a toplevel on map. Let GNOME centre the final size after
-        // switching sizes, without interrupting input after the chat regains focus.
-        let remap = window.is_visible()
-            && window.is_active()
-            && (window.default_width() != width.max(chrome.0)
-                || window.default_height() != height + chrome.1);
+        let (width, height) =
+            fit_viewport(dimensions, self.screen, chrome, self.frame, allow_upscale);
+        let size = (width.max(chrome.0), height + chrome.1);
+        if window.default_size() == size {
+            return;
+        }
+        // Wayland positions a changed toplevel on map. Win32 applies the
+        // requested size to the existing surface without raising the window.
+        #[cfg(unix)]
+        let remap = window.is_visible() && window.is_active();
+        #[cfg(unix)]
         if remap {
             window.set_visible(false);
         }
-        window.set_default_size(width.max(chrome.0), height + chrome.1);
+        window.set_default_size(size.0, size.1);
+        #[cfg(windows)]
+        {
+            window.set_size_request(size.0, size.1);
+            if let Some(surface) = window.surface() {
+                surface.request_layout();
+            }
+        }
+        #[cfg(unix)]
         if remap {
             window.present();
             self.focus_controls();
@@ -654,9 +668,12 @@ pub fn constrain_to_workspace(window: &adw::Window, screen: (i32, i32)) {
                     let bounds = (extent(work_width, screen.0), extent(work_height, screen.1));
                     let width = window.default_width();
                     let height = window.default_height();
-                    if width > bounds.0 || height > bounds.1 {
-                        let (width, height) =
-                            fit_viewport((width, height), bounds, (1, 0), (0, 0), false);
+                    if cfg!(windows) || width > bounds.0 || height > bounds.1 {
+                        let (width, height) = if width > bounds.0 || height > bounds.1 {
+                            fit_viewport((width, height), bounds, (1, 0), (0, 0), false)
+                        } else {
+                            (width.max(1), height.max(1))
+                        };
                         unsafe {
                             ffi::gdk_toplevel_size_set_min_size(size, width, height);
                             ffi::gdk_toplevel_size_set_size(size, width, height);
@@ -669,6 +686,13 @@ pub fn constrain_to_workspace(window: &adw::Window, screen: (i32, i32)) {
     });
 }
 
+#[cfg(windows)]
+pub fn frame_spacing(_: &adw::Window) -> (i32, i32) {
+    // Win32 applies the requested size to the entire surface, including CSD.
+    (0, 0)
+}
+
+#[cfg(unix)]
 pub fn frame_spacing(window: &adw::Window) -> (i32, i32) {
     let Some(content) = window.content() else {
         return (0, 0);
@@ -736,6 +760,7 @@ mod tests {
                 parent.upcast_ref::<gtk::Window>()
             );
             assert!(viewer.has_css_class("background"));
+            #[cfg(windows)]
             assert!(viewer.has_css_class("tgrust-window"));
             assert!(!viewer.is_modal());
             assert!(viewer.transient_for().is_none());

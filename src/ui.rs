@@ -349,6 +349,7 @@ fn build_window(
         .width_request(360)
         .height_request(480)
         .build();
+    #[cfg(windows)]
     window.add_css_class("tgrust-window");
 
     let root = gtk::Stack::new();

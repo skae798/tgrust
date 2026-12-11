@@ -2,6 +2,11 @@
   font-size: 1.16em;
 }
 
+.tgrust-window .message-time,
+.tgrust-window .video-meta {
+  font-size: 0.88em;
+}
+
 .chat-row {
   padding: 8px 10px;
 }
@@ -49,7 +54,7 @@
 }
 
 .message-time {
-  font-size: 0.88em;
+  font-size: 0.8em;
 }
 
 .composer {
@@ -113,7 +118,7 @@ scale.waveform-position slider {
   border-radius: 5px;
   background: rgba(0, 0, 0, 0.76);
   color: white;
-  font-size: 0.88em;
+  font-size: 0.8em;
 }
 
 .chat-title-button {
