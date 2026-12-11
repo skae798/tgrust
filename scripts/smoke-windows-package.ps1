@@ -35,9 +35,11 @@ try {
         $window = Find-PackageProcess | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
     } until ($window -or [DateTime]::UtcNow -ge $deadline)
     if (-not $window) { throw 'Portable demo did not open a Windows window within 30 seconds.' }
-    if (-not $window.CloseMainWindow() -or -not $window.WaitForExit(15000) -or $window.ExitCode -ne 0) {
-        throw 'Portable demo did not close successfully.'
-    }
+    # Keep a process handle open so Windows retains the exit status after shutdown.
+    $null = $window.Handle
+    if (-not $window.CloseMainWindow()) { throw 'Could not send a close request to the demo window.' }
+    if (-not $window.WaitForExit(15000)) { throw 'Portable demo did not exit within 15 seconds.' }
+    if ($window.ExitCode -ne 0) { throw "Portable demo exited with code $($window.ExitCode)." }
     Write-Output 'Portable demo opened and closed with only Windows on PATH.'
 } finally {
     Find-PackageProcess | Stop-Process

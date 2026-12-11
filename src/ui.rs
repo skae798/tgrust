@@ -10412,9 +10412,13 @@ mod tests {
                 None,
                 runtime,
             );
+            // Set the initial narrow geometry before mapping the test window again.
+            window.set_visible(false);
             window.set_default_size(360, 720);
+            window.present();
             ui.show_chat(1, None);
-            settle(|| ui.input.is_mapped() && ui.input.width() > 0 && window.width() <= 360);
+            settle(|| ui.input.is_mapped() && ui.input.width() > 0);
+            assert!(window.width() <= 360, "Dialog width: {}", window.width());
             ui.input.buffer().set_text("Черновик первого чата");
             let target = Conversation::from(1);
             let old = crate::uploads::fixture("old.txt", UploadKind::File, b"Old content");
