@@ -18,9 +18,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: UCRT64
-          location: C:\
           update: true
           install: >-
             mingw-w64-ucrt-x86_64-rust
@@ -36,13 +36,16 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
       - name: Check Rust and run native tests
         shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-          $env:PKG_CONFIG_PATH = 'C:\msys64\ucrt64\lib\pkgconfig'
-          $env:LIBCLANG_PATH = 'C:\msys64\ucrt64\bin'
+          $prefix = Join-Path $env:MSYS_ROOT 'ucrt64'
+          $env:Path = "$prefix\bin;$env:Path"
+          $env:PKG_CONFIG_PATH = "$prefix\lib\pkgconfig"
+          $env:LIBCLANG_PATH = "$prefix\bin"
           $env:CMAKE_GENERATOR = 'Ninja'
           $plugins = Join-Path $env:RUNNER_TEMP 'tgrust-codecs'
-          ./scripts/stage-windows-codecs.ps1 -Destination $plugins
+          ./scripts/stage-windows-codecs.ps1 -MsysRoot $env:MSYS_ROOT -Destination $plugins
           $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $plugins
           $env:GST_PLUGIN_PATH_1_0 = $plugins
           $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP 'tgrust-test-registry.bin'
@@ -58,8 +61,10 @@ jobs:
           exit $LASTEXITCODE
       - name: Build and archive portable application
         shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          ./scripts/build-windows.ps1
+          ./scripts/build-windows.ps1 -MsysRoot $env:MSYS_ROOT
           ./scripts/smoke-windows-package.ps1 -PackageDirectory 'dist/tgrust-windows-x86_64'
           $archive = 'dist/tgrust-windows-x86_64.zip'
           Compress-Archive -LiteralPath 'dist/tgrust-windows-x86_64' -DestinationPath $archive
