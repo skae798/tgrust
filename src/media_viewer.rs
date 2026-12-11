@@ -49,10 +49,10 @@ pub type SaveAttachment = Box<dyn Fn(&adw::Window)>;
 pub(crate) fn viewer_window(parent: &adw::ApplicationWindow, title: &str) -> adw::Window {
     let window = adw::Window::builder()
         .title(title)
-        .css_classes(["tgrust-window"])
         .modal(false)
         .resizable(false)
         .build();
+    window.add_css_class("tgrust-window");
     window.set_display(&gtk::prelude::WidgetExt::display(parent));
     window.set_application(parent.application().as_ref());
     // Keep this a normal toplevel so the compositor can center it in the work area.
@@ -735,6 +735,8 @@ mod tests {
                 viewer.upcast_ref::<gtk::Window>(),
                 parent.upcast_ref::<gtk::Window>()
             );
+            assert!(viewer.has_css_class("background"));
+            assert!(viewer.has_css_class("tgrust-window"));
             assert!(!viewer.is_modal());
             assert!(viewer.transient_for().is_none());
             assert!(

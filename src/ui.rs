@@ -344,12 +344,12 @@ fn build_window(
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(title)
-        .css_classes(["tgrust-window"])
         .default_width(1050)
         .default_height(720)
         .width_request(360)
         .height_request(480)
         .build();
+    window.add_css_class("tgrust-window");
 
     let root = gtk::Stack::new();
     root.set_transition_type(gtk::StackTransitionType::Crossfade);

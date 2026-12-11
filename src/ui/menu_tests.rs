@@ -376,6 +376,8 @@ fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
             None,
             runtime,
         );
+        assert!(window.has_css_class("background"));
+        assert!(window.has_css_class("tgrust-window"));
         window.set_default_size(360, 720);
         ui.split.set_show_content(false);
         let app_menu = menu(&window, "Меню приложения (F10)").unwrap();
