@@ -59,10 +59,19 @@ try {
     # Windows Pixbuf resolves the relative DLL entries from the bundled prefix.
     Get-ChildItem -LiteralPath (Join-Path $OutputDirectory 'lib\gdk-pixbuf-2.0') -Recurse -Filter 'loaders.cache' |
         ForEach-Object {
-            $entries = Get-Content -LiteralPath $_.FullName
-            if ($entries -match '^"(?:[A-Za-z]:|[\\/])') { throw "Non-relocatable Pixbuf cache: $($_.FullName)" }
-            $entries | Where-Object { $_ -notlike '# LoaderDir =*' } |
-                Set-Content -LiteralPath $_.FullName -Encoding utf8
+            $cache = $_
+            $entries = Get-Content -LiteralPath $cache.FullName | ForEach-Object {
+                if ($_ -match '^"(?:[A-Za-z]:|[\\/])[^"]*[\\/](?<name>[^"\\/]+\.dll)"$') {
+                    $loader = Join-Path $cache.DirectoryName "loaders\$($Matches.name)"
+                    if (-not (Test-Path -LiteralPath $loader -PathType Leaf)) {
+                        throw "Missing packaged Pixbuf module: $loader"
+                    }
+                    '"' + [IO.Path]::GetRelativePath($OutputDirectory, $loader).Replace('\', '\\') + '"'
+                } elseif ($_ -notlike '# LoaderDir =*') {
+                    $_
+                }
+            }
+            $entries | Set-Content -LiteralPath $cache.FullName -Encoding utf8
         }
     $appIcon = Join-Path $OutputDirectory 'share\icons\hicolor\256x256\apps'
     New-Item -ItemType Directory -Path $appIcon -Force | Out-Null

@@ -270,8 +270,12 @@ fn viewer_frames(
 ) {
     gtk::test_synced(move || {
         adw::init().unwrap();
+        let display = gtk::gdk::Display::default().unwrap();
+        #[cfg(windows)]
+        assert_eq!(display.type_().name(), "GdkWin32Display");
+        #[cfg(not(windows))]
         assert_eq!(
-            gtk::gdk::Display::default().unwrap().type_().name(),
+            display.type_().name(),
             "GdkWaylandDisplay",
             "Run video frame scenes through scripts/test-ui.sh --wayland"
         );

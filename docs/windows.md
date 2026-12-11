@@ -26,8 +26,13 @@ Unix-права 0700/0600 сохраняются на Linux. Дополните�
 независимые потоки чтения. Сохранение по выбранному пути завершается без
 перезаписи существующего файла.
 
-В Windows доступно ручное обновление. Закройте клиент и
-замените всю папку приложения. GNOME/Wayland и Flatpak проверяются на Linux.
+Для установки в профиль Windows из папки исходников выполните
+`./scripts/install-windows.ps1 -PackageDirectory ПАПКА`. Установщик проверяет
+SHA-256 файлов, копирует выпуск в `%LOCALAPPDATA%\Programs\tgrust` и
+добавляет ярлык в «Пуск → Все приложения». Для обновления запустите ту же
+команду с новой сборкой и перезапустите клиент. Папки программы отделены
+от данных аккаунтов. Для portable-копии закройте клиент и замените всю
+папку приложения. GNOME/Wayland и Flatpak проверяются на Linux.
 
 ## Сборка
 
@@ -97,8 +102,12 @@ KeyFile formats are unchanged. DACLs protect private files; a separate
 while either client is running. Linux authorization import and live
 Telegram behavior require separate account-level verification.
 
-Windows updates are manual. Close the application and
-replace its complete folder to update. Keep GNOME/Wayland and Flatpak
+To install for the current Windows user, run
+`./scripts/install-windows.ps1 -PackageDirectory DIRECTORY` from the
+source checkout. The installer verifies the file hashes, copies the
+release to `%LOCALAPPDATA%\Programs\tgrust`, and adds a Start menu shortcut.
+To update, run the same command with a new build and restart the client.
+For a portable copy, close the application and replace its complete folder. Keep GNOME/Wayland and Flatpak
 checks on Linux. Run the verification commands above and use demo
 data for graphical checks. Offline tests do not establish real Telegram
 authentication, delivery or authorization restoration.
