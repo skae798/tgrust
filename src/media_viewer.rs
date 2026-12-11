@@ -41,7 +41,6 @@ struct Viewer {
     source: RefCell<Option<PlaybackSource>>,
     task: RefCell<Option<tokio::task::AbortHandle>>,
     screen: (i32, i32),
-    frame: (i32, i32),
     closed: Cell<bool>,
 }
 
@@ -176,7 +175,6 @@ pub fn open(
         source: RefCell::new(None),
         task: RefCell::new(None),
         screen,
-        frame: frame_spacing(&window),
         closed: Cell::new(false),
     });
     state.retry.connect_clicked(glib::clone!(
@@ -460,10 +458,11 @@ impl Viewer {
             .is_some_and(|name| name == "player");
         let media = self.media.borrow().clone();
         let video = media.filter(|media| playing && media.has_video());
-        let waiting_for_video = !playing
+        let waiting_for_video = cfg!(windows)
+            && !playing
             && self.stack.visible_child_name().as_deref() == Some("loading")
             && matches!(self.context.media, PlayableMedia::Video { .. });
-        let allow_upscale = video.is_some() || waiting_for_video;
+        let allow_upscale = cfg!(windows) && (video.is_some() || waiting_for_video);
         let dimensions = if let Some(media) = video {
             let width = media.intrinsic_width();
             let height = media.intrinsic_height();
@@ -506,8 +505,13 @@ impl Viewer {
             header_width.max(control_width),
             header_height + control_height + 2,
         );
-        let (width, height) =
-            fit_viewport(dimensions, self.screen, chrome, self.frame, allow_upscale);
+        let (width, height) = fit_viewport(
+            dimensions,
+            self.screen,
+            chrome,
+            frame_spacing(&window),
+            allow_upscale,
+        );
         let size = (width.max(chrome.0), height + chrome.1);
         if window.default_size() == size {
             return;
@@ -706,6 +710,8 @@ pub fn frame_spacing(window: &adw::Window) -> (i32, i32) {
     )
 }
 
+pub(crate) const VIEWPORT_PERCENT: i32 = if cfg!(windows) { 30 } else { 25 };
+
 pub fn fit_viewport(
     (width, height): (i32, i32),
     (screen_width, screen_height): (i32, i32),
@@ -724,7 +730,7 @@ pub fn fit_viewport(
     );
     let chrome_width = f64::from(chrome_width.max(1)) + frame_width;
     let chrome_height = f64::from(chrome_height.max(0)) + frame_height;
-    let area = screen_width * screen_height * 0.30;
+    let area = screen_width * screen_height * f64::from(VIEWPORT_PERCENT) / 100.0;
     // Solve (width * scale + frame_width) * (height * scale + chrome_height) <= area.
     let remaining = (area - frame_width * chrome_height).max(0.0);
     let linear = width * chrome_height + height * frame_width;
@@ -745,7 +751,7 @@ pub fn fit_viewport(
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_viewport, viewer_window};
+    use super::{VIEWPORT_PERCENT, fit_viewport, viewer_window};
     use adw::prelude::*;
 
     #[test]
@@ -787,7 +793,7 @@ mod tests {
                             (fitted.1 + chrome.1 + frame.1),
                         );
                         assert!(
-                            10 * outer.0 * outer.1 <= 3 * screen.0 * screen.1,
+                            100 * outer.0 * outer.1 <= VIEWPORT_PERCENT * screen.0 * screen.1,
                             "{dimensions:?} {chrome:?} {frame:?} -> {outer:?}"
                         );
                         assert!(outer.0 <= screen.0 && outer.1 <= screen.1);
@@ -804,6 +810,7 @@ mod tests {
             (1, 1)
         );
     }
+    #[cfg(windows)]
     #[test]
     fn small_visual_media_uses_close_to_thirty_percent_of_the_screen() {
         let screen = (1920, 1080);

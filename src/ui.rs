@@ -9052,7 +9052,7 @@ impl Ui {
             screen,
             (header_width, header_height),
             crate::media_viewer::frame_spacing(&viewer),
-            true,
+            cfg!(windows),
         );
         let content = gtk::Overlay::new();
         content.add_overlay(&picture);
@@ -10706,9 +10706,12 @@ mod tests {
         for screen @ (screen_width, screen_height) in [(1280, 800), (800, 1280), (640, 480)] {
             for (width, height) in [(480, 300), (1600, 1200), (900, 1600), (15, 1600), (1600, 9)] {
                 let (fitted_width, fitted_height) =
-                    photo_viewport((width, height), screen, (44, 47), (10, 10), true);
+                    photo_viewport((width, height), screen, (44, 47), (10, 10), cfg!(windows));
                 let area = (fitted_width.max(44) + 10) * (fitted_height + 47 + 10);
-                assert!(10 * area <= 3 * screen_width * screen_height);
+                assert!(
+                    100 * area
+                        <= crate::media_viewer::VIEWPORT_PERCENT * screen_width * screen_height
+                );
                 assert!((fitted_width * height - fitted_height * width).abs() <= width.max(height));
             }
         }
