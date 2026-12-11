@@ -7,7 +7,6 @@ mod tests;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -152,9 +151,10 @@ struct Page {
 }
 
 struct Bundle {
+    // Close the anonymous Windows spool before TempDir removes its directory.
+    spool: File,
     root: tempfile::TempDir,
     destination: PathBuf,
-    spool: File,
     count: u64,
     pages: Vec<Page>,
 }
@@ -174,13 +174,8 @@ impl Bundle {
         let root = tempfile::Builder::new()
             .prefix(".tgrust-export-")
             .tempdir_in(parent)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
-        std::fs::create_dir(root.path().join("media"))?;
-        std::fs::set_permissions(
-            root.path().join("media"),
-            std::fs::Permissions::from_mode(0o700),
-        )?;
+        crate::platform::protect_created_directory(root.path())?;
+        crate::platform::private_directory(&root.path().join("media"))?;
         let spool = tempfile::tempfile_in(root.path())?;
         Ok(Self {
             root,
@@ -304,15 +299,12 @@ impl Bundle {
         )?;
         index.flush()?;
         index.get_ref().sync_all()?;
+        drop(index);
+        drop(json);
+        drop(self.spool);
         check_cancelled(&flag)?;
-        rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            self.root.path(),
-            rustix::fs::CWD,
-            &self.destination,
-            rustix::fs::RenameFlags::NOREPLACE,
-        )
-        .context("Не удалось сохранить архив без перезаписи существующего пути")?;
+        crate::platform::rename_directory_noclobber(self.root.path(), &self.destination)
+            .context("Не удалось сохранить архив без перезаписи существующего пути")?;
         let _ = self.root.keep();
         Ok(ChatExportReport {
             directory: self.destination,
@@ -322,11 +314,9 @@ impl Bundle {
 }
 
 fn create_file(path: &Path) -> Result<File> {
-    Ok(OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?)
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    crate::platform::protect_file(&file)?;
+    Ok(file)
 }
 
 fn page_name(page: u64) -> String {

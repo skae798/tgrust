@@ -749,7 +749,7 @@ mod tests {
             assert!(window.visible_dialog().is_none());
             assert!(!ui.messages.borrow()[&903].poll.as_ref().unwrap().closed);
             assert!(ui.toasts.measure(gtk::Orientation::Horizontal, -1).0 <= window.width());
-            window.close();
+            crate::test_windows::close_application_window(&window);
         });
     }
 }

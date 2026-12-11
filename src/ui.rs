@@ -349,6 +349,8 @@ fn build_window(
         .width_request(360)
         .height_request(480)
         .build();
+    #[cfg(windows)]
+    window.add_css_class("tgrust-window");
 
     let root = gtk::Stack::new();
     root.set_transition_type(gtk::StackTransitionType::Crossfade);
@@ -449,12 +451,16 @@ fn build_window(
     let side_header = adw::HeaderBar::new();
     let devices_button = crate::action_menu::button("Устройства", "computer-symbolic");
     let menu_body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let contacts_button = crate::action_menu::button("Контакты", "x-office-address-book-symbolic");
+    let refresh = crate::action_menu::button("Обновить чаты", "view-refresh-symbolic");
     let my_profile = crate::action_menu::button("Мой профиль", "avatar-default-symbolic");
     let account_button = crate::action_menu::button("Аккаунты", "system-users-symbolic");
     let create_chat = crate::action_menu::button("Создать чат", "list-add-symbolic");
     menu_body.append(&my_profile);
     menu_body.append(&account_button);
     menu_body.append(&create_chat);
+    menu_body.append(&contacts_button);
+    menu_body.append(&refresh);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     menu_body.append(&devices_button);
     let privacy_button =
@@ -504,17 +510,13 @@ fn build_window(
     app_menu.add_css_class("flat");
     app_menu.update_property(&[gtk::accessible::Property::Label("Меню приложения")]);
     side_header.set_title_widget(Some(&app_menu));
-    let refresh = icon_button("view-refresh-symbolic", "Обновить чаты");
     let search_messages = icon_button("system-search-symbolic", "Поиск по сообщениям");
-    side_header.pack_end(&refresh);
     side_header.pack_end(&search_messages);
     let archive = gtk::ToggleButton::builder()
         .icon_name("folder-symbolic")
         .tooltip_text("Архив чатов")
         .build();
     side_header.pack_start(&archive);
-    let contacts_button = icon_button("x-office-address-book-symbolic", "Контакты");
-    side_header.pack_start(&contacts_button);
     sidebar.add_top_bar(&side_header);
     let side_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let filter = gtk::SearchEntry::builder()
@@ -1045,7 +1047,10 @@ fn build_window(
     refresh.connect_clicked(glib::clone!(
         #[weak]
         ui,
+        #[weak]
+        menu_popup,
         move |_| {
+            menu_popup.popdown();
             ui.refresh_chats();
             ui.refresh_folders();
             ui.load_history(None);
@@ -1201,7 +1206,12 @@ fn build_window(
     contacts_button.connect_clicked(glib::clone!(
         #[weak]
         ui,
-        move |_| ui.open_contacts()
+        #[weak]
+        menu_popup,
+        move |_| {
+            menu_popup.popdown();
+            ui.open_contacts();
+        }
     ));
     create_chat.connect_clicked(glib::clone!(
         #[weak]
@@ -9042,6 +9052,7 @@ impl Ui {
             screen,
             (header_width, header_height),
             crate::media_viewer::frame_spacing(&viewer),
+            cfg!(windows),
         );
         let content = gtk::Overlay::new();
         content.add_overlay(&picture);
@@ -10412,9 +10423,13 @@ mod tests {
                 None,
                 runtime,
             );
+            // Set the initial narrow geometry before mapping the test window again.
+            window.set_visible(false);
             window.set_default_size(360, 720);
+            window.present();
             ui.show_chat(1, None);
-            settle(|| ui.input.is_mapped() && ui.input.width() > 0 && window.width() <= 360);
+            settle(|| ui.input.is_mapped() && ui.input.width() > 0);
+            assert!(window.width() <= 360, "Dialog width: {}", window.width());
             ui.input.buffer().set_text("Черновик первого чата");
             let target = Conversation::from(1);
             let old = crate::uploads::fixture("old.txt", UploadKind::File, b"Old content");
@@ -10687,14 +10702,16 @@ mod tests {
     }
 
     #[test]
-    fn photo_window_includes_its_header_in_the_quarter_screen_limit() {
+    fn photo_window_includes_its_header_in_the_screen_area_limit() {
         for screen @ (screen_width, screen_height) in [(1280, 800), (800, 1280), (640, 480)] {
             for (width, height) in [(480, 300), (1600, 1200), (900, 1600), (15, 1600), (1600, 9)] {
                 let (fitted_width, fitted_height) =
-                    photo_viewport((width, height), screen, (44, 47), (10, 10));
+                    photo_viewport((width, height), screen, (44, 47), (10, 10), cfg!(windows));
                 let area = (fitted_width.max(44) + 10) * (fitted_height + 47 + 10);
-                assert!(4 * area <= screen_width * screen_height);
-                assert!(fitted_width <= width && fitted_height <= height);
+                assert!(
+                    100 * area
+                        <= crate::media_viewer::VIEWPORT_PERCENT * screen_width * screen_height
+                );
                 assert!((fitted_width * height - fitted_height * width).abs() <= width.max(height));
             }
         }

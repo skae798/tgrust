@@ -117,7 +117,7 @@ jobs:
             exit 0
           fi
           gh release create "$tag" dist/tgrust-fedora45-x86_64 \
-            --target "$GITHUB_SHA" --latest \
+            --target "$GITHUB_SHA" --latest=false \
             --title "tgrust для Fedora 45 x86_64, сборка $GITHUB_RUN_NUMBER" \
             --notes "Проверенная сборка коммита $GITHUB_SHA для нативного клиента Fedora 45 x86_64."
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"

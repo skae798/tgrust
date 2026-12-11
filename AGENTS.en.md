@@ -6,7 +6,7 @@ This is the English translation of [AGENTS.md](AGENTS.md).
 
 ## Goals and status
 
-Develop an unofficial Telegram client in Rust for GNOME and Wayland. Verify advertised features against the code and tests. Update both README versions when launch instructions, dependencies, limitations, or features change. Update this translation when the agent instructions change.
+Develop an unofficial Telegram client in Rust with GTK4 and Libadwaita. Windows x86-64 is the primary platform. Preserve Linux compatibility and record which checks ran on each platform. Verify advertised features against the code and tests. Update both README versions when launch instructions, dependencies, limitations, or features change. Update this translation when the agent instructions change.
 
 ## Code
 

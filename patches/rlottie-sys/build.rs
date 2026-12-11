@@ -39,6 +39,7 @@ fn main() {
     let include_paths = vec![source.join("inc")];
     println!("cargo:rerun-if-changed=wrapper.h");
     let bindings = bindgen::Builder::default()
+        .clang_arg(if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { "-DLOT_STATIC" } else { "-DLOT_BUILD" })
         .formatter(bindgen::Formatter::Prettyplease)
         .clang_args(
             include_paths

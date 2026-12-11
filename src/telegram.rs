@@ -6124,7 +6124,7 @@ mod tests {
         let second = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)
+            .open(crate::storage::lease_path(path))
             .unwrap();
         assert!(matches!(
             second.try_lock(),
@@ -6136,7 +6136,7 @@ mod tests {
         let second = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)
+            .open(crate::storage::lease_path(path))
             .unwrap();
         second
             .try_lock()
@@ -6150,7 +6150,7 @@ mod tests {
                 let file = std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
-                    .open(path)
+                    .open(crate::storage::lease_path(path))
                     .unwrap();
                 match file.try_lock() {
                     Ok(()) => return file,

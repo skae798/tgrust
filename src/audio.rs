@@ -391,6 +391,13 @@ impl InlinePlayer {
             return;
         };
         self.loading("Подготовка аудио… Нажмите для отмены");
+        let file = match file {
+            Ok(file) => file,
+            Err(error) => {
+                self.error(&format!("Не удалось открыть аудио: {error}"));
+                return;
+            }
+        };
         let stream = gtk::MediaFile::new();
         if let Some(previous) = self.stream.replace(Some(stream.clone())) {
             previous.clear();

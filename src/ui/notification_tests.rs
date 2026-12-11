@@ -78,7 +78,7 @@ fn forum_notification_opens_its_topic_without_consuming_other_drafts() {
             editor_text(&ui.input.buffer()).text,
             "Вымышленный черновик обычного чата"
         );
-        window.close();
+        crate::test_windows::close_application_window(&window);
     });
 }
 

@@ -156,7 +156,11 @@ impl Reader {
             "Недопустимый размер видеостикера"
         );
         gst::init()?;
-        let pipeline = gst::parse::launch(r#"filesrc name=input ! matroskademux ! capsfilter caps="video/x-vp9,width=(int)[1,512],height=(int)[1,512]" ! decodebin force-sw-decoders=true ! videoconvert ! videorate ! video/x-raw,format=BGRA,framerate=30/1,pixel-aspect-ratio=1/1 ! appsink name=frames sync=false max-buffers=1 drop=false enable-last-sample=false"#)?
+        #[cfg(unix)]
+        let input = "filesrc";
+        #[cfg(windows)]
+        let input = "appsrc";
+        let pipeline = gst::parse::launch(&format!(r#"{input} name=input ! matroskademux ! capsfilter caps="video/x-vp9,width=(int)[1,512],height=(int)[1,512]" ! decodebin force-sw-decoders=true ! videoconvert ! videorate ! video/x-raw,format=BGRA,framerate=30/1,pixel-aspect-ratio=1/1 ! appsink name=frames sync=false max-buffers=1 drop=false enable-last-sample=false"#))?
             .downcast::<gst::Pipeline>().map_err(|_| anyhow::anyhow!("Не удалось создать декодер"))?;
         let stop = Stop(pipeline.clone());
         pipeline.connect_deep_element_added(|_, _, element| {
@@ -167,10 +171,18 @@ impl Reader {
                 element.set_property("threads", 2u32);
             }
         });
+        #[cfg(unix)]
         pipeline
             .by_name("input")
             .context("Источник отсутствует")?
             .set_property("location", file.path().to_str().unwrap());
+        // Matroska pull mode preserves the VP9 alpha track on Windows.
+        #[cfg(windows)]
+        crate::poll_video::setup_source(
+            &pipeline.by_name("input").context("Источник отсутствует")?,
+            Arc::new(file.file.try_clone()?),
+            gstreamer_app::AppStreamType::RandomAccess,
+        );
         let sink = pipeline
             .by_name("frames")
             .and_then(|element| element.downcast::<gstreamer_app::AppSink>().ok())
@@ -316,7 +328,7 @@ mod tests {
     use std::io::Write;
 
     fn sample(bytes: &[u8]) -> PlaybackFile {
-        let mut file = tempfile::tempfile().unwrap();
+        let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
         file.write_all(bytes).unwrap();
         PlaybackFile {
             file,

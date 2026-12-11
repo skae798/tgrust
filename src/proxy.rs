@@ -1,7 +1,6 @@
-use std::fs::{self, DirBuilder, File, Permissions};
+use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::net::Ipv6Addr;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -78,13 +77,13 @@ pub fn save(settings: &ProxySettings) -> Result<()> {
 }
 
 fn has_private_directory(directory: &Path) -> Result<bool> {
-    let info = match fs::symlink_metadata(directory) {
-        Ok(info) => info,
+    match fs::symlink_metadata(directory) {
+        Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
-    };
+    }
     ensure!(
-        info.is_dir() && info.mode() & 0o077 == 0,
+        crate::platform::private_path(directory, true)?,
         "Каталог настроек прокси должен быть обычным каталогом с правами 0700"
     );
     Ok(true)
@@ -95,19 +94,18 @@ fn load_in(directory: &Path) -> Result<ProxySettings> {
         return Ok(ProxySettings::default());
     }
     let path = directory.join(FILE);
-    let info = match fs::symlink_metadata(&path) {
-        Ok(info) => info,
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(ProxySettings::default()),
         Err(error) => return Err(error.into()),
-    };
+    }
     ensure!(
-        info.is_file() && info.nlink() == 1 && info.mode() & 0o077 == 0,
+        crate::platform::private_path(&path, false)?,
         "Настройки прокси должны храниться в обычном файле с правами 0600"
     );
-    let file = File::open(path)?;
-    let opened = file.metadata()?;
+    let file = File::open(&path)?;
     ensure!(
-        (opened.dev(), opened.ino()) == (info.dev(), info.ino()),
+        crate::platform::same_file(&path, &file)?,
         "Файл настроек изменился при чтении"
     );
     let mut data = String::new();
@@ -150,14 +148,10 @@ fn save_in(directory: &Path, settings: &ProxySettings) -> Result<()> {
         .all(|value| value.len() <= 1024 && !value.contains('\0')),
         "Некорректные или слишком длинные параметры прокси"
     );
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
+    crate::platform::private_directory(directory)?;
     has_private_directory(directory)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.as_file()
-        .set_permissions(Permissions::from_mode(0o600))?;
+    crate::platform::protect_file(file.as_file())?;
     let key = gtk::glib::KeyFile::new();
     key.set_boolean(GROUP, "Enabled", settings.enabled);
     for (name, value) in [
@@ -177,8 +171,11 @@ fn save_in(directory: &Path, settings: &ProxySettings) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::fs::Permissions;
     use std::net::{Ipv4Addr, SocketAddrV4, SocketAddrV6};
-    use std::os::unix::fs::symlink;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -222,6 +219,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn private_settings_round_trip_and_refuse_non_private_inputs() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("tgrust");

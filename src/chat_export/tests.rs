@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicUsize;
 
@@ -191,10 +192,12 @@ fn large_selection_is_chronological_paginated_escaped_and_lossless_in_json() {
         let index = std::fs::read_to_string(destination.join("index.html")).unwrap();
         assert!(!index.contains("</title><script>"));
         assert!(index.contains("messages-000003.html"));
+        #[cfg(unix)]
         assert_eq!(
             destination.metadata().unwrap().permissions().mode() & 0o777,
             0o700
         );
+        #[cfg(unix)]
         assert_eq!(
             destination
                 .join("messages.json")
@@ -213,11 +216,15 @@ fn large_selection_is_chronological_paginated_escaped_and_lossless_in_json() {
 fn message_and_day_limits_include_the_boundary_and_deduplicate() {
     runtime().block_on(async {
         let temporary = tempfile::tempdir().unwrap();
-        for (scope, expected) in [
-            (ChatExportScope::LastMessages { count: 2 }, vec![2, 3]),
-            (ChatExportScope::LastDays { days: 1 }, vec![2, 3]),
+        for (directory, scope, expected) in [
+            (
+                "messages",
+                ChatExportScope::LastMessages { count: 2 },
+                vec![2, 3],
+            ),
+            ("days", ChatExportScope::LastDays { days: 1 }, vec![2, 3]),
         ] {
-            let destination = temporary.path().join(format!("{scope:?}"));
+            let destination = temporary.path().join(directory);
             let fake = source(vec![
                 row(3, 1_800_000_000),
                 row(3, 1_800_000_000),
@@ -418,6 +425,7 @@ fn a_history_failure_discards_the_entire_unfinished_archive() {
 }
 
 #[test]
+#[cfg(unix)]
 fn existing_and_dangling_destination_symlinks_are_not_followed() {
     runtime().block_on(async {
         let temporary = tempfile::tempdir().unwrap();

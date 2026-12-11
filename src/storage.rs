@@ -1,7 +1,7 @@
+#[cfg(unix)]
 use std::env;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,18 +26,10 @@ impl PlaybackDownload {
             (1..=4 * 1024_u64.pow(3)).contains(&expected),
             "Размер медиа должен быть от 1 байта до 4 ГиБ"
         );
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)?;
-        let metadata = fs::symlink_metadata(directory)?;
-        ensure!(
-            metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
-            "Каталог предпросмотра должен быть обычным каталогом с правами 0700"
-        );
-        let file = tempfile::tempfile_in(directory)
+        crate::platform::private_directory(directory)?;
+        let file = crate::platform::temporary_file(directory)
             .context("Не удалось создать временное хранилище медиа")?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        crate::platform::protect_file(&file)?;
         let writer = tokio::fs::File::from_std(file.try_clone()?);
         Ok(Self {
             file,
@@ -84,6 +76,9 @@ impl PlaybackDownload {
 }
 
 fn temporary_directory(purpose: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    let base = gtk::glib::user_cache_dir();
+    #[cfg(unix)]
     let base = env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -94,28 +89,23 @@ fn temporary_directory(purpose: &str) -> Result<PathBuf> {
 
 pub(crate) fn temporary_file(purpose: &str) -> Result<File> {
     let directory = temporary_directory(purpose)?;
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)?;
-    let metadata = fs::symlink_metadata(&directory)?;
-    ensure!(
-        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
-        "Временный каталог должен быть обычным каталогом с правами 0700"
-    );
-    let file =
-        tempfile::tempfile_in(&directory).context("Не удалось подготовить временный файл")?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    crate::platform::private_directory(&directory)?;
+    let file = crate::platform::temporary_file(&directory)
+        .context("Не удалось подготовить временный файл")?;
+    crate::platform::protect_file(&file)?;
     Ok(file)
 }
 
 /// Explicitly unlock before closing: a forked child can briefly inherit the
 /// same open file description before exec closes its CLOEXEC descriptor.
-pub struct SessionLock(File);
+pub struct SessionLock(File, #[cfg(windows)] File);
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = self.0.unlock();
+        #[cfg(windows)]
+        let _ = self.1.unlock();
     }
 }
 
@@ -135,12 +125,8 @@ impl SessionRemoval {
     }
 
     pub fn remove(self) -> Result<()> {
-        let locked = self.lock.0.metadata()?;
-        let current = fs::symlink_metadata(&self.path)?;
         ensure!(
-            current.is_file()
-                && current.nlink() == 1
-                && (current.dev(), current.ino()) == (locked.dev(), locked.ino()),
+            crate::platform::same_file(&self.path, &self.lock.0)?,
             "Файл сессии изменился после открытия"
         );
         let sidecars = ["-wal", "-shm", "-journal"].map(|suffix| {
@@ -150,8 +136,8 @@ impl SessionRemoval {
         });
         for path in &sidecars {
             match fs::symlink_metadata(path) {
-                Ok(info) => ensure!(
-                    info.is_file() && info.nlink() == 1,
+                Ok(_) => ensure!(
+                    crate::platform::single_file(path)?,
                     "Некорректный служебный файл сессии"
                 ),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -172,6 +158,9 @@ impl SessionRemoval {
 }
 
 fn session_directory() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let base = gtk::glib::user_data_dir();
+    #[cfg(unix)]
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -192,11 +181,7 @@ fn open_profile_in(
     profile: &crate::model::AccountProfile,
     create: bool,
 ) -> Result<(PathBuf, SessionLock)> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .context("Не удалось создать каталог сессии")?;
+    crate::platform::private_directory(directory).context("Не удалось создать каталог сессии")?;
     check_session_directory(directory)?;
     let path = directory.join(format!("{}.session", profile.key()));
     let file = lock_session_file(&path, create)?;
@@ -204,9 +189,8 @@ fn open_profile_in(
 }
 
 fn check_session_directory(directory: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(directory)?;
     ensure!(
-        metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+        crate::platform::private_path(directory, true)?,
         "Каталог сессии {} должен быть обычным каталогом с правами 0700",
         directory.display()
     );
@@ -220,13 +204,12 @@ fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
         Err(error) => return Err(error.into()),
     };
     ensure!(
-        info.is_file() && info.mode() & 0o077 == 0 && info.nlink() == 1 && info.len() <= 4096,
+        crate::platform::private_path(path, false)? && info.len() <= 4096,
         "Настройки должны быть обычным файлом с правами 0600"
     );
     let file = File::open(path)?;
-    let opened = file.metadata()?;
     ensure!(
-        (info.dev(), info.ino()) == (opened.dev(), opened.ino()),
+        crate::platform::same_file(path, &file)?,
         "Файл настроек изменился при чтении"
     );
     let mut text = String::new();
@@ -248,8 +231,7 @@ fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<
     let data = key_file.to_data();
     ensure!(data.len() <= 4096, "Файл настроек слишком длинный");
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    crate::platform::protect_file(file.as_file())?;
     file.write_all(data.as_bytes())?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -308,10 +290,7 @@ pub fn application_credentials() -> Result<Option<(i32, String)>> {
 
 pub fn save_application_credentials(id: i32, hash: &str) -> Result<()> {
     let directory = gtk::glib::user_config_dir().join("tgrust");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)?;
+    crate::platform::private_directory(&directory)?;
     let key_file = gtk::glib::KeyFile::new();
     key_file.set_integer("Telegram", "ApiId", id);
     key_file.set_string("Telegram", "ApiHash", hash);
@@ -348,7 +327,7 @@ fn find_saved_accounts(directory: &Path) -> Result<Vec<crate::model::AccountProf
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        if metadata.is_file() && metadata.nlink() == 1 && metadata.len() != 0 {
+        if metadata.len() != 0 && crate::platform::single_file(&entry.path())? {
             profiles.push(profile);
         }
     }
@@ -356,32 +335,73 @@ fn find_saved_accounts(directory: &Path) -> Result<Vec<crate::model::AccountProf
     Ok(profiles)
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn lease_path(path: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        path.to_owned()
+    }
+    #[cfg(windows)]
+    {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(".lock");
+        PathBuf::from(name)
+    }
+}
+
 pub(crate) fn lock_session_file(path: &Path, create: bool) -> Result<SessionLock> {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
-    let created = create.then(|| options.clone().create_new(true).mode(0o600).open(path));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let created = create.then(|| options.clone().create_new(true).open(path));
     let file = match created {
         Some(Ok(file)) => file,
         Some(Err(error)) if error.kind() != std::io::ErrorKind::AlreadyExists => {
             return Err(error).context("Не удалось открыть файл сессии");
         }
         _ => {
-            let metadata = fs::symlink_metadata(path)?;
             ensure!(
-                metadata.is_file() && metadata.nlink() == 1,
+                crate::platform::single_file(path)?,
                 "Файл сессии должен быть обычным файлом без ссылок"
             );
             let file = options.open(path)?;
-            let opened = file.metadata()?;
             ensure!(
-                metadata.dev() == opened.dev() && metadata.ino() == opened.ino(),
+                crate::platform::same_file(path, &file)?,
                 "Файл сессии изменился во время открытия"
             );
             file
         }
     };
-    // On Linux flock is independent of SQLite's POSIX byte-range locks.
-    match file.try_lock() {
+    // Windows database byte-range locks must not overlap the application lease.
+    #[cfg(windows)]
+    let lease = {
+        let name = lease_path(path);
+        if name.exists() {
+            ensure!(
+                crate::platform::single_file(&name)?,
+                "Некорректный файл блокировки"
+            );
+        }
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&name)?;
+        ensure!(
+            crate::platform::same_file(&name, &lease)?,
+            "Файл блокировки изменился"
+        );
+        crate::platform::protect_file(&lease)?;
+        lease
+    };
+    #[cfg(unix)]
+    let lease = &file;
+    match lease.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
             anyhow::bail!("Эта сессия уже открыта в другом экземпляре tgrust");
@@ -390,17 +410,17 @@ pub(crate) fn lock_session_file(path: &Path, create: bool) -> Result<SessionLock
             return Err(error).context("Не удалось заблокировать файл сессии");
         }
     }
-    let lock = SessionLock(file);
+    let lock = SessionLock(
+        file,
+        #[cfg(windows)]
+        lease,
+    );
     // The path can be unlinked between opening it and taking the lock.
-    let current = fs::symlink_metadata(path)?;
-    let opened = lock.0.metadata()?;
     ensure!(
-        current.is_file()
-            && current.nlink() == 1
-            && (current.dev(), current.ino()) == (opened.dev(), opened.ino()),
+        crate::platform::same_file(path, &lock.0)?,
         "Файл сессии изменился во время открытия"
     );
-    lock.0.set_permissions(fs::Permissions::from_mode(0o600))?;
+    crate::platform::protect_file(&lock.0)?;
     Ok(lock)
 }
 
@@ -470,9 +490,11 @@ impl PendingSave {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
     #[test]
     fn playback_storage_is_anonymous_private_bounded_and_can_restart() {
@@ -812,3 +834,6 @@ mod tests {
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests;

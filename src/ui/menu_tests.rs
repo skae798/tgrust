@@ -376,6 +376,9 @@ fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
             None,
             runtime,
         );
+        assert!(window.has_css_class("background"));
+        #[cfg(windows)]
+        assert!(window.has_css_class("tgrust-window"));
         window.set_default_size(360, 720);
         ui.split.set_show_content(false);
         let app_menu = menu(&window, "Меню приложения (F10)").unwrap();
@@ -434,7 +437,8 @@ fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
         let devices = ui.devices_dialog.upgrade().unwrap();
         assert_eq!(devices.title(), "Устройства");
         devices.close();
-        window.close();
+        settle(|| devices.root().is_none());
+        crate::test_windows::close_application_window(&window);
     });
 }
 

@@ -270,8 +270,12 @@ fn viewer_frames(
 ) {
     gtk::test_synced(move || {
         adw::init().unwrap();
+        let display = gtk::gdk::Display::default().unwrap();
+        #[cfg(windows)]
+        assert_eq!(display.type_().name(), "GdkWin32Display");
+        #[cfg(not(windows))]
         assert_eq!(
-            gtk::gdk::Display::default().unwrap().type_().name(),
+            display.type_().name(),
             "GdkWaylandDisplay",
             "Run video frame scenes through scripts/test-ui.sh --wayland"
         );
@@ -439,6 +443,8 @@ fn viewer_frames(
         app.register(None::<&gtk::gio::Cancellable>).unwrap();
         let parent = adw::ApplicationWindow::builder().application(&app).build();
         parent.present();
+        #[cfg(windows)]
+        let (screen_width, screen_height) = super::monitor_size(&parent);
         let viewer = open(
             &parent,
             PlaybackContext {
@@ -474,6 +480,23 @@ fn viewer_frames(
         });
         assert!(media.error().is_none(), "{:?}", media.error());
         assert!(media.has_audio() && media.has_video());
+        #[cfg(windows)]
+        {
+            eprintln!(
+                "Win32 monitor {screen_width}x{screen_height}; viewer {}x{}; requested {:?}",
+                viewer.width(),
+                viewer.height(),
+                viewer.default_size()
+            );
+            settle("screen-sized video window", || {
+                let surface = viewer.surface().unwrap();
+                let area = i64::from(surface.width()) * i64::from(surface.height());
+                let screen = i64::from(screen_width) * i64::from(screen_height);
+                // A portrait can hit the work-area height before reaching 30%.
+                let minimum = if rotated { 25 } else { 28 };
+                area * 100 >= screen * minimum && area * 100 <= screen * 32
+            });
+        }
         let startup = capture(&picture, &paintable, &media);
         if first_play {
             let mut previous = startup;

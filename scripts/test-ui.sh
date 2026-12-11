@@ -138,8 +138,23 @@ if [[ $mode == tests ]]; then
         test_options+=(--skip media_viewer::playback_tests)
         printf '%s\n' 'Video frame scenes require: scripts/test-ui.sh --wayland media_viewer::playback_tests'
     fi
-    "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
-        cargo test --locked -- "${test_options[@]}" "$@" 2>&1 | tee "$XDG_RUNTIME_DIR/ui-tests.log"
+    if (( $# )); then
+        "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
+            cargo test --locked -- "${test_options[@]}" "$@" 2>&1 | tee "$XDG_RUNTIME_DIR/ui-tests.log"
+    else
+        # Isolate each GTK scene in its own process. Every process also verifies
+        # that its own graphical fixtures released their native windows.
+        lifecycle=zz_gtk_lifecycle::gui_fixtures_release_native_windows
+        cargo test --locked -- "${test_options[@]}" --list >"$XDG_RUNTIME_DIR/ui-tests.list"
+        grep -Fxq "$lifecycle: test" "$XDG_RUNTIME_DIR/ui-tests.list"
+        mapfile -t cases < <(sed -n -e "/^$lifecycle: test$/d" -e 's/: test$//p' "$XDG_RUNTIME_DIR/ui-tests.list")
+        (( ${#cases[@]} > 0 ))
+        for case_name in "${cases[@]}"; do
+            "${display_command[@]}" timeout --signal=TERM --kill-after=5s 180s \
+                cargo test --locked -- "${test_options[@]}" --exact "$case_name" "$lifecycle" \
+                2>&1 | tee -a "$XDG_RUNTIME_DIR/ui-tests.log"
+        done
+    fi
     bash scripts/check-ui-test-log.sh "$XDG_RUNTIME_DIR/ui-tests.log"
 else
     if [[ -z $binary ]]; then

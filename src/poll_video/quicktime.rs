@@ -2,8 +2,8 @@
 //! Follow atom boundaries, never search media payload for a `pasp` byte pattern.
 //! https://developer.apple.com/documentation/quicktime-file-format/pixel_aspect_ratio
 
+use crate::platform::ReadAt;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gstreamer::Fraction;
@@ -308,7 +308,7 @@ mod tests {
     }
 
     fn parse(bytes: &[u8]) -> Option<Fraction> {
-        let mut file = tempfile::tempfile().unwrap();
+        let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
         file.write_all(bytes).unwrap();
         pixel_aspect_ratio(&file, 160, 96, &AtomicBool::new(false))
     }
@@ -327,7 +327,7 @@ mod tests {
     }
 
     fn playback(bytes: &[u8]) -> Option<PlaybackGeometry> {
-        let mut file = tempfile::tempfile().unwrap();
+        let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
         file.write_all(bytes).unwrap();
         playback_geometry(&file, &AtomicBool::new(false))
     }
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn playback_probe_preserves_the_file_cursor_and_honors_cancellation() {
         let unit = 1 << 16;
-        let mut file = tempfile::tempfile().unwrap();
+        let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
         file.write_all(&playback_movie([unit, 0, 0, 0, unit, 0, 0, 0, 1 << 30], 0))
             .unwrap();
         file.seek(SeekFrom::Start(7)).unwrap();
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(parse(&bytes), None);
         bytes.extend(movie(std::slice::from_ref(&raw)));
         assert_eq!(parse(&bytes), Some(Fraction::new(6, 5)));
-        let mut file = tempfile::tempfile().unwrap();
+        let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
         file.write_all(&bytes).unwrap();
         assert_eq!(
             pixel_aspect_ratio(&file, 96, 160, &AtomicBool::new(false)),
@@ -485,7 +485,7 @@ mod tests {
         let mut bytes = atom(b"free", &[]).repeat(MAX_ATOMS);
         bytes.extend(&valid);
         assert_eq!(parse(&bytes), None);
-        let mut file = tempfile::tempfile().unwrap();
+        let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
         file.write_all(&valid).unwrap();
         assert_eq!(
             pixel_aspect_ratio(&file, 160, 96, &AtomicBool::new(true)),
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn skips_large_media_atoms_without_changing_the_snapshot_reader_offset() {
-        let mut file = tempfile::tempfile().unwrap();
+        let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
         let media_size = 64 * 1024 * 1024u64;
         file.write_all(&1u32.to_be_bytes()).unwrap();
         file.write_all(b"mdat").unwrap();

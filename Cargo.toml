@@ -3,7 +3,7 @@ name = "tgrust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Неофициальный клиент Telegram для GNOME"
+description = "Неофициальный клиент Telegram на GTK4 для Windows и Linux"
 license = "GPL-3.0-only"
 publish = false
 
@@ -26,15 +26,14 @@ gstreamer-video = { version = "0.24", features = ["v1_24"] }
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
 num-bigint = "0.5"
 qrcodegen = "1.8"
-rustix = { version = "1.1", features = ["fs"] }
 rlottie = { version = "0.5.4", default-features = false, features = ["vendor-telegram"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "rt-multi-thread", "sync", "time"] }
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 url = "2.5.8"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 zeroize = "1.9"
 
 [dev-dependencies]
@@ -43,13 +42,21 @@ tokio = { version = "1", features = ["test-util"] }
 [profile.dev]
 debug = 0
 
+[target.'cfg(windows)'.dependencies]
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
 [workspace]
 resolver = "3"
 members = ["patches/grammers-client", "patches/grammers-session"]
 default-members = ["."]
-exclude = ["patches/grammers-mtsender", "patches/rlottie-sys"]
+exclude = ["patches/grammers-mtsender", "patches/rlottie-sys", "patches/rlottie"]
 
 [patch.crates-io]
+rlottie = { path = "patches/rlottie" }
 rlottie-sys = { path = "patches/rlottie-sys" }
 grammers-client = { path = "patches/grammers-client" }
 grammers-mtsender = { path = "patches/grammers-mtsender" }

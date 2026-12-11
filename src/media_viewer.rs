@@ -52,6 +52,8 @@ pub(crate) fn viewer_window(parent: &adw::ApplicationWindow, title: &str) -> adw
         .modal(false)
         .resizable(false)
         .build();
+    #[cfg(windows)]
+    window.add_css_class("tgrust-window");
     window.set_display(&gtk::prelude::WidgetExt::display(parent));
     window.set_application(parent.application().as_ref());
     // Keep this a normal toplevel so the compositor can center it in the work area.
@@ -391,6 +393,13 @@ impl Viewer {
         }) else {
             return;
         };
+        let file = match file {
+            Ok(file) => file,
+            Err(error) => {
+                self.show_error(&format!("Не удалось открыть медиа: {error}"));
+                return;
+            }
+        };
         self.controls.set_media_stream(None);
         let media = gtk::MediaFile::new();
         if let Some(previous) = self.media.replace(Some(media.clone())) {
@@ -448,7 +457,13 @@ impl Viewer {
             .visible_child_name()
             .is_some_and(|name| name == "player");
         let media = self.media.borrow().clone();
-        let dimensions = if let Some(media) = media.filter(|media| playing && media.has_video()) {
+        let video = media.filter(|media| playing && media.has_video());
+        let waiting_for_video = cfg!(windows)
+            && !playing
+            && self.stack.visible_child_name().as_deref() == Some("loading")
+            && matches!(self.context.media, PlayableMedia::Video { .. });
+        let allow_upscale = cfg!(windows) && (video.is_some() || waiting_for_video);
+        let dimensions = if let Some(media) = video {
             let width = media.intrinsic_width();
             let height = media.intrinsic_height();
             if width > 0 && height > 0 {
@@ -477,6 +492,8 @@ impl Viewer {
             }
         } else if playing {
             PlayableMedia::Audio.dimensions()
+        } else if waiting_for_video {
+            self.context.media.dimensions()
         } else {
             (360, 144)
         };
@@ -488,17 +505,34 @@ impl Viewer {
             header_width.max(control_width),
             header_height + control_height + 2,
         );
-        let (width, height) = fit_viewport(dimensions, self.screen, chrome, frame_spacing(&window));
-        // Wayland places a toplevel on map. Let GNOME centre the final size after
-        // switching sizes, without interrupting input after the chat regains focus.
-        let remap = window.is_visible()
-            && window.is_active()
-            && (window.default_width() != width.max(chrome.0)
-                || window.default_height() != height + chrome.1);
+        let (width, height) = fit_viewport(
+            dimensions,
+            self.screen,
+            chrome,
+            frame_spacing(&window),
+            allow_upscale,
+        );
+        let size = (width.max(chrome.0), height + chrome.1);
+        if window.default_size() == size {
+            return;
+        }
+        // Wayland positions a changed toplevel on map. Win32 applies the
+        // requested size to the existing surface without raising the window.
+        #[cfg(unix)]
+        let remap = window.is_visible() && window.is_active();
+        #[cfg(unix)]
         if remap {
             window.set_visible(false);
         }
-        window.set_default_size(width.max(chrome.0), height + chrome.1);
+        window.set_default_size(size.0, size.1);
+        #[cfg(windows)]
+        {
+            window.set_size_request(size.0, size.1);
+            if let Some(surface) = window.surface() {
+                surface.request_layout();
+            }
+        }
+        #[cfg(unix)]
         if remap {
             window.present();
             self.focus_controls();
@@ -545,6 +579,7 @@ impl Drop for Viewer {
 }
 
 pub enum MediaInput {
+    #[cfg(unix)]
     File(gtk::gio::File),
     Stream(gtk::gio::InputStream),
 }
@@ -552,17 +587,21 @@ pub enum MediaInput {
 impl MediaInput {
     pub fn bind(self, media: &gtk::MediaFile) {
         match self {
+            #[cfg(unix)]
             Self::File(file) => media.set_file(Some(&file)),
             Self::Stream(stream) => media.set_input_stream(Some(&stream)),
         }
     }
 }
 
-pub fn media_input(source: &PlaybackSource, runtime: &Handle) -> MediaInput {
-    match source {
+pub fn media_input(source: &PlaybackSource, runtime: &Handle) -> std::io::Result<MediaInput> {
+    Ok(match source {
         PlaybackSource::Stream(_, stream) => MediaInput::Stream(stream.input(runtime.clone())),
+        #[cfg(unix)]
         PlaybackSource::File(file) => MediaInput::File(gtk::gio::File::for_path(file.path())),
-    }
+        #[cfg(windows)]
+        PlaybackSource::File(file) => MediaInput::Stream(crate::local_stream::open(&file.file)?),
+    })
 }
 
 pub fn action_button(icon: &str, title: &str) -> gtk::Button {
@@ -633,8 +672,12 @@ pub fn constrain_to_workspace(window: &adw::Window, screen: (i32, i32)) {
                     let bounds = (extent(work_width, screen.0), extent(work_height, screen.1));
                     let width = window.default_width();
                     let height = window.default_height();
-                    if width > bounds.0 || height > bounds.1 {
-                        let (width, height) = fit_viewport((width, height), bounds, (1, 0), (0, 0));
+                    if cfg!(windows) || width > bounds.0 || height > bounds.1 {
+                        let (width, height) = if width > bounds.0 || height > bounds.1 {
+                            fit_viewport((width, height), bounds, (1, 0), (0, 0), false)
+                        } else {
+                            (width.max(1), height.max(1))
+                        };
                         unsafe {
                             ffi::gdk_toplevel_size_set_min_size(size, width, height);
                             ffi::gdk_toplevel_size_set_size(size, width, height);
@@ -647,6 +690,13 @@ pub fn constrain_to_workspace(window: &adw::Window, screen: (i32, i32)) {
     });
 }
 
+#[cfg(windows)]
+pub fn frame_spacing(_: &adw::Window) -> (i32, i32) {
+    // Win32 applies the requested size to the entire surface, including CSD.
+    (0, 0)
+}
+
+#[cfg(unix)]
 pub fn frame_spacing(window: &adw::Window) -> (i32, i32) {
     let Some(content) = window.content() else {
         return (0, 0);
@@ -660,11 +710,14 @@ pub fn frame_spacing(window: &adw::Window) -> (i32, i32) {
     )
 }
 
+pub(crate) const VIEWPORT_PERCENT: i32 = if cfg!(windows) { 30 } else { 25 };
+
 pub fn fit_viewport(
     (width, height): (i32, i32),
     (screen_width, screen_height): (i32, i32),
     (chrome_width, chrome_height): (i32, i32),
     (frame_width, frame_height): (i32, i32),
+    allow_upscale: bool,
 ) -> (i32, i32) {
     let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
     let (screen_width, screen_height) = (
@@ -677,16 +730,19 @@ pub fn fit_viewport(
     );
     let chrome_width = f64::from(chrome_width.max(1)) + frame_width;
     let chrome_height = f64::from(chrome_height.max(0)) + frame_height;
-    let area = screen_width * screen_height / 4.0;
+    let area = screen_width * screen_height * f64::from(VIEWPORT_PERCENT) / 100.0;
     // Solve (width * scale + frame_width) * (height * scale + chrome_height) <= area.
     let remaining = (area - frame_width * chrome_height).max(0.0);
     let linear = width * chrome_height + height * frame_width;
-    let scale = (2.0 * remaining
+    let mut scale = (2.0 * remaining
         / (linear.hypot((4.0 * width * height * remaining).sqrt()) + linear))
         .min((area / chrome_width - chrome_height) / height)
         .min((screen_width - frame_width) / width)
         .min((screen_height - chrome_height) / height)
-        .clamp(0.0, 1.0);
+        .max(0.0);
+    if !allow_upscale {
+        scale = scale.min(1.0);
+    }
     (
         (width * scale).floor().max(1.0) as i32,
         (height * scale).floor().max(1.0) as i32,
@@ -695,7 +751,7 @@ pub fn fit_viewport(
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_viewport, viewer_window};
+    use super::{VIEWPORT_PERCENT, fit_viewport, viewer_window};
     use adw::prelude::*;
 
     #[test]
@@ -709,6 +765,9 @@ mod tests {
                 viewer.upcast_ref::<gtk::Window>(),
                 parent.upcast_ref::<gtk::Window>()
             );
+            assert!(viewer.has_css_class("background"));
+            #[cfg(windows)]
+            assert!(viewer.has_css_class("tgrust-window"));
             assert!(!viewer.is_modal());
             assert!(viewer.transient_for().is_none());
             assert!(
@@ -723,18 +782,18 @@ mod tests {
     }
 
     #[test]
-    fn frame_and_controls_fit_inside_a_quarter_screen_for_video_audio_and_portraits() {
+    fn frame_and_controls_fit_inside_the_screen_area_limit_for_video_audio_and_portraits() {
         for screen in [(1280, 800), (800, 1280), (640, 480)] {
             for dimensions in [(1920, 1080), (1080, 1920), (360, 96), (15, 1600), (1600, 9)] {
                 for chrome in [(52, 46), (188, 82), (260, 110)] {
                     for frame in [(0, 0), (10, 10), (24, 24)] {
-                        let fitted = fit_viewport(dimensions, screen, chrome, frame);
+                        let fitted = fit_viewport(dimensions, screen, chrome, frame, true);
                         let outer = (
                             (fitted.0.max(chrome.0) + frame.0),
                             (fitted.1 + chrome.1 + frame.1),
                         );
                         assert!(
-                            4 * outer.0 * outer.1 <= screen.0 * screen.1,
+                            100 * outer.0 * outer.1 <= VIEWPORT_PERCENT * screen.0 * screen.1,
                             "{dimensions:?} {chrome:?} {frame:?} -> {outer:?}"
                         );
                         assert!(outer.0 <= screen.0 && outer.1 <= screen.1);
@@ -747,8 +806,23 @@ mod tests {
             }
         }
         assert_eq!(
-            fit_viewport((0, -1), (1280, 800), (188, 82), (10, 10)),
+            fit_viewport((0, -1), (1280, 800), (188, 82), (10, 10), false),
             (1, 1)
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn small_visual_media_uses_close_to_thirty_percent_of_the_screen() {
+        let screen = (1920, 1080);
+        let chrome = (250, 88);
+        let frame = (16, 16);
+        let (width, height) = fit_viewport((320, 180), screen, chrome, frame, true);
+        let area = (width + frame.0) * (height + chrome.1 + frame.1);
+        assert!(area * 100 >= 29 * screen.0 * screen.1);
+        assert!(area * 100 <= 30 * screen.0 * screen.1);
+        assert_eq!(
+            fit_viewport((320, 180), screen, chrome, frame, false),
+            (320, 180)
         );
     }
 }
