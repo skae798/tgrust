@@ -2,9 +2,13 @@
 
 [Русский](README.md) · English
 
-An unofficial Telegram client for GNOME/Wayland, built with Rust, GTK 4, and Libadwaita.
+An unofficial Telegram client built with Rust, GTK4, and Libadwaita. Windows x86-64 is the primary platform. Linux has a native build and a Flatpak.
 
-## Quick start
+## Quick start on Windows
+
+Extract the complete `tgrust-windows-x86_64.zip` from Windows CI artifacts and open `tgrust.cmd`. For a demo with fictional data, run `.\tgrust.cmd --demo` in PowerShell. The package includes GTK and media codecs. See the [Windows guide](docs/windows.md#english) for build commands, session locations, and manual updates.
+
+## Launching on Linux
 
 For Fedora 45 x86_64, download `tgrust-fedora45-x86_64` from the [latest release](https://github.com/skae798/tgrust/releases/latest). Install the client and launch the demo from the download folder.
 
@@ -16,7 +20,7 @@ install -Dm755 ./tgrust-fedora45-x86_64 ~/.local/bin/tgrust
 
 Demo mode works without an account; built-in media and stickers can be saved. To sign in, launch tgrust without `--demo` and save your own [Telegram application credentials](https://my.telegram.org/apps) under **Аккаунты → Ключи приложения Telegram** (Accounts → Telegram application credentials). Sign in with a QR code or phone number.
 
-The native prebuilt client checks for updates automatically and opens the new build on the next launch.
+The native Fedora build checks for updates automatically and opens the new build on the next launch.
 
 In GNOME/Wayland, normal launches use Wayland, including after updates. Background UI checks use a private display and D-Bus through `scripts/test-ui.sh`, including activated portal services. They use software rendering; when GPU devices are present, Bubblewrap hides those devices from the tests. CI runs the complete UI suite separately on X11 and GNOME/Wayland; both results are required for release. Before publishing an update, CI checks that the finished executable selects Wayland even when X11 is available. Smoke-test a finished Flatpak build on the Platform runtime with `scripts/test-flatpak.sh DIRECTORY`, without installing the app. `scripts/test-installed-flatpak.sh PACKAGE.flatpak` separately installs the bundle into a fresh temporary profile and checks startup, with read-only access to the existing runtime installation. Flatpak builds require `appstream-compose`, Python 3 with PyGObject and Flatpak/GdkPixbuf introspection (Fedora: `python3-gobject flatpak-libs gdk-pixbuf2`). Source MetaInfo from the archived HEAD is validated before dependency preparation and SDK compilation. The catalog is checked before bundling, then the bundle itself is checked without installation and its SHA-256 is printed. Intermittent window teardown failures in the complete GTK test suite are tracked in [#112](https://github.com/skae798/tgrust/issues/112); the cause remains unknown.
 
@@ -30,7 +34,7 @@ Received peer lists are persisted in bulk; unchanged entries skip SQLite writes.
 
 New [releases](https://github.com/skae798/tgrust/releases) attach `tgrust-x86_64.flatpak` and its `.sha256` after a separate SDK build, source-version checks, Wayland startup and isolated installation. Download both files, run `sha256sum -c tgrust-x86_64.flatpak.sha256`, then install through the application manager or `flatpak install --user ./tgrust-x86_64.flatpak`. Demo: `flatpak run io.github.skae798.tgrust --demo`.
 
-Flatpak shows the short source revision in `--version` and About. A permanent app-update repository is not configured yet: download a new bundle and use `flatpak install --user --reinstall ./tgrust-x86_64.flatpak` to update. The built-in automatic updater applies to the native build.
+Flatpak shows the short source revision in `--version` and About. A permanent app-update repository is not configured yet: download a new bundle and use `flatpak install --user --reinstall ./tgrust-x86_64.flatpak` to update. The built-in automatic updater applies to the Fedora build.
 
 Containerized Flatpak CI needs nested namespace support. Rust, SDK builds and package checks run as a dedicated unprivileged container user; the main-only SDK job is described in the [guide](docs/guide.md#вложенный-sandbox-sdk-в-ci--nested-sdk-sandbox-in-ci).
 

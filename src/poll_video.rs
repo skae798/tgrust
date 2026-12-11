@@ -1,9 +1,8 @@
 pub(crate) mod quicktime;
 
+use crate::platform::ReadAt;
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -175,8 +174,14 @@ fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Vid
         "Выберите видеофайл, а не плейлист"
     );
     let streaming = streamable(&file, &mime)?;
-    let uri = format!("file:///proc/self/fd/{}", file.as_raw_fd());
-    let info = discover(&uri, cancelled)?;
+    #[cfg(unix)]
+    let uri = {
+        use std::os::fd::AsRawFd;
+        format!("file:///proc/self/fd/{}", file.as_raw_fd())
+    };
+    #[cfg(windows)]
+    let uri = "appsrc://".to_owned();
+    let info = discover(&uri, &file, cancelled)?;
     check_cancelled(cancelled)?;
     ensure!(
         matches!(
@@ -214,7 +219,9 @@ fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Vid
     // original. Missing codecs can also prevent discovery itself, in which case
     // the earlier error is shown and the editor keeps its previous attachment.
     let preview = if u64::from(video.width()) * u64::from(video.height()) <= MAX_PREVIEW_PIXELS {
-        cover(&uri, width, height, cancelled).ok().map(Arc::from)
+        cover(&uri, &file, width, height, cancelled)
+            .ok()
+            .map(Arc::from)
     } else {
         None
     };
@@ -240,13 +247,20 @@ impl Drop for StopDiscovery {
     }
 }
 
-fn discover(uri: &str, cancelled: &AtomicBool) -> Result<pbutils::DiscovererInfo> {
+fn discover(uri: &str, _file: &File, cancelled: &AtomicBool) -> Result<pbutils::DiscovererInfo> {
     // The synchronous GIR binding discards the owned info when the C API returns
     // both info and GError. The signal borrows both; cloning explicitly keeps
     // ownership balanced on success and error, without application-side FFI.
     let context = gtk::glib::MainContext::new();
     context.with_thread_default(|| {
         let discoverer = pbutils::Discoverer::new(gst::ClockTime::from_seconds(PROBE_SECONDS))?;
+        #[cfg(windows)]
+        {
+            let file = Arc::new(_file.try_clone()?);
+            discoverer.connect_source_setup(move |_, source| {
+                setup_source(source, file.clone(), gstreamer_app::AppStreamType::Seekable)
+            });
+        }
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         discoverer.connect_discovered(move |_, info, error| {
             let _ = sender.try_send((info.clone(), error.cloned()));
@@ -371,11 +385,34 @@ impl Drop for Stop {
     }
 }
 
-fn cover(uri: &str, width: i32, height: i32, cancelled: &AtomicBool) -> Result<Vec<u8>> {
+fn cover(
+    uri: &str,
+    _file: &File,
+    width: i32,
+    height: i32,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>> {
     check_cancelled(cancelled)?;
     let pipeline = gst::parse::launch(r#"uridecodebin name=input caps="video/x-raw" force-sw-decoders=true ! videoconvert ! videoflip video-direction=auto ! video/x-raw,format=RGBA ! appsink name=preview sync=false max-buffers=1 drop=true enable-last-sample=false"#)?
         .downcast::<gst::Pipeline>().map_err(|_| anyhow::anyhow!("Не удалось создать предпросмотр видео"))?;
     let _stop = Stop(pipeline.clone());
+    #[cfg(windows)]
+    {
+        let file = Arc::new(_file.try_clone()?);
+        pipeline
+            .by_name("input")
+            .context("Источник видео отсутствует")?
+            .connect("source-setup", false, move |values| {
+                if let Ok(source) = values[1].get::<gst::Element>() {
+                    setup_source(
+                        &source,
+                        file.clone(),
+                        gstreamer_app::AppStreamType::Seekable,
+                    );
+                }
+                None
+            });
+    }
     pipeline
         .by_name("input")
         .context("Источник видео отсутствует")?
@@ -446,6 +483,70 @@ fn cover(uri: &str, width: i32, height: i32, cancelled: &AtomicBool) -> Result<V
     Ok(encoded)
 }
 
+#[cfg(windows)]
+pub(crate) fn setup_source(
+    source: &gst::Element,
+    file: Arc<File>,
+    stream_type: gstreamer_app::AppStreamType,
+) {
+    use std::sync::atomic::AtomicU64;
+    let Some(source) = source.downcast_ref::<gstreamer_app::AppSrc>() else {
+        return;
+    };
+    let Ok(metadata) = file.metadata() else {
+        let _ = source.end_of_stream();
+        return;
+    };
+    let size = metadata.len();
+    source.set_size(size as i64);
+    source.set_format(gst::Format::Bytes);
+    source.set_stream_type(stream_type);
+    let position = Arc::new(AtomicU64::new(0));
+    source.set_callbacks(
+        gstreamer_app::AppSrcCallbacks::builder()
+            .seek_data({
+                let position = position.clone();
+                move |_, offset| {
+                    if offset > size {
+                        return false;
+                    }
+                    position.store(offset, Ordering::Release);
+                    true
+                }
+            })
+            .need_data(move |source, requested| {
+                let offset = position.load(Ordering::Acquire);
+                let limit = if stream_type == gstreamer_app::AppStreamType::RandomAccess {
+                    u64::from(requested)
+                } else {
+                    u64::from(requested).min(64 * 1024)
+                };
+                let length = size.saturating_sub(offset).min(limit) as usize;
+                if length == 0 {
+                    let _ = source.end_of_stream();
+                    return;
+                }
+                let mut bytes = vec![0; length];
+                if file.read_exact_at(&mut bytes, offset).is_err() {
+                    let _ = source.end_of_stream();
+                    return;
+                }
+                if position
+                    .compare_exchange(
+                        offset,
+                        offset + length as u64,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    let _ = source.push_buffer(gst::Buffer::from_mut_slice(bytes));
+                }
+            })
+            .build(),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,7 +563,7 @@ mod tests {
             data
         }
         let check = |bytes: &[u8]| {
-            let mut file = tempfile::tempfile().unwrap();
+            let mut file = crate::storage::temporary_file("test-fixtures").unwrap();
             file.write_all(bytes).unwrap();
             streamable(&file, "video/mp4").unwrap()
         };

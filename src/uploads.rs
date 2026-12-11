@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,9 +81,10 @@ impl Upload {
     pub async fn stream(&self) -> Result<tokio::fs::File> {
         // Opening procfs creates an independent offset; try_clone would share
         // the offset with simultaneous readers/retries of this snapshot.
-        tokio::fs::File::open(format!("/proc/self/fd/{}", self.data.file.as_raw_fd()))
-            .await
-            .context("Не удалось прочитать подготовленный файл")
+        Ok(tokio::fs::File::from_std(
+            crate::platform::reopen(&self.data.file)
+                .context("Не удалось прочитать подготовленный файл")?,
+        ))
     }
 }
 
@@ -142,6 +142,7 @@ pub(crate) fn fixture(name: &str, kind: UploadKind, bytes: &[u8]) -> Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tokio::io::AsyncReadExt;
 
@@ -206,11 +207,14 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(upload == same);
-                assert_eq!(upload.data.file.metadata().unwrap().nlink(), 0);
-                assert_eq!(
-                    upload.data.file.metadata().unwrap().permissions().mode() & 0o777,
-                    0o600
-                );
+                #[cfg(unix)]
+                {
+                    assert_eq!(upload.data.file.metadata().unwrap().nlink(), 0);
+                    assert_eq!(
+                        upload.data.file.metadata().unwrap().permissions().mode() & 0o777,
+                        0o600
+                    );
+                }
                 std::fs::write(&path, b"Changed source contents").unwrap();
                 let changed = Upload::load(path.clone(), UploadKind::File, Default::default())
                     .await

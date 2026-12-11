@@ -1,1 +1,5 @@
 patches/grammers-client/** linguist-vendored
+patches/rlottie/** linguist-vendored
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.rs text eol=lf

@@ -391,6 +391,13 @@ impl Viewer {
         }) else {
             return;
         };
+        let file = match file {
+            Ok(file) => file,
+            Err(error) => {
+                self.show_error(&format!("Не удалось открыть медиа: {error}"));
+                return;
+            }
+        };
         self.controls.set_media_stream(None);
         let media = gtk::MediaFile::new();
         if let Some(previous) = self.media.replace(Some(media.clone())) {
@@ -545,6 +552,7 @@ impl Drop for Viewer {
 }
 
 pub enum MediaInput {
+    #[cfg(unix)]
     File(gtk::gio::File),
     Stream(gtk::gio::InputStream),
 }
@@ -552,17 +560,21 @@ pub enum MediaInput {
 impl MediaInput {
     pub fn bind(self, media: &gtk::MediaFile) {
         match self {
+            #[cfg(unix)]
             Self::File(file) => media.set_file(Some(&file)),
             Self::Stream(stream) => media.set_input_stream(Some(&stream)),
         }
     }
 }
 
-pub fn media_input(source: &PlaybackSource, runtime: &Handle) -> MediaInput {
-    match source {
+pub fn media_input(source: &PlaybackSource, runtime: &Handle) -> std::io::Result<MediaInput> {
+    Ok(match source {
         PlaybackSource::Stream(_, stream) => MediaInput::Stream(stream.input(runtime.clone())),
+        #[cfg(unix)]
         PlaybackSource::File(file) => MediaInput::File(gtk::gio::File::for_path(file.path())),
-    }
+        #[cfg(windows)]
+        PlaybackSource::File(file) => MediaInput::Stream(crate::local_stream::open(&file.file)?),
+    })
 }
 
 pub fn action_button(icon: &str, title: &str) -> gtk::Button {

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod accounts;
 mod action_menu;
 mod admin_log;
@@ -22,6 +24,8 @@ mod invite_links;
 mod invite_members;
 mod join_requests;
 mod links;
+#[cfg(windows)]
+mod local_stream;
 mod media_collage;
 mod media_preview_frame;
 mod media_stream;
@@ -30,6 +34,7 @@ mod member_restrictions;
 mod model;
 mod new_chat;
 mod own_profile;
+mod platform;
 mod playback_controls;
 mod poll_dialog;
 mod poll_media;
@@ -56,6 +61,7 @@ mod test_windows;
 mod tgs;
 mod ui;
 mod update_dialog;
+#[cfg_attr(windows, path = "updater_windows.rs")]
 mod updater;
 mod uploads;
 mod video_decoding;

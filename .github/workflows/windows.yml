@@ -1,0 +1,74 @@
+name: Windows x86-64
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          location: C:\
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-libav
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-pkgconf
+      - name: Check Rust and run native tests
+        shell: pwsh
+        run: |
+          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+          $env:PKG_CONFIG_PATH = 'C:\msys64\ucrt64\lib\pkgconfig'
+          $env:LIBCLANG_PATH = 'C:\msys64\ucrt64\bin'
+          $env:CMAKE_GENERATOR = 'Ninja'
+          $plugins = Join-Path $env:RUNNER_TEMP 'tgrust-codecs'
+          ./scripts/stage-windows-codecs.ps1 -Destination $plugins
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $plugins
+          $env:GST_PLUGIN_PATH_1_0 = $plugins
+          $env:GST_REGISTRY = Join-Path $env:RUNNER_TEMP 'tgrust-test-registry.bin'
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -j 3
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -j 3 poll_video::tests -- --ignored --test-threads=1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --check
+          exit $LASTEXITCODE
+      - name: Build and archive portable application
+        shell: pwsh
+        run: |
+          ./scripts/build-windows.ps1
+          ./scripts/smoke-windows-package.ps1 -PackageDirectory 'dist/tgrust-windows-x86_64'
+          $archive = 'dist/tgrust-windows-x86_64.zip'
+          Compress-Archive -LiteralPath 'dist/tgrust-windows-x86_64' -DestinationPath $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  tgrust-windows-x86_64.zip" | Set-Content "$archive.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tgrust-windows-x86_64
+          path: |
+            dist/tgrust-windows-x86_64.zip
+            dist/tgrust-windows-x86_64.zip.sha256
+          if-no-files-found: error
