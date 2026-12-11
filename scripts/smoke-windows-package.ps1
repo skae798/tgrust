@@ -12,6 +12,17 @@ function Find-PackageProcess {
 }
 if (Find-PackageProcess) { throw 'Close the instance of this package before running the smoke test.' }
 
+# An installed instance can be in use with a live account. Leave its desktop
+# and focus alone when verifying a different package from this user's profile.
+$installed = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\tgrust\versions'
+$live = Get-Process -Name tgrust -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and $_.Path.StartsWith("$installed\", [StringComparison]::OrdinalIgnoreCase)
+}
+if ($live) {
+    Write-Warning 'Portable startup check deferred while the installed client is running.'
+    return
+}
+
 $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
 $profilePath = Join-Path $tempRoot "tgrust-smoke-$([guid]::NewGuid())"
 $settings = @{
