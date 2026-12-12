@@ -154,7 +154,7 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Video> {
+pub(crate) fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Video> {
     check_cancelled(cancelled)?;
     gst::init()?;
     let mut header = [0; 4096];
@@ -174,13 +174,7 @@ fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Vid
         "Выберите видеофайл, а не плейлист"
     );
     let streaming = streamable(&file, &mime)?;
-    #[cfg(unix)]
-    let uri = {
-        use std::os::fd::AsRawFd;
-        format!("file:///proc/self/fd/{}", file.as_raw_fd())
-    };
-    #[cfg(windows)]
-    let uri = "appsrc://".to_owned();
+    let uri = snapshot_uri(&file);
     let info = discover(&uri, &file, cancelled)?;
     check_cancelled(cancelled)?;
     ensure!(
@@ -237,6 +231,30 @@ fn inspect(upload: Upload, mut file: File, cancelled: &AtomicBool) -> Result<Vid
         preview,
         spoiler: false,
     })
+}
+
+fn snapshot_uri(_file: &File) -> String {
+    #[cfg(unix)]
+    let uri = {
+        use std::os::fd::AsRawFd;
+        format!("file:///proc/self/fd/{}", _file.as_raw_fd())
+    };
+    #[cfg(windows)]
+    let uri = "appsrc://".to_owned();
+    uri
+}
+
+pub(crate) fn audio_duration(file: &File, cancelled: &AtomicBool) -> Result<Duration> {
+    gst::init()?;
+    let info = discover(&snapshot_uri(file), file, cancelled)?;
+    ensure!(
+        !info.audio_streams().is_empty() && info.video_streams().iter().all(|s| s.is_image()),
+        "Нет аудиодорожки"
+    );
+    let duration = info.duration().context("Нет длительности аудио")?;
+    Ok(Duration::from_secs(
+        duration.seconds_f64().ceil().clamp(1.0, i32::MAX as f64) as u64,
+    ))
 }
 
 struct StopDiscovery(pbutils::Discoverer);
