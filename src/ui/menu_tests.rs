@@ -608,14 +608,14 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
             .enable_all()
             .build()
             .unwrap();
-        let (window, ui) = build_window(
+        let (window, ui) = build_window_sized(
             &app,
             Accounts::new(&app, true),
             Account::Demo(0),
             None,
             runtime,
+            360,
         );
-        window.set_default_size(360, 720);
         ui.show_chat(1, None);
         settle(|| ui.input.is_mapped() && window.width() > 0);
         let mut message = ui.messages.borrow()[&82].clone();

@@ -187,22 +187,24 @@ fn message_markup(
                 !explicit
                     .iter()
                     .any(|item| overlaps(&item.range, &link.range))
-                    && !message.spans.iter().any(|style| {
-                        style.style == TextStyle::Code && overlaps(&style.range, &link.range)
-                    })
             }),
     );
-    let mut segments: Vec<_> = links
-        .iter()
-        .filter(|link| {
-            !spoilers.iter().any(|span| overlaps(span, &link.range))
-                && message
-                    .text
-                    .get(link.range.clone())
-                    .is_some_and(|text| !text.is_empty())
-        })
-        .map(|link| (link.range.clone(), Some(link.uri.as_str())))
-        .collect();
+    let mut segments: Vec<_> =
+        links
+            .iter()
+            .filter(|link| {
+                !message.spans.iter().any(|style| {
+                    style.style == TextStyle::Code && overlaps(&style.range, &link.range)
+                }) && (!crate::links::is_action(&link.uri)
+                    || message.text.get(link.range.clone()) == Some(&link.uri))
+                    && !spoilers.iter().any(|span| overlaps(span, &link.range))
+                    && message
+                        .text
+                        .get(link.range.clone())
+                        .is_some_and(|text| !text.is_empty())
+            })
+            .map(|link| (link.range.clone(), Some(link.uri.as_str())))
+            .collect();
     segments.extend(spoilers.into_iter().map(|range| (range, None)));
     segments.sort_by_key(|(range, _)| (range.start, range.end));
     let mut markup = String::new();
@@ -255,6 +257,28 @@ fn message_markup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_cannot_override_code_or_disclose_hidden_text() {
+        let message = FormattedText {
+            text: "/help #тайна".into(),
+            spans: vec![
+                TextSpan {
+                    range: 0..5,
+                    style: TextStyle::Code,
+                },
+                TextSpan {
+                    range: 6..17,
+                    style: TextStyle::Spoiler,
+                },
+            ],
+        };
+        let links = crate::links::in_text(&message.text);
+        let (hidden, _) = message_markup(&message, &links, true);
+        assert!(!hidden.contains("href=\"/help") && !hidden.contains("тайна"));
+        let (shown, _) = message_markup(&message, &links, false);
+        assert!(shown.contains("href=\"#тайна"));
+    }
 
     #[test]
     fn spoilers_hide_link_targets_and_render_other_links() {

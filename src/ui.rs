@@ -275,6 +275,7 @@ struct Ui {
     sending: Cell<bool>,
     send_attempts: RefCell<send_attempts::Attempts>,
     downloading: Cell<bool>,
+    saved_documents: RefCell<HashMap<(i64, i32), (String, std::path::PathBuf)>>,
     messages: RefCell<BTreeMap<i32, Message>>,
     revealed_spoilers: RefCell<HashMap<i32, FormattedText>>,
     revealed_media_spoilers: RefCell<HashMap<i32, AttachmentThumbnail>>,
@@ -338,6 +339,17 @@ fn build_window(
     api_hash: Option<String>,
     runtime: Runtime,
 ) -> (adw::ApplicationWindow, Rc<Ui>) {
+    build_window_sized(app, accounts, account, api_hash, runtime, 1050)
+}
+
+fn build_window_sized(
+    app: &adw::Application,
+    accounts: Rc<Accounts>,
+    account: Account,
+    api_hash: Option<String>,
+    runtime: Runtime,
+    width: i32,
+) -> (adw::ApplicationWindow, Rc<Ui>) {
     let demo = matches!(account, Account::Demo(_));
     let title = if matches!(account, Account::Welcome | Account::Demo(0)) {
         "tgrust".into()
@@ -347,7 +359,7 @@ fn build_window(
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(title)
-        .default_width(1050)
+        .default_width(width)
         .default_height(720)
         .width_request(360)
         .height_request(480)
@@ -555,6 +567,7 @@ fn build_window(
 
     let pane = adw::ToolbarView::new();
     let pane_header = adw::HeaderBar::new();
+    pane_header.add_css_class("conversation-header");
     let title = adw::WindowTitle::new("Чаты", "");
     let profile_button = gtk::Button::builder()
         .child(&title)
@@ -567,16 +580,75 @@ fn build_window(
     pane_header.set_title_widget(Some(&profile_button));
     let archive_chat = icon_button("folder-symbolic", "Переместить в архив");
     archive_chat.set_visible(false);
-    pane_header.pack_end(&archive_chat);
+    let header_actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    pane_header.pack_end(&header_actions);
     let mute_chat = icon_button(
         "preferences-system-notifications-symbolic",
         "Выключить уведомления",
     );
     mute_chat.set_visible(false);
-    pane_header.pack_end(&mute_chat);
+    header_actions.append(&mute_chat);
+    header_actions.append(&archive_chat);
     let search_in_chat = icon_button("system-search-symbolic", "Поиск в чате");
     search_in_chat.set_visible(false);
-    pane_header.pack_end(&search_in_chat);
+    header_actions.prepend(&search_in_chat);
+    // Reuse the same actions and current availability in the folded header.
+    let compact = gtk::MenuButton::builder()
+        .name("compact-chat-actions")
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Действия чата")
+        .build();
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let popover = crate::action_menu::popover(&items);
+    compact.set_popover(Some(&popover));
+    for source in [&search_in_chat, &mute_chat, &archive_chat] {
+        let item = gtk::Button::new();
+        item.add_css_class("flat");
+        source
+            .bind_property("visible", &item, "visible")
+            .sync_create()
+            .build();
+        source
+            .bind_property("sensitive", &item, "sensitive")
+            .sync_create()
+            .build();
+        popover.connect_show(glib::clone!(
+            #[weak]
+            source,
+            #[weak]
+            item,
+            move |_| {
+                crate::action_menu::set_button(
+                    &item,
+                    &source.tooltip_text().unwrap_or_default(),
+                    &source.icon_name().unwrap_or_default(),
+                );
+            }
+        ));
+        item.connect_clicked(glib::clone!(
+            #[weak]
+            source,
+            #[weak]
+            popover,
+            move |_| {
+                popover.popdown();
+                if source.is_sensitive() && source.get_visible() {
+                    source.emit_clicked();
+                }
+            }
+        ));
+        items.append(&item);
+    }
+    split
+        .bind_property("collapsed", &compact, "visible")
+        .sync_create()
+        .build();
+    split
+        .bind_property("collapsed", &header_actions, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
+    pane_header.pack_end(&compact);
     let topics_button = icon_button("view-list-symbolic", "Темы");
     topics_button.set_visible(false);
     pane_header.pack_start(&topics_button);
@@ -935,6 +1007,7 @@ fn build_window(
         sending: Cell::new(false),
         send_attempts: RefCell::new(send_attempts::Attempts::default()),
         downloading: Cell::new(false),
+        saved_documents: RefCell::default(),
         messages: RefCell::new(BTreeMap::new()),
         revealed_spoilers: RefCell::new(HashMap::new()),
         revealed_media_spoilers: RefCell::new(HashMap::new()),
@@ -4252,6 +4325,10 @@ impl Ui {
     }
 
     fn open_message_search(self: &Rc<Self>, scoped: bool) {
+        self.search_for(scoped, "");
+    }
+
+    fn search_for(self: &Rc<Self>, scoped: bool, initial: &str) {
         if (!self.is_demo.get() && self.login_step.get() != LoginStep::Authorized)
             || self.chat_dialog_open()
         {
@@ -4323,6 +4400,7 @@ impl Ui {
                 )),
             },
             scoped,
+            initial,
         );
         self.message_search.set(Some(&dialog));
     }
@@ -4774,6 +4852,11 @@ impl Ui {
         self.has_newer.set(false);
         self.force_latest.set(false);
         self.selection.set(Some(id));
+        // Cached history and search jumps may skip rebuilding the sidebar.
+        let row = (0..)
+            .map_while(|i| self.list.row_at_index(i))
+            .find(|row| row.widget_name().parse::<i64>() == Ok(id));
+        self.list.select_row(row.as_ref());
         self.selected_topic.replace(topic);
         self.update_archive_button();
         self.update_mute_button();
@@ -6096,8 +6179,69 @@ impl Ui {
             self.audio_cards.borrow_mut().insert(id, card);
             return Some(content.upcast());
         }
-        let visual = message.photo_preview || matches!(playback, Some(PlayableMedia::Video { .. }));
-        let stable_preview = visual && !in_album;
+        let visual = !message.ephemeral
+            && (message.photo_preview || matches!(playback, Some(PlayableMedia::Video { .. })));
+        if !visual {
+            let name = message.attachment.clone()?;
+            let button = gtk::Button::new();
+            button.set_widget_name(&format!("attachment-{id}"));
+            button.add_css_class("document-card");
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let icon = gtk::Image::from_icon_name("mail-attachment-symbolic");
+            icon.set_pixel_size(28);
+            if !message.ephemeral
+                && let Some(thumbnail) = message.thumbnail
+            {
+                self.load_chat_image(
+                    ChatImage::attachment(chat, id, thumbnail),
+                    glib::clone!(
+                        #[weak]
+                        icon,
+                        move |texture: &gtk::gdk::Texture| icon.set_paintable(Some(texture))
+                    ),
+                );
+            }
+            row.append(&icon);
+            let filename = label(&name, "heading");
+            filename.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            filename.set_max_width_chars(30);
+            filename.set_hexpand(true);
+            row.append(&filename);
+            let action = gtk::Image::new();
+            row.append(&action);
+            button.set_child(Some(&row));
+            let generation = self.generation.get();
+            let open = self
+                .saved_documents
+                .borrow()
+                .get(&(chat, id))
+                .is_some_and(|(n, _)| n == &name);
+            set_document_action(&button, &name, open);
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |button| {
+                    if ui.generation.get() != generation || !button.is_mapped() {
+                        return;
+                    }
+                    let saved = ui.saved_documents.borrow().get(&(chat, id)).cloned();
+                    if let Some((original, path)) = saved
+                        && original == name
+                    {
+                        if !safe_document(&path) {
+                            ui.saved_documents.borrow_mut().remove(&(chat, id));
+                            set_document_action(button, &name, false);
+                            ui.toast("Файл недоступен. Сохраните вложение ещё раз");
+                            return;
+                        }
+                        ui.launch_document(path);
+                    } else {
+                        ui.save_file(chat, id, name.clone());
+                    }
+                }
+            ));
+            return Some(button.upcast());
+        }
         let preview = gtk::Stack::new();
         preview.set_vexpand(false);
         let picture = gtk::Picture::builder()
@@ -6109,25 +6253,12 @@ impl Ui {
             .can_shrink(true)
             .build();
         picture.update_property(&[gtk::accessible::Property::Label("Миниатюра вложения")]);
-        let fallback = if visual {
-            let icon = gtk::Image::from_icon_name(if playback.is_some() {
-                "media-playback-start-symbolic"
-            } else {
-                "image-x-generic-symbolic"
-            });
-            icon.set_pixel_size(48);
-            icon.upcast::<gtk::Widget>()
-        } else if let Some(name) = &message.attachment {
-            let file = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let name = label(name, "");
-            name.set_max_width_chars(32);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            file.append(&gtk::Image::from_icon_name("mail-attachment-symbolic"));
-            file.append(&name);
-            file.upcast()
+        let fallback = gtk::Image::from_icon_name(if playback.is_some() {
+            "media-playback-start-symbolic"
         } else {
-            return None;
-        };
+            "image-x-generic-symbolic"
+        });
+        fallback.set_pixel_size(48);
         let item_name = format!("attachment-{id}");
         preview.set_hhomogeneous(false);
         preview.set_vhomogeneous(false);
@@ -6142,89 +6273,65 @@ impl Ui {
                     picture,
                     #[weak]
                     preview,
-                    #[weak(rename_to = ui)]
-                    self,
                     move |texture: &gtk::gdk::Texture| {
-                        if !in_album
-                            && !stable_preview
-                            && preview.is_mapped()
-                            && ui.history_scroll.get().is_none()
-                        {
-                            let position = if ui.history_at_bottom() {
-                                HistoryScroll::Bottom
-                            } else {
-                                ui.history_position()
-                            };
-                            ui.set_history_position(position);
-                        }
-                        if !in_album && !stable_preview {
-                            picture
-                                .set_size_request(texture.width().max(1), texture.height().max(1));
-                        }
                         picture.set_paintable(Some(texture));
                         preview.set_visible_child(&picture);
                     }
                 ),
             );
         }
-        if message.photo_preview || playback.is_some() {
-            let preview_area = gtk::Overlay::new();
-            if stable_preview {
-                let dimensions = message.media_dimensions.or(match playback {
-                    Some(PlayableMedia::Video { width, height, .. }) => Some((width, height)),
-                    _ => None,
-                });
-                preview_area.set_child(Some(&crate::media_preview_frame::MediaPreviewFrame::new(
-                    &preview, dimensions,
-                )));
-            } else {
-                preview_area.set_child(Some(&preview));
-            }
-            if let Some(PlayableMedia::Video { duration, size, .. }) = playback {
-                let duration = duration.map(|seconds| {
-                    crate::playback_controls::time_label(i64::from(seconds) * 1_000_000)
-                });
-                let size = (size > 0).then(|| glib::format_size(size).to_string());
-                let info = duration
-                    .into_iter()
-                    .chain(size)
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                if !info.is_empty() {
-                    let details = label(&info, "video-meta");
-                    details.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    details.set_halign(gtk::Align::Start);
-                    details.set_valign(gtk::Align::End);
-                    details.set_can_target(false);
-                    preview_area.add_overlay(&details);
-                }
-            }
-            let button = gtk::Button::builder().child(&preview_area).build();
-            button.add_css_class("flat");
-            button.add_css_class("attachment-preview");
-            button.set_vexpand(false);
-            button.set_valign(gtk::Align::Start);
-            button.update_property(&[gtk::accessible::Property::Label(
-                playback.map_or("Открыть фото", PlayableMedia::open_label),
-            )]);
-            button.connect_clicked(glib::clone!(
-                #[weak(rename_to = ui)]
-                self,
-                move |_| {
-                    if let Some(media) = playback {
-                        ui.open_playback(chat, id, media);
-                    } else {
-                        ui.open_photo_preview(chat, id);
-                    }
-                }
-            ));
-            button.set_widget_name(&item_name);
-            Some(button.upcast())
+        let preview_area = gtk::Overlay::new();
+        if !in_album {
+            let dimensions = message.media_dimensions.or(match playback {
+                Some(PlayableMedia::Video { width, height, .. }) => Some((width, height)),
+                _ => None,
+            });
+            preview_area.set_child(Some(&crate::media_preview_frame::MediaPreviewFrame::new(
+                &preview, dimensions,
+            )));
         } else {
-            preview.set_widget_name(&item_name);
-            preview.set_focusable(in_album);
-            Some(preview.upcast())
+            preview_area.set_child(Some(&preview));
         }
+        if let Some(PlayableMedia::Video { duration, size, .. }) = playback {
+            let duration = duration.map(|seconds| {
+                crate::playback_controls::time_label(i64::from(seconds) * 1_000_000)
+            });
+            let size = (size > 0).then(|| glib::format_size(size).to_string());
+            let info = duration
+                .into_iter()
+                .chain(size)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if !info.is_empty() {
+                let details = label(&info, "video-meta");
+                details.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                details.set_halign(gtk::Align::Start);
+                details.set_valign(gtk::Align::End);
+                details.set_can_target(false);
+                preview_area.add_overlay(&details);
+            }
+        }
+        let button = gtk::Button::builder().child(&preview_area).build();
+        button.add_css_class("flat");
+        button.add_css_class("attachment-preview");
+        button.set_vexpand(false);
+        button.set_valign(gtk::Align::Start);
+        button.update_property(&[gtk::accessible::Property::Label(
+            playback.map_or("Открыть фото", PlayableMedia::open_label),
+        )]);
+        button.connect_clicked(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_| {
+                if let Some(media) = playback {
+                    ui.open_playback(chat, id, media);
+                } else {
+                    ui.open_photo_preview(chat, id);
+                }
+            }
+        ));
+        button.set_widget_name(&item_name);
+        Some(button.upcast())
     }
 
     fn load_avatar(self: &Rc<Self>, avatar: &adw::Avatar, image: ChatImage) {
@@ -6364,6 +6471,7 @@ impl Ui {
         bubble.add_controller(click);
 
         let keys = gtk::EventControllerKey::new();
+        keys.set_name(Some("message-shortcuts"));
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         keys.connect_key_pressed(glib::clone!(
             #[weak(rename_to = ui)]
@@ -6373,6 +6481,14 @@ impl Ui {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, modifiers| {
+                if key == gtk::gdk::Key::c && modifiers == gtk::gdk::ModifierType::CONTROL_MASK {
+                    let focused = bubble.root().and_then(|r| gtk::prelude::RootExt::focus(&r));
+                    let item = bubble_item_id(focused).unwrap_or(id);
+                    if let Some((text, _)) = message_copy_text(&bubble, item) {
+                        bubble.clipboard().set_text(&text);
+                        return glib::Propagation::Stop;
+                    }
+                }
                 if key == gtk::gdk::Key::Menu
                     || (key == gtk::gdk::Key::F10
                         && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK))
@@ -8716,6 +8832,24 @@ impl Ui {
         }
     }
 
+    fn launch_document(self: &Rc<Self>, path: std::path::PathBuf) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let launcher = gtk::FileLauncher::new(Some(&gtk::gio::File::for_path(path)));
+        glib::MainContext::default().spawn_local(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            async move {
+                if let Err(error) = launcher.launch_future(Some(&window)).await
+                    && !error.matches(gtk::DialogError::Dismissed)
+                {
+                    ui.toast("Не удалось открыть файл");
+                }
+            }
+        ));
+    }
+
     fn save_file(self: &Rc<Self>, chat: i64, id: i32, name: String) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -8819,29 +8953,67 @@ impl Ui {
                 })
                 .flatten();
             let progress = adw::Toast::new("Загрузка вложения…");
+            progress.set_timeout(0);
+            progress.set_button_label(Some("Отменить"));
+            let (cancel, cancelled) = tokio::sync::oneshot::channel();
+            let cancel = RefCell::new(Some(cancel));
+            progress.connect_button_clicked(move |_| {
+                if let Some(tx) = cancel.take() {
+                    let _ = tx.send(());
+                }
+            });
             toasts.add_toast(progress.clone());
+            let document = (poll_media.is_none()
+                && ui.selection.get() == Some(chat)
+                && ui.messages.borrow().get(&id).is_some_and(|m| {
+                    !m.ephemeral && m.playback.is_none() && !m.photo_preview && m.sticker.is_none()
+                }))
+            .then(|| path.clone());
+            let save = async move {
+                if let Some(client) = client {
+                    if let Some(request) = poll_media {
+                        client.save_poll_media(&request, path).await
+                    } else {
+                        client.save(chat, id, path).await
+                    }
+                } else if let Some(video) = selected_video {
+                    video.save(path).await
+                } else {
+                    let bytes = fixture.context("Демонстрационное вложение недоступно")?;
+                    let mut output = PendingSave::new(path)?;
+                    output.write(&bytes).await?;
+                    output.finish(Some(bytes.len())).await
+                }
+            };
             ui.job(
                 async move {
-                    if let Some(client) = client {
-                        if let Some(request) = poll_media {
-                            client.save_poll_media(&request, path).await
-                        } else {
-                            client.save(chat, id, path).await
-                        }
-                    } else if let Some(video) = selected_video {
-                        video.save(path).await
-                    } else {
-                        let bytes = fixture.context("Демонстрационное вложение недоступно")?;
-                        let mut output = PendingSave::new(path)?;
-                        output.write(&bytes).await?;
-                        output.finish(Some(bytes.len())).await
+                    tokio::select! {
+                        Ok(()) = cancelled => Ok(false),
+                        result = save => result.map(|_| true)
                     }
                 },
                 move |ui, result| {
                     progress.dismiss();
                     ui.downloading.set(false);
                     let message = match result {
-                        Ok(()) => "Вложение сохранено".into(),
+                        Ok(false) => "Загрузка отменена".into(),
+                        Ok(true) => {
+                            if let Some(path) = document.filter(|p| safe_document(p)) {
+                                if ui.selection.get() == Some(chat)
+                                    && let Some(bubble) = ui.message_bubble(id)
+                                    && let Some(button) =
+                                        named_child(&bubble, &format!("attachment-{id}"))
+                                            .and_downcast::<gtk::Button>()
+                                    && button.has_css_class("document-card")
+                                {
+                                    set_document_action(&button, &name, true);
+                                }
+                                ui.saved_documents
+                                    .borrow_mut()
+                                    .insert((chat, id), (name, path));
+                            }
+                            "Вложение сохранено".into()
+                        }
                         Err(error) => format!("Не удалось сохранить вложение. {error}"),
                     };
                     toasts.add_toast(adw::Toast::new(&message));
@@ -9084,6 +9256,7 @@ impl Ui {
         }
         let label = label("", "");
         label.set_widget_name(&format!("message-text-{}", message.id));
+        label.add_css_class("message-body");
         label.set_selectable(!message.ephemeral);
         let formatted = message.formatted_text();
         let hidden = formatted
@@ -9095,16 +9268,66 @@ impl Ui {
         render_message(&label, &formatted, &links, hidden);
         let id = message.id;
         let generation = self.generation.get();
+        let target = self.conversation();
+        bubble.append(&label);
+        let mut protected = Vec::new();
+        if !message.ephemeral {
+            for span in formatted
+                .spans
+                .iter()
+                .filter(|s| s.style == TextStyle::Code)
+            {
+                let Some(code) = formatted.text.get(span.range.clone()) else {
+                    continue;
+                };
+                let copy = gtk::Button::with_label("Копировать код");
+                copy.set_halign(gtk::Align::Start);
+                copy.add_css_class("flat");
+                copy.add_css_class("caption");
+                copy.set_widget_name(&format!("copy-code-{id}"));
+                if hidden
+                    && formatted.spans.iter().any(|s| {
+                        s.style == TextStyle::Spoiler
+                            && s.range.start < span.range.end
+                            && span.range.start < s.range.end
+                    })
+                {
+                    copy.set_visible(false);
+                    protected.push(copy.clone());
+                }
+                let code = code.to_owned();
+                copy.connect_clicked(move |button| {
+                    if button.is_visible() {
+                        button.clipboard().set_text(&code);
+                    }
+                });
+                bubble.append(&copy);
+            }
+        }
         label.connect_activate_link(glib::clone!(
             #[weak(rename_to = ui)]
             self,
             #[upgrade_or]
             glib::Propagation::Stop,
             move |label, uri| {
+                if label.selection_bounds().is_some()
+                    || ui.generation.get() != generation
+                    || ui.conversation() != target
+                    || !label.is_mapped()
+                {
+                    return glib::Propagation::Stop;
+                }
+                if crate::links::is_action(uri) {
+                    if target.is_some() && label.text().contains(uri) {
+                        ui.message_action(uri);
+                    }
+                    return glib::Propagation::Stop;
+                }
                 if uri != SPOILER_LINK {
                     ui.open_message_link(uri);
                     return glib::Propagation::Stop;
                 }
+                let protected = protected.clone();
                 let formatted = formatted.clone();
                 let links = links.clone();
                 glib::idle_add_local_once(glib::clone!(
@@ -9115,6 +9338,9 @@ impl Ui {
                     move || {
                         if ui.generation.get() == generation && label.is_mapped() {
                             render_message(&label, &formatted, &links, false);
+                            for button in protected {
+                                button.set_visible(true);
+                            }
                             ui.revealed_spoilers.borrow_mut().insert(id, formatted);
                         }
                     }
@@ -9125,7 +9351,49 @@ impl Ui {
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.set_max_width_chars(64);
-        bubble.append(&label);
+    }
+
+    fn message_action(self: &Rc<Self>, token: &str) {
+        if token.starts_with('#') {
+            self.search_for(true, token);
+        } else if token.starts_with('/') {
+            if !self.input.is_sensitive() || !self.input.is_editable() {
+                self.toast("В этом чате нельзя отправить команду");
+                return;
+            }
+            let buffer = self.input.buffer();
+            // Insert without replacing a selection or discarding formatting.
+            if self.composer_text().split_whitespace().next() != Some(token) {
+                let mut start = buffer.start_iter();
+                buffer.insert(&mut start, &format!("{token} "));
+                buffer.place_cursor(&start);
+            }
+            self.input.grab_focus();
+        } else if self.is_demo.get() {
+            if let Some(contact) = demo::contacts().into_iter().find(|c| {
+                c.usernames
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(token))
+            }) {
+                self.open_profile(contact.id);
+            } else {
+                self.toast("Профиль недоступен");
+            }
+        } else if let Some(client) = self.client.borrow().clone() {
+            let name = token.to_owned();
+            let generation = self.generation.get();
+            self.job(
+                async move { client.resolve_mention(&name).await },
+                move |ui, result| {
+                    if ui.generation.get() == generation {
+                        match result {
+                            Ok(id) => ui.open_profile(id),
+                            Err(_) => ui.toast("Не удалось открыть профиль по этому имени"),
+                        }
+                    }
+                },
+            );
+        }
     }
 
     fn open_message_link(self: &Rc<Self>, uri: &str) {
@@ -9152,6 +9420,40 @@ impl Ui {
     }
 }
 
+fn set_document_action(button: &gtk::Button, name: &str, open: bool) {
+    let title = if open {
+        "Открыть файл"
+    } else {
+        "Сохранить вложение"
+    };
+    if let Some(icon) = button
+        .child()
+        .and_then(|row| row.last_child())
+        .and_downcast::<gtk::Image>()
+    {
+        icon.set_icon_name(Some(if open {
+            "document-open-symbolic"
+        } else {
+            "document-save-symbolic"
+        }));
+    }
+    let tooltip = format!("{title} — {name}");
+    button.set_tooltip_text(Some(&tooltip));
+    button.update_property(&[gtk::accessible::Property::Label(&tooltip)]);
+}
+
+fn safe_document(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "txt" | "pdf" | "png" | "jpg" | "jpeg" | "webp" | "gif"
+            )
+        })
+        && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+}
+
 fn bubble_item_id(mut widget: Option<gtk::Widget>) -> Option<i32> {
     while let Some(item) = widget {
         let name = item.widget_name();
@@ -9169,6 +9471,9 @@ fn bubble_item_id(mut widget: Option<gtk::Widget>) -> Option<i32> {
 fn message_copy_text(bubble: &gtk::Box, id: i32) -> Option<(String, bool)> {
     let name = format!("message-text-{id}");
     let label = named_child(bubble, &name).and_downcast::<gtk::Label>()?;
+    if !label.is_selectable() {
+        return None;
+    }
     let text = label.text();
     if let Some((from, to)) = label.selection_bounds() {
         return Some((
@@ -9536,14 +9841,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             settle(|| (340..=360).contains(&window.width()));
             ui.show_chat(6, Some(demo::SAMPLE_QUIZ_ID));
             settle(|| ui.loaded.get() && ui.messages.borrow().contains_key(&demo::SAMPLE_QUIZ_ID));

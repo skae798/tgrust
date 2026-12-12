@@ -3,6 +3,163 @@ use super::menu_tests::find_button;
 use super::*;
 
 #[test]
+fn saved_document_actions_reject_launchers_and_missing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "a.exe",
+        "a.cmd",
+        "a.bat",
+        "a.lnk",
+        "a.url",
+        "a.ps1",
+        "a.desktop",
+        "invoice.pdf.exe",
+        "a.sh",
+        "a.TXT",
+        "a.pdf",
+    ] {
+        let path = dir.path().join(name);
+        assert!(!safe_document(&path));
+        std::fs::write(&path, b"demo").unwrap();
+        assert_eq!(safe_document(&path), matches!(name, "a.TXT" | "a.pdf"));
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display and clipboard"]
+fn caption_actions_preserve_drafts_and_selection() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.CaptionActions");
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
+        ui.show_chat(1, None);
+        settle(|| {
+            named(&root, "message-text-83").is_some_and(|w| w.is_mapped() && w.width() > 0)
+                && !ui.history_refresh.get()
+        });
+        let text = named(&root, "message-text-83")
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(text.label().contains("href=\"/help\""));
+        let card = named(&root, "attachment-83")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(card.grab_focus());
+        assert!(card.tooltip_text().unwrap().contains("Сохранить"));
+        settle(|| !ui.root.is_transition_running());
+        assert!((340..=360).contains(&window.width()));
+        eprintln!(
+            "Narrow window {} × {}, card {}",
+            window.width(),
+            window.height(),
+            card.width()
+        );
+        super::menu_tests::snapshot(&window, "actions-narrow");
+        let mut timed = ui.messages.borrow()[&83].clone();
+        timed.ephemeral = true;
+        timed.photo_preview = true;
+        timed.can_forward = false;
+        assert!(
+            ui.attachment_widget(1, &timed, false)
+                .unwrap()
+                .is::<gtk::Button>()
+        );
+        timed.attachment = None;
+        assert!(ui.attachment_widget(1, &timed, false).is_none());
+        let buffer = ui.input.buffer();
+        buffer.set_text("Черновик\nстрока");
+        let activate = |uri: &str| text.emit_by_name::<bool>("activate-link", &[&uri]);
+        assert!(text.grab_focus());
+        text.select_region(0, 9);
+        let keys = ui
+            .message_bubble(83)
+            .unwrap()
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|obj| obj.downcast::<gtk::EventControllerKey>().ok())
+            .find(|key| key.name().as_deref() == Some("message-shortcuts"))
+            .unwrap();
+        assert!(keys.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &gtk::gdk::Key::c,
+                &0u32,
+                &gtk::gdk::ModifierType::CONTROL_MASK
+            ]
+        ));
+        let selected = glib::MainContext::default()
+            .block_on(text.clipboard().read_text_future())
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected, "Отправила");
+        assert!(activate("/help"));
+        assert_eq!(ui.composer_text(), "Черновик\nстрока");
+        text.select_region(0, 0);
+        assert!(activate("/help"));
+        assert!(activate("/help"));
+        assert_eq!(ui.composer_text(), "/help Черновик\nстрока");
+        let copy = named(&root, "copy-code-83")
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        copy.emit_clicked();
+        let code = glib::MainContext::default()
+            .block_on(copy.clipboard().read_text_future())
+            .unwrap()
+            .unwrap();
+        assert_eq!(code, "cargo run --locked -- --demo");
+        let compact = named(&root, "compact-chat-actions")
+            .unwrap()
+            .downcast::<gtk::MenuButton>()
+            .unwrap();
+        compact.popup();
+        let popover = compact.popover().unwrap();
+        settle(|| popover.is_mapped() && find_button(&popover, "Поиск в чате").is_some());
+        find_button(&popover, "Поиск в чате")
+            .unwrap()
+            .emit_clicked();
+        settle(|| ui.message_search.upgrade().is_some());
+        ui.message_search.upgrade().unwrap().force_close();
+        settle(|| !ui.chat_dialog_open());
+        assert!(activate("#встреча"));
+        settle(|| ui.message_search.upgrade().is_some());
+        ui.message_search.upgrade().unwrap().force_close();
+        settle(|| !ui.chat_dialog_open());
+        assert!(activate("@demo_anna"));
+        settle(|| ui.profile_dialog.upgrade().is_some());
+        ui.profile_dialog.upgrade().unwrap().force_close();
+        settle(|| !ui.chat_dialog_open());
+        ui.show_chat(2, None);
+        assert!(activate("/help"));
+        assert_eq!(ui.composer_text(), "");
+        ui.show_chat(1, None);
+        assert_eq!(ui.composer_text(), "/help Черновик\nстрока");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn wide_document_card_in_dark_mode() {
+    gtk::test_synced(|| {
+        let (window, ui, root) =
+            super::bot_tests::scene_at_width("io.github.skae798.tgrust.WideDocument", 1100);
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        ui.show_chat(1, None);
+        settle(|| {
+            window.width() > 900
+                && named(&root, "attachment-83").is_some_and(|w| w.is_mapped() && w.width() > 0)
+                && !ui.root.is_transition_running()
+        });
+        assert_eq!(ui.list.selected_row().unwrap().widget_name(), "1");
+        super::menu_tests::snapshot(&window, "actions-wide");
+        window.close();
+    });
+}
+
+#[test]
 #[ignore = "requires an isolated graphical display"]
 fn sender_name_opens_original_profile_and_group_deletion_requires_confirmation() {
     gtk::test_synced(|| {
