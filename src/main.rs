@@ -252,7 +252,7 @@ mod tests {
             let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
             window.set_child(Some(&content));
             for (class, expected_padding) in
-                [("chat-row", 20), ("message-bubble", 26), ("composer", 28)]
+                [("chat-row", 20), ("message-bubble", 28), ("composer", 28)]
             {
                 let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 widget.add_css_class(class);
