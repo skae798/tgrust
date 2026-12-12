@@ -940,6 +940,33 @@ impl Telegram {
         Ok(contacts)
     }
 
+    pub async fn resolve_mention(&self, name: &str) -> Result<i64> {
+        let peer = self
+            .client
+            .resolve_username(name.strip_prefix('@').context("Некорректное имя")?)
+            .await?
+            .context("Профиль недоступен")?;
+        let profile = peer_profile_view(&peer)?;
+        ensure!(
+            profile
+                .usernames
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name)),
+            "Имя изменилось"
+        );
+        let reference = peer
+            .to_ref()
+            .await
+            .map_err(anyhow::Error::from_boxed)?
+            .context("Профиль недоступен")?;
+        ensure!(
+            reference.id.bot_api_dialog_id() == Some(profile.id),
+            "Профиль недоступен"
+        );
+        self.peers.write().await.insert(profile.id, reference);
+        Ok(profile.id)
+    }
+
     pub async fn peer_profile(&self, id: i64) -> Result<PeerProfile> {
         let reference = self.peer(id).await?;
         if reference.id.kind() == PeerKind::User {
@@ -4773,6 +4800,16 @@ fn incoming_links(text: &str, entities: &[enums::MessageEntity]) -> Vec<TextLink
     entity_ranges(text, entities)
         .filter_map(|(range, entity)| {
             let uri = match entity {
+                Entity::Hashtag(_) | Entity::Mention(_) | Entity::BotCommand(_) => {
+                    let value = &text[range.clone()];
+                    let marker = match entity {
+                        Entity::Hashtag(_) => '#',
+                        Entity::Mention(_) => '@',
+                        _ => '/',
+                    };
+                    (value.starts_with(marker) && crate::links::is_action(value))
+                        .then(|| value.to_owned())
+                }
                 Entity::Url(_) => crate::links::normalize(&text[range.clone()]),
                 Entity::TextUrl(link) => crate::links::normalize(&link.url),
                 Entity::Email(_) => {
@@ -6466,6 +6503,41 @@ mod tests {
             None
         );
         assert_eq!(playable_media(&media("text/plain", vec![], None)), None);
+    }
+
+    #[test]
+    fn telegram_actions_follow_utf16_after_astral_characters() {
+        let text = "😀 #тег @demo_anna /go@Bot!";
+        let links = incoming_links(
+            text,
+            &[
+                types::MessageEntityHashtag {
+                    offset: 3,
+                    length: 4,
+                }
+                .into(),
+                types::MessageEntityMention {
+                    offset: 8,
+                    length: 10,
+                }
+                .into(),
+                types::MessageEntityBotCommand {
+                    offset: 19,
+                    length: 7,
+                }
+                .into(),
+                types::MessageEntityBotCommand {
+                    offset: 1,
+                    length: 2,
+                }
+                .into(),
+            ],
+        );
+        assert_eq!(
+            links.iter().map(|l| l.uri.as_str()).collect::<Vec<_>>(),
+            ["#тег", "@demo_anna", "/go@Bot"]
+        );
+        assert!(links.iter().all(|l| text[l.range.clone()] == l.uri));
     }
 
     #[test]

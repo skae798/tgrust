@@ -41,14 +41,15 @@ fn album_tiles_fill_a_cohesive_rectangle() {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                if narrow { 360 } else { 900 },
             );
-            window.set_default_size(if narrow { 360 } else { 900 }, 700);
+
             ui.show_chat(3, None);
             let template = demo::history(3).remove(0);
             let root = window.clone().upcast::<gtk::Widget>();

@@ -39,6 +39,13 @@ pub(super) fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
 }
 
 pub(super) fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>, gtk::Widget) {
+    scene_at_width(id, 360)
+}
+
+pub(super) fn scene_at_width(
+    id: &str,
+    width: i32,
+) -> (adw::ApplicationWindow, Rc<Ui>, gtk::Widget) {
     let app = crate::application(true);
     app.set_application_id(Some(id));
     app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
@@ -48,14 +55,14 @@ pub(super) fn scene(id: &str) -> (adw::ApplicationWindow, Rc<Ui>, gtk::Widget) {
         .enable_all()
         .build()
         .unwrap();
-    let (window, ui) = build_window(
+    let (window, ui) = build_window_sized(
         &app,
         Accounts::new(&app, true),
         Account::Demo(0),
         None,
         runtime,
+        width,
     );
-    window.set_default_size(360, 720);
     ui.show_chat(7, None);
     ui.input.buffer().set_text("Несвязанный черновик");
     let root = window.clone().upcast::<gtk::Widget>();

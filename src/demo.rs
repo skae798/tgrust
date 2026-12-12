@@ -1347,7 +1347,7 @@ pub fn history(chat: i64) -> Vec<Message> {
             ),
             (
                 "Анна",
-                "Отправила заметки по встрече",
+                "Отправила заметки по встрече 📎 #встреча, @demo_anna\n/help или /start@DemoBot\ncargo run --locked -- --demo",
                 false,
                 Some(FILE_NAME),
             ),
@@ -1407,7 +1407,14 @@ pub fn history(chat: i64) -> Vec<Message> {
             self_authored: outgoing,
             timestamp: today - 60 * (5 - index as i64),
             text: text.to_owned(),
-            styles: Vec::new(),
+            styles: text
+                .find("cargo run")
+                .map(|start| crate::model::TextSpan {
+                    range: start..text.len(),
+                    style: crate::model::TextStyle::Code,
+                })
+                .into_iter()
+                .collect(),
             links: if chat == 5 && index == 2 {
                 let link = "по ссылке";
                 let start = text.find(link).unwrap_or_default();

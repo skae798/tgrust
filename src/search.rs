@@ -44,7 +44,12 @@ struct SearchDialog {
     closed: Cell<bool>,
 }
 
-pub fn open(window: &adw::ApplicationWindow, context: SearchContext, scoped: bool) -> adw::Dialog {
+pub fn open(
+    window: &adw::ApplicationWindow,
+    context: SearchContext,
+    scoped: bool,
+    initial: &str,
+) -> adw::Dialog {
     let dialog = adw::Dialog::builder()
         .title("Поиск по сообщениям")
         .content_width(520)
@@ -159,6 +164,10 @@ pub fn open(window: &adw::ApplicationWindow, context: SearchContext, scoped: boo
         state,
         move |_| state.maybe_load_more()
     ));
+    if !initial.is_empty() {
+        state.search.set_text(initial);
+        state.start();
+    }
     dialog.connect_closed(move |_| {
         state.closed.set(true);
         state.reset();
