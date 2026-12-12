@@ -32,14 +32,15 @@ pub(super) fn scene_with_count_at_width(
         .enable_all()
         .build()
         .unwrap();
-    let (window, ui) = build_window(
+    let (window, ui) = build_window_sized(
         &app,
         Accounts::new(&app, true),
         Account::Demo(0),
         None,
         runtime,
+        width,
     );
-    window.set_default_size(width, 700);
+
     let template = demo::history(1)
         .into_iter()
         .find(|message| {

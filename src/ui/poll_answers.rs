@@ -473,7 +473,7 @@ where
 mod tests {
     use super::*;
     use crate::model::PollDraft;
-    use crate::ui::{Account, Accounts, build_window, editor_text};
+    use crate::ui::{Account, Accounts, build_window_sized, editor_text};
     use std::cell::RefCell;
     use std::time::Instant;
     use tokio::sync::oneshot;
@@ -594,14 +594,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             settle(|| (340..=360).contains(&window.width()));
             ui.show_chat(1, None);
             let target = ui.conversation().unwrap();
