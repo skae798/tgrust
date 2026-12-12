@@ -1,4 +1,5 @@
 mod admin_log_copy;
+mod attachment_input;
 mod bot_contact;
 mod bot_controls;
 mod bot_password;
@@ -229,6 +230,8 @@ struct Ui {
     bot_reply_request: RefCell<Option<bot_controls::Owned>>,
     upload_bar: gtk::Box,
     upload_name: gtk::Label,
+    upload_preview: gtk::Image,
+    upload_preview_source: RefCell<Option<Arc<[u8]>>>,
     reply_bar: gtk::Box,
     reply_sender: gtk::Label,
     reply_label: gtk::Label,
@@ -650,6 +653,8 @@ fn build_window(
     upload_name.set_hexpand(true);
     upload_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     let remove_upload = icon_button("edit-clear-symbolic", "Убрать вложения");
+    let upload_preview = gtk::Image::builder().pixel_size(40).visible(false).build();
+    upload_bar.append(&upload_preview);
     upload_bar.append(&upload_name);
     upload_bar.append(&remove_upload);
     let reply_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -885,6 +890,8 @@ fn build_window(
         bot_reply_request: RefCell::new(None),
         upload_bar,
         upload_name,
+        upload_preview,
+        upload_preview_source: RefCell::default(),
         reply_bar,
         reply_sender,
         reply_label,
@@ -1313,6 +1320,7 @@ fn build_window(
         ui,
         move |_| ui.send_message()
     ));
+    ui.install_attachment_input(&window);
     let send_keys = gtk::EventControllerKey::new();
     send_keys.set_name(Some("composer-send-keys"));
     send_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -6787,17 +6795,7 @@ impl Ui {
             .conversation()
             .is_some_and(|target| self.upload_preparations.borrow().contains_key(&target));
         self.upload_bar.set_visible(pending.is_some() || preparing);
-        if preparing {
-            self.upload_name.set_text("Подготавливаем вложения…");
-        } else if let Some(pending) = pending {
-            self.upload_name.set_text(
-                &pending
-                    .iter()
-                    .map(|upload| upload.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-        }
+        self.update_attachment_summary(pending.filter(|_| !preparing).map(Vec::as_slice));
         let replies = self.replies.borrow();
         let reply = self.conversation().and_then(|target| replies.get(&target));
         self.reply_bar.set_visible(reply.is_some());
@@ -6950,8 +6948,8 @@ impl Ui {
         };
         let dialog = gtk::FileDialog::builder()
             .title(match kind {
-                UploadKind::File => "Выберите файлы",
                 UploadKind::Photo => "Выберите фотографии",
+                _ => "Выберите файлы",
             })
             .build();
         if kind == UploadKind::Photo {
@@ -10390,6 +10388,115 @@ mod tests {
             assert!(!ui.messages.borrow().contains_key(&12000));
             ui.show_chat(1, None);
             assert_eq!(editor_text(&ui.input.buffer()).text, "Следующий черновик");
+            window.close();
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display and an isolated clipboard"]
+    fn attachment_drop_and_clipboard_preserve_chat_drafts() {
+        gtk::test_synced(|| {
+            #[track_caller]
+            fn settle(mut ready: impl FnMut() -> bool) {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !ready() && Instant::now() < deadline {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(ready(), "Upload preparation did not settle");
+            }
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.AttachmentInputTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let (window, ui) = build_window(
+                &app,
+                Accounts::new(&app, true),
+                Account::Demo(0),
+                None,
+                runtime,
+            );
+            // Set the initial narrow geometry before mapping the test window again.
+            window.set_visible(false);
+            window.set_default_size(360, 720);
+            window.present();
+            ui.show_chat(1, None);
+            settle(|| ui.input.is_mapped() && ui.input.width() > 0);
+            assert!(window.width() <= 360, "Dialog width: {}", window.width());
+            ui.input.buffer().set_text("Черновик первого чата");
+            let target = Conversation::from(1);
+            let drop = window
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .filter_map(|obj| obj.ok()?.downcast::<gtk::DropTarget>().ok())
+                .find(|controller| controller.name().as_deref() == Some("attachment-drop"))
+                .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Пример фото.png");
+            std::fs::write(&path, include_bytes!("../data/demo-sticker.png")).unwrap();
+            let file = gtk::gio::File::for_path(&path);
+            let list = gtk::gdk::FileList::from_array(std::slice::from_ref(&file));
+            let emit_drop = |list: &gtk::gdk::FileList| {
+                drop.emit_by_name::<bool>(
+                    "drop",
+                    &[&glib::BoxedValue(list.to_value()), &2.0_f64, &3.0_f64],
+                )
+            };
+            assert!(!emit_drop(&gtk::gdk::FileList::from_array(&vec![file; 11])));
+            assert!(emit_drop(&list));
+            settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            assert!(ui.uploads.borrow()[&target][0].kind == UploadKind::Photo);
+            assert!(ui.upload_preview.is_visible());
+            // A separate process advertises native CF_HDROP rather than a GTK
+            // FileList. Run this scene only on a private clipboard.
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let status = std::process::Command::new("powershell.exe")
+                    .creation_flags(0x08000000)
+                    .args(["-NoProfile", "-NonInteractive", "-STA", "-Command",
+                        "$ErrorActionPreference='Stop'; Set-Clipboard -LiteralPath $env:TGRUST_FIXTURE"])
+                    .env("TGRUST_FIXTURE", &path)
+                    .status().unwrap();
+                assert!(status.success());
+                ui.input.emit_paste_clipboard();
+                settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+                assert_eq!(ui.uploads.borrow()[&target].len(), 2);
+                assert!(ui.uploads.borrow()[&target][1].kind == UploadKind::Photo);
+                ui.remove_uploads(target);
+                assert!(emit_drop(&list));
+                settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            }
+            let clipboard = ui.input.clipboard();
+            clipboard.set_texture(&demo_texture());
+            ui.input.emit_paste_clipboard();
+            assert!(!ui.send.is_sensitive());
+            ui.show_chat(2, None);
+            settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            assert_eq!(ui.uploads.borrow()[&target].len(), 2);
+            assert!(!ui.upload_bar.is_visible());
+            ui.show_chat(1, None);
+            settle(|| ui.input.is_mapped());
+            assert_eq!(ui.composer_text(), "Черновик первого чата");
+            clipboard
+                .set_content(Some(&gtk::gdk::ContentProvider::for_value(
+                    &list.to_value(),
+                )))
+                .unwrap();
+            ui.input.emit_paste_clipboard();
+            settle(|| !ui.upload_preparations.borrow().contains_key(&target));
+            assert_eq!(ui.uploads.borrow()[&target].len(), 3);
+            clipboard.set_text("обычный текст");
+            ui.input.emit_paste_clipboard();
+            settle(|| ui.composer_text().contains("обычный текст"));
+            assert_eq!(ui.uploads.borrow()[&target].len(), 3);
+            ui.remove_uploads(target);
+            assert!(!ui.upload_bar.is_visible());
             window.close();
         });
     }

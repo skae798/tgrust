@@ -57,6 +57,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -j 3 poll_video::tests -- --ignored --test-threads=1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -j 3 detected_media_include_stream_attributes -- --ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git diff --check
           exit $LASTEXITCODE
       - name: Build and archive portable application

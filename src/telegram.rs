@@ -2639,11 +2639,15 @@ impl Telegram {
             );
             let kind = uploads[0].kind;
             ensure!(
-                uploads.iter().all(|upload| upload.kind == kind),
-                "Выберите фотографии или документы для одного альбома"
+                uploads
+                    .iter()
+                    .skip(1)
+                    .all(|upload| kind.album_compatible(upload.kind)),
+                "Несовместимые типы вложений в альбоме"
             );
             let mut album = Vec::with_capacity(uploads.len());
             for (index, upload) in uploads.into_iter().enumerate() {
+                let kind = upload.kind;
                 let uploaded = self.upload_file(upload).await?;
                 let mut media = InputMedia::new().random_id(random_ids[index]);
                 if index == 0 {
@@ -2656,6 +2660,8 @@ impl Telegram {
                 album.push(match kind {
                     UploadKind::File => media.file(uploaded),
                     UploadKind::Photo => media.photo(uploaded),
+                    UploadKind::Gif => media.mime_type("image/gif").document(uploaded),
+                    kind => media.media(playable_upload(kind, uploaded)),
                 });
             }
             let messages = self.client.send_album(peer, album).await?;
@@ -2678,6 +2684,8 @@ impl Telegram {
             message = match kind {
                 UploadKind::File => message.file(uploaded),
                 UploadKind::Photo => message.photo(uploaded),
+                UploadKind::Gif => message.mime_type("image/gif").document(uploaded),
+                kind => message.media(playable_upload(kind, uploaded)),
             };
         }
         let message = self.client.send_message(peer, message).await?;
@@ -4413,6 +4421,32 @@ fn poll_vote_error(error: InvocationError) -> anyhow::Error {
     error.into()
 }
 
+fn playable_upload(kind: UploadKind, file: Uploaded) -> enums::InputMedia {
+    use grammers_client::media::{InputAudio, InputVideo};
+    match kind {
+        UploadKind::Audio { duration, mime } => InputAudio::new(file)
+            .mime_type(mime)
+            .duration(duration)
+            .into(),
+        UploadKind::Video {
+            width,
+            height,
+            duration,
+            audio,
+            streaming,
+            mime,
+        } => InputVideo::new(file)
+            .mime_type(mime)
+            .size(width, height)
+            .duration(duration)
+            .nosound(!audio)
+            .nosound_video(!audio)
+            .supports_streaming(streaming)
+            .into(),
+        _ => unreachable!("only audio and video require stream metadata"),
+    }
+}
+
 fn poll_video_upload(
     video: &crate::poll_video::Video,
     file: Uploaded,
@@ -5368,6 +5402,49 @@ mod tests {
         }))
         .to_string();
         assert!(refused.contains("номера вашего аккаунта") && refused.contains("не входит"));
+    }
+
+    #[test]
+    fn composer_uploads_mark_audio_and_video_as_playable() {
+        let uploaded = |name: &str| Uploaded {
+            raw: types::InputFileBig {
+                id: 1,
+                parts: 1,
+                name: name.into(),
+            }
+            .into(),
+        };
+        let duration = Duration::from_secs(7);
+        let enums::InputMedia::UploadedDocument(audio) = playable_upload(
+            UploadKind::Audio {
+                duration,
+                mime: "audio/mpeg",
+            },
+            uploaded("song.mp3"),
+        ) else {
+            panic!("Expected uploaded audio")
+        };
+        assert!(!audio.force_file);
+        assert_eq!(audio.mime_type, "audio/mpeg");
+        assert!(audio.attributes.iter().any(|attr| matches!(attr,
+            enums::DocumentAttribute::Audio(meta) if !meta.voice && meta.duration == 7)));
+        let enums::InputMedia::UploadedDocument(video) = playable_upload(
+            UploadKind::Video {
+                duration,
+                mime: "video/mp4",
+                width: 640,
+                height: 480,
+                audio: false,
+                streaming: true,
+            },
+            uploaded("movie.mp4"),
+        ) else {
+            panic!("Expected uploaded video")
+        };
+        assert!(video.nosound_video && !video.force_file);
+        assert_eq!(video.mime_type, "video/mp4");
+        assert!(video.attributes.iter().any(|attr| matches!(attr,
+            enums::DocumentAttribute::Video(meta) if meta.w == 640 && meta.h == 480 && meta.supports_streaming && meta.duration == 7.0)));
     }
 
     #[test]

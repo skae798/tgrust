@@ -3379,6 +3379,31 @@ pub struct IncomingMessage {
 pub enum UploadKind {
     File,
     Photo,
+    Video {
+        width: i32,
+        height: i32,
+        duration: std::time::Duration,
+        audio: bool,
+        streaming: bool,
+        mime: &'static str,
+    },
+    Audio {
+        duration: std::time::Duration,
+        mime: &'static str,
+    },
+    Gif,
+}
+
+impl UploadKind {
+    pub fn album_compatible(self, other: Self) -> bool {
+        use UploadKind::*;
+        matches!(
+            (self, other),
+            (Photo | Video { .. }, Photo | Video { .. })
+                | (Audio { .. }, Audio { .. })
+                | (File, File)
+        )
+    }
 }
 
 /// A snapshot of one composer submission, safe to move to the network worker.
@@ -3396,6 +3421,7 @@ pub struct Upload {
     pub name: String,
     pub kind: UploadKind,
     pub(crate) data: Arc<crate::uploads::Snapshot>,
+    pub(crate) preview: Option<Arc<[u8]>>,
 }
 /// Replace the refreshed range. Retain older pages only when the ranges meet,
 /// and preserve messages delivered by a send that completed during the request.
