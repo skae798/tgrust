@@ -1,5 +1,7 @@
 .tgrust-window {
   font-size: 1.16em;
+  /* Win32 Pango may miss syllabics and mathematical alphabets in bold names. */
+  font-family: "Segoe UI", "Gadugi", "Segoe UI Emoji", "Segoe UI Symbol", "Cambria Math", sans-serif;
 }
 
 .tgrust-window .message-time,

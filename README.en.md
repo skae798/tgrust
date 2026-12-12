@@ -42,7 +42,7 @@ Maintainers can run a Windows release manually with Actions → Windows x86-64 �
 
 ## Features
 
-- **Message and caption actions** — `#tags` search the current chat, `@names` open profiles and `/command@bot` is inserted before the draft in the current topic. Review all text before sending. Ctrl+C and the context menu copy the selection or all visible text. Code has a separate copy button.
+- **Message and caption actions** — `#tags` search the current chat, `@names` open profiles and `/command@bot` is inserted before the draft in the current topic. Review all text before sending. Ctrl+C and the context menu copy the selection or all visible text. Click inline code or a code block to copy it in full. On Windows, fallback system fonts cover additional characters in display names.
 - **Documents** — click a card or focus it with Tab and press Enter. Choose a new file in the system dialog. You can cancel the download. Click again to open TXT, PDF and common image files saved during this session. Use the menu to save another copy.
 - **Telegram API limitations** — the client neither requests nor displays sponsored messages. Regular channel posts remain visible. Manual saving includes private and protected chats, timed and view-once media while Telegram still serves the file to your account. Timed media have no automatic preview. These choices may restrict API access. [Details in Russian](docs/guide.md)
 

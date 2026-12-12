@@ -156,22 +156,41 @@ fn message_attributes(spans: &[TextSpan]) -> pango::AttrList {
 
 pub const SPOILER_LINK: &str = "tgrust-spoiler";
 
+#[derive(Default)]
+pub struct CodeTargets(Vec<std::ops::Range<usize>>);
+
+impl CodeTargets {
+    pub fn get<'a>(&self, uri: &str, message: &'a FormattedText) -> Option<&'a str> {
+        let index = uri.strip_prefix("tgrust-copy-")?.parse::<usize>().ok()?;
+        message.text.get(self.0.get(index)?.clone())
+    }
+}
+
+enum InlineTarget<'a> {
+    Link(&'a str),
+    Code,
+    Spoiler,
+}
+
 pub fn render_message(
     label: &gtk::Label,
     message: &FormattedText,
     explicit: &[TextLink],
     concealed: bool,
-) {
-    let (markup, spans) = message_markup(message, explicit, concealed);
+) -> CodeTargets {
+    let (markup, spans, targets) =
+        message_markup(message, explicit, concealed, label.is_selectable());
     label.set_markup(&markup);
     label.set_attributes(Some(&message_attributes(&spans)));
+    targets
 }
 
 fn message_markup(
     message: &FormattedText,
     explicit: &[TextLink],
     concealed: bool,
-) -> (String, Vec<TextSpan>) {
+    copy_enabled: bool,
+) -> (String, Vec<TextSpan>, CodeTargets) {
     let overlaps =
         |a: &std::ops::Range<usize>, b: &std::ops::Range<usize>| a.start < b.end && b.start < a.end;
     let spoilers = if concealed {
@@ -203,9 +222,30 @@ fn message_markup(
                         .get(link.range.clone())
                         .is_some_and(|text| !text.is_empty())
             })
-            .map(|link| (link.range.clone(), Some(link.uri.as_str())))
+            .map(|link| (link.range.clone(), InlineTarget::Link(&link.uri)))
             .collect();
-    segments.extend(spoilers.into_iter().map(|range| (range, None)));
+    let mut targets = CodeTargets::default();
+    if copy_enabled {
+        segments.extend(
+            message
+                .spans
+                .iter()
+                .filter(|span| {
+                    span.style == TextStyle::Code
+                        && message
+                            .text
+                            .get(span.range.clone())
+                            .is_some_and(|s| !s.is_empty())
+                        && !spoilers.iter().any(|hidden| overlaps(hidden, &span.range))
+                })
+                .map(|span| (span.range.clone(), InlineTarget::Code)),
+        );
+    }
+    segments.extend(
+        spoilers
+            .into_iter()
+            .map(|range| (range, InlineTarget::Spoiler)),
+    );
     segments.sort_by_key(|(range, _)| (range.start, range.end));
     let mut markup = String::new();
     let mut spans = Vec::new();
@@ -230,11 +270,20 @@ fn message_markup(
         ));
         add_spans(original, range.start, visible);
         visible += range.start - original;
-        if let Some(link) = link {
-            let target = glib::markup_escape_text(link);
-            // GTK parses the decoded title again when showing the tooltip.
-            let title = glib::markup_escape_text(&target);
-            markup.push_str(&format!("<a href=\"{target}\" title=\"{title}\">"));
+        if !matches!(link, InlineTarget::Spoiler) {
+            if let InlineTarget::Link(uri) = link {
+                let target = glib::markup_escape_text(uri);
+                // GTK parses the decoded title again when showing the tooltip.
+                let title = glib::markup_escape_text(&target);
+                markup.push_str(&format!("<a href=\"{target}\" title=\"{title}\">"));
+            } else {
+                // Only rendered spans get an index. Never put code in a URI or tooltip.
+                markup.push_str(&format!(
+                    "<a href=\"tgrust-copy-{}\" title=\"Копировать код\">",
+                    targets.0.len()
+                ));
+                targets.0.push(range.clone());
+            }
             markup.push_str(&glib::markup_escape_text(&message.text[range.clone()]));
             markup.push_str("</a>");
             add_spans(range.start, range.end, visible);
@@ -251,12 +300,51 @@ fn message_markup(
     }
     markup.push_str(&glib::markup_escape_text(&message.text[original..]));
     add_spans(original, message.text.len(), visible);
-    (markup, spans)
+    (markup, spans, targets)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_links_only_reference_visible_code_spans() {
+        let text = "😀 /help, <код>\nстрока & 2";
+        let start = text.find('<').unwrap();
+        let message = FormattedText {
+            text: text.into(),
+            spans: vec![
+                TextSpan {
+                    range: 5..10,
+                    style: TextStyle::Code,
+                },
+                TextSpan {
+                    range: start..text.len(),
+                    style: TextStyle::Code,
+                },
+                TextSpan {
+                    range: start + 1..start + 7,
+                    style: TextStyle::Spoiler,
+                },
+            ],
+        };
+        let (markup, _, hidden) = message_markup(&message, &[], true, true);
+        assert!(!markup.contains("код&gt;") && !markup.contains("tgrust-copy-1"));
+        assert_eq!(hidden.get("tgrust-copy-0", &message), Some("/help"));
+        assert_eq!(hidden.get("tgrust-copy-1", &message), None);
+        let (shown, _, targets) = message_markup(&message, &[], false, true);
+        assert!(shown.contains("&lt;код&gt;\nстрока &amp; 2"));
+        assert_eq!(
+            targets.get("tgrust-copy-1", &message),
+            Some("<код>\nстрока & 2")
+        );
+        assert_eq!(
+            targets.get("https://example.org/tgrust-copy-1", &message),
+            None
+        );
+        let (timed, _, _) = message_markup(&message, &[], false, false);
+        assert!(!timed.contains("tgrust-copy-"));
+    }
 
     #[test]
     fn actions_cannot_override_code_or_disclose_hidden_text() {
@@ -274,9 +362,9 @@ mod tests {
             ],
         };
         let links = crate::links::in_text(&message.text);
-        let (hidden, _) = message_markup(&message, &links, true);
+        let (hidden, _, _) = message_markup(&message, &links, true, true);
         assert!(!hidden.contains("href=\"/help") && !hidden.contains("тайна"));
-        let (shown, _) = message_markup(&message, &links, false);
+        let (shown, _, _) = message_markup(&message, &links, false, true);
         assert!(shown.contains("href=\"#тайна"));
     }
 
@@ -296,7 +384,7 @@ mod tests {
             range: start..end,
             uri: "https://example.org/private".into(),
         }];
-        let (concealed, _) = message_markup(&message, &links, true);
+        let (concealed, _, _) = message_markup(&message, &links, true, true);
         assert!(concealed.contains(SPOILER_PLACEHOLDER));
         assert!(!concealed.contains("private"));
         assert!(!concealed.contains("скрыто"));
@@ -305,7 +393,7 @@ mod tests {
             "title=\"https://example.org/?a=1&amp;amp;b=2\">",
             "https://example.org/?a=1&amp;b=2</a>"
         )));
-        let (revealed, _) = message_markup(&message, &links, false);
+        let (revealed, _, _) = message_markup(&message, &links, false, true);
         assert!(revealed.contains("https://example.org/private"));
         assert!(revealed.contains("скрыто"));
     }

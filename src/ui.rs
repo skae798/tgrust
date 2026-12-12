@@ -9269,45 +9269,13 @@ impl Ui {
             .any(|span| span.style == TextStyle::Spoiler)
             && self.revealed_spoilers.borrow().get(&message.id) != Some(&formatted);
         let links = message.links.clone();
-        render_message(&label, &formatted, &links, hidden);
+        let code = Rc::new(RefCell::new(render_message(
+            &label, &formatted, &links, hidden,
+        )));
         let id = message.id;
         let generation = self.generation.get();
         let target = self.conversation();
         bubble.append(&label);
-        let mut protected = Vec::new();
-        if !message.ephemeral {
-            for span in formatted
-                .spans
-                .iter()
-                .filter(|s| s.style == TextStyle::Code)
-            {
-                let Some(code) = formatted.text.get(span.range.clone()) else {
-                    continue;
-                };
-                let copy = gtk::Button::with_label("Копировать код");
-                copy.set_halign(gtk::Align::Start);
-                copy.add_css_class("flat");
-                copy.add_css_class("caption");
-                copy.set_widget_name(&format!("copy-code-{id}"));
-                if hidden
-                    && formatted.spans.iter().any(|s| {
-                        s.style == TextStyle::Spoiler
-                            && s.range.start < span.range.end
-                            && span.range.start < s.range.end
-                    })
-                {
-                    copy.set_visible(false);
-                    protected.push(copy.clone());
-                }
-                let code = code.to_owned();
-                copy.connect_clicked(move |button| {
-                    if button.is_visible() {
-                        button.clipboard().set_text(&code);
-                    }
-                });
-                bubble.append(&copy);
-            }
-        }
         label.connect_activate_link(glib::clone!(
             #[weak(rename_to = ui)]
             self,
@@ -9321,6 +9289,11 @@ impl Ui {
                 {
                     return glib::Propagation::Stop;
                 }
+                if let Some(text) = code.borrow().get(uri, &formatted) {
+                    label.clipboard().set_text(text);
+                    ui.toast("Код скопирован");
+                    return glib::Propagation::Stop;
+                }
                 if crate::links::is_action(uri) {
                     if target.is_some() && label.text().contains(uri) {
                         ui.message_action(uri);
@@ -9331,7 +9304,7 @@ impl Ui {
                     ui.open_message_link(uri);
                     return glib::Propagation::Stop;
                 }
-                let protected = protected.clone();
+                let code = code.clone();
                 let formatted = formatted.clone();
                 let links = links.clone();
                 glib::idle_add_local_once(glib::clone!(
@@ -9341,10 +9314,7 @@ impl Ui {
                     label,
                     move || {
                         if ui.generation.get() == generation && label.is_mapped() {
-                            render_message(&label, &formatted, &links, false);
-                            for button in protected {
-                                button.set_visible(true);
-                            }
+                            code.replace(render_message(&label, &formatted, &links, false));
                             ui.revealed_spoilers.borrow_mut().insert(id, formatted);
                         }
                     }

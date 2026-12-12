@@ -45,6 +45,19 @@ fn caption_actions_preserve_drafts_and_selection() {
             .unwrap()
             .downcast::<gtk::Button>()
             .unwrap();
+        #[cfg(windows)]
+        {
+            let sample = "ᔕᑎᗩᑭ ᗪᗴᗰᗝ 𝓐𝓫𝓬 🦊";
+            let (quote, author, _) = reply_quote();
+            author.set_text(sample);
+            let sender = label(sample, "message-name");
+            quote.append(&sender);
+            ui.history.append(&quote);
+            for name in [&sender, &author] {
+                assert_eq!(name.layout().unknown_glyphs_count(), 0);
+            }
+            ui.history.remove(&quote);
+        }
         assert!(card.grab_focus());
         assert!(card.tooltip_text().unwrap().contains("Сохранить"));
         settle(|| !ui.root.is_transition_running());
@@ -96,13 +109,11 @@ fn caption_actions_preserve_drafts_and_selection() {
         assert!(activate("/help"));
         assert!(activate("/help"));
         assert_eq!(ui.composer_text(), "/help Черновик\nстрока");
-        let copy = named(&root, "copy-code-83")
-            .unwrap()
-            .downcast::<gtk::Button>()
-            .unwrap();
-        copy.emit_clicked();
+        assert!(named(&root, "copy-code-83").is_none());
+        assert!(text.label().contains("tgrust-copy-0"));
+        assert!(activate("tgrust-copy-0"));
         let code = glib::MainContext::default()
-            .block_on(copy.clipboard().read_text_future())
+            .block_on(text.clipboard().read_text_future())
             .unwrap()
             .unwrap();
         assert_eq!(code, "cargo run --locked -- --demo");
