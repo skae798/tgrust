@@ -113,14 +113,15 @@ fn profile_and_member_menus_keep_actions_readable_and_keyboard_accessible() {
             .enable_all()
             .build()
             .unwrap();
-        let (window, ui) = build_window(
+        let (window, ui) = build_window_sized(
             &app,
             Accounts::new(&app, true),
             Account::Demo(0),
             None,
             runtime,
+            360,
         );
-        window.set_default_size(360, 720);
+
         ui.show_chat(1, None);
         settle(|| ui.input.is_mapped() && window.width() > 0);
         assert!(window.width() <= 360);
@@ -369,17 +370,18 @@ fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
             .enable_all()
             .build()
             .unwrap();
-        let (window, ui) = build_window(
+        let (window, ui) = build_window_sized(
             &app,
             Accounts::new(&app, true),
             Account::Demo(0),
             None,
             runtime,
+            360,
         );
         assert!(window.has_css_class("background"));
         #[cfg(windows)]
         assert!(window.has_css_class("tgrust-window"));
-        window.set_default_size(360, 720);
+
         ui.split.set_show_content(false);
         let app_menu = menu(&window, "Меню приложения (F10)").unwrap();
         settle(|| app_menu.is_mapped() && app_menu.width() > 0);
@@ -455,14 +457,15 @@ fn attachment_menu_end_opens_stickers_and_keeps_the_conversation_draft() {
             .enable_all()
             .build()
             .unwrap();
-        let (window, ui) = build_window(
+        let (window, ui) = build_window_sized(
             &app,
             Accounts::new(&app, true),
             Account::Demo(0),
             None,
             runtime,
+            360,
         );
-        window.set_default_size(360, 720);
+
         ui.show_chat(1, None);
         ui.input.buffer().set_text("Черновик для команды");
         let attach = menu(&window, "Добавить вложение").unwrap();

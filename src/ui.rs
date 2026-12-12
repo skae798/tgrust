@@ -368,6 +368,8 @@ fn build_window_sized(
     window.add_css_class("tgrust-window");
 
     let root = gtk::Stack::new();
+    // A hidden login form must not widen the conversation at large text scales.
+    root.set_hhomogeneous(false);
     root.set_transition_type(gtk::StackTransitionType::Crossfade);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&root));
@@ -654,6 +656,7 @@ fn build_window_sized(
     pane_header.pack_start(&topics_button);
     pane.add_top_bar(&pane_header);
     let content = gtk::Stack::new();
+    content.set_hhomogeneous(false);
     let empty = adw::StatusPage::builder()
         .icon_name("mail-unread-symbolic")
         .title("Выберите чат")
@@ -669,14 +672,15 @@ fn build_window_sized(
         .build();
     content.add_named(&forum, Some("forum"));
     let conversation = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let latest = gtk::Button::with_label("К последним сообщениям");
+    let latest = gtk::Button::with_label("К последним");
     latest.add_css_class("flat");
     latest.set_visible(false);
     conversation.append(&latest);
     let history = gtk::Box::new(gtk::Orientation::Vertical, 9);
     history.set_valign(gtk::Align::End);
     history.add_css_class("conversation");
-    let older = gtk::Button::with_label("Загрузить более ранние сообщения");
+    let older = gtk::Button::with_label("Ранние сообщения");
+    older.set_tooltip_text(Some("Загрузить более ранние сообщения"));
     older.set_halign(gtk::Align::Center);
     older.add_css_class("flat");
     let scroll = gtk::ScrolledWindow::builder()
@@ -10112,14 +10116,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             settle(|| (340..=360).contains(&window.width()));
             ui.show_chat(1, None);
             let target = ui.conversation().unwrap();
@@ -10255,14 +10260,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             settle(|| (340..=360).contains(&window.width()));
             ui.show_chat(1, None);
             let target = ui.conversation().unwrap();
@@ -10370,14 +10376,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             settle(|| (340..=360).contains(&window.width()));
             ui.show_chat(1, None);
             let target = ui.conversation().unwrap();
@@ -10479,14 +10486,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             ui.show_chat(1, None);
             settle(|| ui.input.is_mapped() && ui.input.width() > 0);
             ui.input.buffer().set_text("Синтетическое сообщение");
@@ -10580,14 +10588,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             ui.show_chat(1, None);
             let deadline = Instant::now() + Duration::from_secs(5);
             while !ui.input.is_mapped() && Instant::now() < deadline {
@@ -10720,16 +10729,17 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
             // Set the initial narrow geometry before mapping the test window again.
             window.set_visible(false);
-            window.set_default_size(360, 720);
+
             window.present();
             ui.show_chat(1, None);
             settle(|| ui.input.is_mapped() && ui.input.width() > 0);
@@ -10829,16 +10839,17 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
             // Set the initial narrow geometry before mapping the test window again.
             window.set_visible(false);
-            window.set_default_size(360, 720);
+
             window.present();
             ui.show_chat(1, None);
             settle(|| ui.input.is_mapped() && ui.input.width() > 0);
@@ -10944,14 +10955,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             let context = glib::MainContext::default();
             let deadline = Instant::now() + Duration::from_secs(3);
             while !(340..=360).contains(&window.width()) && Instant::now() < deadline {
@@ -11023,14 +11035,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             ui.show_chat(1, None);
             let video = ui.messages.borrow()[&86].clone();
             let menu = ui.message_menu_content(1, &video, None).unwrap();

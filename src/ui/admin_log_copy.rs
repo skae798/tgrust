@@ -156,14 +156,15 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let (window, ui) = build_window(
+            let (window, ui) = build_window_sized(
                 &app,
                 Accounts::new(&app, true),
                 Account::Demo(0),
                 None,
                 runtime,
+                360,
             );
-            window.set_default_size(360, 720);
+
             let target = Conversation::from(3);
             ui.demo_messages.borrow_mut().insert(
                 3,

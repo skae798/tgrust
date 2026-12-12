@@ -49,12 +49,8 @@ fn caption_actions_preserve_drafts_and_selection() {
         assert!(card.tooltip_text().unwrap().contains("Сохранить"));
         settle(|| !ui.root.is_transition_running());
         assert!((340..=360).contains(&window.width()));
-        eprintln!(
-            "Narrow window {} × {}, card {}",
-            window.width(),
-            window.height(),
-            card.width()
-        );
+        assert!(card.width() < window.width() - 30);
+        assert!(ui.toasts.measure(gtk::Orientation::Horizontal, -1).0 <= 360);
         super::menu_tests::snapshot(&window, "actions-narrow");
         let mut timed = ui.messages.borrow()[&83].clone();
         timed.ephemeral = true;
