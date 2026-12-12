@@ -4217,18 +4217,20 @@ fn folder_view(folder: enums::DialogFilter, self_id: Option<PeerId>) -> Option<C
 fn pick_thumbnail(sizes: Vec<PhotoSize>) -> Option<PhotoSize> {
     sizes
         .into_iter()
-        .filter(|thumb| {
-            let (width, height) = match thumb {
+        .filter_map(|thumb| {
+            let (width, height) = match &thumb {
                 PhotoSize::Size(size) => (size.width, size.height),
                 PhotoSize::Progressive(size) => (size.width, size.height),
                 PhotoSize::Cached(size) => (size.width, size.height),
-                _ => return false,
+                _ => return None,
             };
-            (1..=480).contains(&width)
-                && (1..=480).contains(&height)
-                && (1..=512 * 1024).contains(&thumb.size())
+            ((1..=800).contains(&width)
+                && (1..=800).contains(&height)
+                && (1..=512 * 1024).contains(&thumb.size()))
+            .then_some(((i64::from(width) * i64::from(height), thumb.size()), thumb))
         })
-        .max_by_key(PhotoSize::size)
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, thumb)| thumb)
 }
 
 fn expired_file_reference(error: &InvocationError) -> bool {
@@ -7000,7 +7002,7 @@ mod tests {
                 date: 0,
                 sizes: vec![
                     size("s", 120, 20_000),
-                    size("m", 320, 60_000),
+                    size("m", 320, 110_000),
                     size("x", 800, 90_000),
                     size("y", 400, 600_000),
                 ],
@@ -7010,7 +7012,7 @@ mod tests {
             .into(),
         );
         let selected = pick_thumbnail(photo.thumbs()).unwrap();
-        assert_eq!(selected.photo_type(), "m");
+        assert_eq!(selected.photo_type(), "x");
         assert_eq!(media_dimensions(&Media::Photo(photo)), Some((800, 800)));
     }
 

@@ -676,7 +676,7 @@ fn build_window_sized(
     latest.add_css_class("flat");
     latest.set_visible(false);
     conversation.append(&latest);
-    let history = gtk::Box::new(gtk::Orientation::Vertical, 9);
+    let history = gtk::Box::new(gtk::Orientation::Vertical, 4);
     history.set_valign(gtk::Align::End);
     history.add_css_class("conversation");
     let older = gtk::Button::with_label("Ранние сообщения");
@@ -5706,6 +5706,7 @@ impl Ui {
         }
         let mut unread_placed = false;
         let mut previous_day = None;
+        let mut previous: Option<&Message> = None;
         let mut remaining = messages.values().peekable();
         while let Some(message) = remaining.next() {
             let mut group = vec![message];
@@ -5719,8 +5720,20 @@ impl Ui {
                 .any(|item| self.search_anchor.get() == Some(item.id));
             let timestamp = glib::DateTime::from_unix_local(message.timestamp).ok();
             let day = timestamp.as_ref().and_then(|time| time.format("%x").ok());
+            let mut continuation = day.is_some()
+                && day == previous_day
+                && previous.is_some_and(|last| {
+                    last.sender_peer.is_some()
+                        && last.sender_peer == message.sender_peer
+                        && last.outgoing == message.outgoing
+                        && last.topic == message.topic
+                        && !last.forwarded
+                        && !message.forwarded
+                        && (0..=300).contains(&message.timestamp.saturating_sub(last.timestamp))
+                });
+            previous = group.last().copied();
             if day != previous_day {
-                let separator = label(day.as_deref().unwrap_or(""), "dim-label");
+                let separator = label(day.as_deref().unwrap_or(""), "history-date");
                 separator.set_halign(gtk::Align::Center);
                 place(separator.upcast_ref());
                 previous_day = day;
@@ -5737,6 +5750,7 @@ impl Ui {
                 divider.set_halign(gtk::Align::Center);
                 place(divider.upcast_ref());
                 unread_placed = true;
+                continuation = false;
                 if self.unread_position_pending.replace(false) {
                     self.history_scroll.set(Some(HistoryScroll::Message {
                         id: message.id,
@@ -5753,7 +5767,7 @@ impl Ui {
                 })
             });
             if let Some(row) = retained.remove(&message.id) {
-                if !reply_loaded {
+                if !reply_loaded && row.has_css_class("continuation") == continuation {
                     place(&row);
                     continue;
                 }
@@ -5770,62 +5784,73 @@ impl Ui {
             if message.outgoing {
                 bubble.add_css_class("outgoing");
             }
+            if message.attachment.is_none() && message.poll.is_none() && message.sticker.is_none() {
+                if message.outgoing {
+                    bubble.set_margin_start(20);
+                } else {
+                    bubble.set_margin_end(20);
+                }
+            }
             bubble.set_halign(if message.outgoing {
                 gtk::Align::End
             } else {
                 gtk::Align::Start
             });
-            let author = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let sender = message.displayed_sender(own_name.as_deref());
-            let avatar = adw::Avatar::new(24, Some(sender), true);
-            let photo = if message.self_authored {
-                self.own_avatar.get().unwrap_or(message.sender_avatar)
-            } else {
-                message.sender_avatar
-            };
-            if let Some(photo) = photo {
-                self.load_avatar(&avatar, ChatImage::Avatar(photo));
-            }
-            author.append(&avatar);
-            let name = label(sender, "message-name");
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            if let Some((sender, target)) = message
-                .sender_peer
-                .filter(|id| *id > 0)
-                .zip(self.conversation())
-            {
-                let button = gtk::Button::builder().child(&name).has_frame(false).build();
-                button.set_widget_name(&format!("message-sender-{}", message.id));
-                button.set_tooltip_text(Some("Открыть профиль отправителя"));
-                button.add_css_class("flat");
-                button.add_css_class("message-author-button");
-                let id = message.id;
-                button.connect_clicked(glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    move |_| {
-                        if ui.conversation() == Some(target)
-                            && ui
-                                .messages
-                                .borrow()
-                                .get(&id)
-                                .is_some_and(|message| message.sender_peer == Some(sender))
-                        {
-                            ui.open_profile_source(
-                                sender,
-                                Some(ProfileSource::MessageSender {
-                                    target,
-                                    message: id,
-                                }),
-                            );
+            if continuation {
+                bubble.add_css_class("continuation");
+            } else if !message.self_authored || !message.outgoing {
+                let author = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let sender = message.displayed_sender(own_name.as_deref());
+                let avatar = adw::Avatar::new(24, Some(sender), true);
+                let photo = if message.self_authored {
+                    self.own_avatar.get().unwrap_or(message.sender_avatar)
+                } else {
+                    message.sender_avatar
+                };
+                if let Some(photo) = photo {
+                    self.load_avatar(&avatar, ChatImage::Avatar(photo));
+                }
+                author.append(&avatar);
+                let name = label(sender, "message-name");
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                if let Some((sender, target)) = message
+                    .sender_peer
+                    .filter(|id| *id > 0)
+                    .zip(self.conversation())
+                {
+                    let button = gtk::Button::builder().child(&name).has_frame(false).build();
+                    button.set_widget_name(&format!("message-sender-{}", message.id));
+                    button.set_tooltip_text(Some("Открыть профиль отправителя"));
+                    button.add_css_class("flat");
+                    button.add_css_class("message-author-button");
+                    let id = message.id;
+                    button.connect_clicked(glib::clone!(
+                        #[weak(rename_to = ui)]
+                        self,
+                        move |_| {
+                            if ui.conversation() == Some(target)
+                                && ui
+                                    .messages
+                                    .borrow()
+                                    .get(&id)
+                                    .is_some_and(|message| message.sender_peer == Some(sender))
+                            {
+                                ui.open_profile_source(
+                                    sender,
+                                    Some(ProfileSource::MessageSender {
+                                        target,
+                                        message: id,
+                                    }),
+                                );
+                            }
                         }
-                    }
-                ));
-                author.append(&button);
-            } else {
-                author.append(&name);
+                    ));
+                    author.append(&button);
+                } else {
+                    author.append(&name);
+                }
+                bubble.append(&author);
             }
-            bubble.append(&author);
             if message.forwarded {
                 bubble.append(&label("Пересланное сообщение", "dim-label"));
             }
@@ -5937,10 +5962,11 @@ impl Ui {
                     .build();
                 for (emoji, (count, chosen)) in reaction_counts {
                     let text = format!("{emoji} {count}");
-                    reactions.insert(
-                        &label(&text, if chosen { "accent" } else { "dim-label" }),
-                        -1,
-                    );
+                    let chip = label(&text, "reaction-chip");
+                    if chosen {
+                        chip.add_css_class("chosen");
+                    }
+                    reactions.insert(&chip, -1);
                 }
                 bubble.append(&reactions);
             }
@@ -6206,7 +6232,8 @@ impl Ui {
                 );
             }
             row.append(&icon);
-            let filename = label(&name, "heading");
+            let filename = label(&name, "document-name");
+            filename.set_xalign(0.0);
             filename.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             filename.set_max_width_chars(30);
             filename.set_hexpand(true);
@@ -6318,6 +6345,10 @@ impl Ui {
         let button = gtk::Button::builder().child(&preview_area).build();
         button.add_css_class("flat");
         button.add_css_class("attachment-preview");
+        if !in_album {
+            button.set_halign(gtk::Align::Start);
+            button.set_overflow(gtk::Overflow::Hidden);
+        }
         button.set_vexpand(false);
         button.set_valign(gtk::Align::Start);
         button.update_property(&[gtk::accessible::Property::Label(
@@ -6442,6 +6473,24 @@ impl Ui {
                         for show in targets {
                             show(&texture);
                         }
+                        // Bound decoded preview memory separately from small avatars.
+                        if matches!(image, ChatImage::Attachment { .. }) {
+                            let mut pixels = texture.width() * texture.height();
+                            cache.retain(|key, entry| {
+                                if let (
+                                    ChatImage::Attachment { .. },
+                                    ImageCacheEntry::Ready(other),
+                                ) = (key, entry)
+                                {
+                                    let size = other.width() * other.height();
+                                    if pixels + size > 24 * 1024 * 1024 {
+                                        return false;
+                                    }
+                                    pixels += size;
+                                }
+                                true
+                            });
+                        }
                         cache.insert(image, ImageCacheEntry::Ready(texture));
                     } else {
                         cache.insert(
@@ -6545,7 +6594,9 @@ impl Ui {
             return;
         };
         self.menu_message.set(Some(id));
-        let initial = menu.first_child().and_downcast::<gtk::Button>();
+        // Keep Enter on a regular action, even when the emoji grid comes first.
+        let initial = std::iter::successors(menu.first_child(), |child| child.next_sibling())
+            .find_map(|child| child.downcast::<gtk::Button>().ok());
         self.message_menu.set_default_widget(initial.as_ref());
         self.message_menu
             .set_child(Some(&crate::action_menu::scroll_content(&menu)));
@@ -6572,6 +6623,7 @@ impl Ui {
         copy: Option<(String, bool)>,
     ) -> Option<gtk::Box> {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        menu.add_css_class("message-actions");
         let id = message.id;
         let target = self.conversation();
         if let Some(target) = target
@@ -6655,7 +6707,7 @@ impl Ui {
                 ),
             );
             let reactions = gtk::Grid::builder()
-                .column_spacing(4)
+                .column_spacing(2)
                 .row_spacing(4)
                 .column_homogeneous(true)
                 .row_homogeneous(true)
@@ -6685,7 +6737,7 @@ impl Ui {
                     .label(emoji)
                     .active(chosen)
                     .tooltip_text(&title)
-                    .css_classes(["flat"])
+                    .css_classes(["flat", "quick-reaction"])
                     .build();
                 button.update_property(&[gtk::accessible::Property::Label(&title)]);
                 button.connect_clicked(glib::clone!(
@@ -6705,11 +6757,8 @@ impl Ui {
                 ));
                 reactions.attach(&button, (index % 6) as i32, (index / 6) as i32, 1, 1);
             }
-            let reaction_menu = gtk::Expander::builder()
-                .label("Реакция")
-                .child(&reactions)
-                .build();
-            menu.append(&reaction_menu);
+            menu.prepend(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            menu.prepend(&reactions);
         }
         if message.can_forward && !message.ephemeral {
             add_menu_button(
@@ -9324,7 +9373,7 @@ impl Ui {
         ));
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        label.set_max_width_chars(64);
+        label.set_max_width_chars(52);
     }
 
     fn message_action(self: &Rc<Self>, token: &str) {
@@ -9483,7 +9532,10 @@ fn reply_quote() -> (gtk::Box, gtk::Label, gtk::Label) {
 fn scaled_thumbnail(texture: &gtk::gdk::Texture) -> Option<gtk::gdk::Texture> {
     let width = f64::from(texture.width());
     let height = f64::from(texture.height());
-    let scale = (264.0 / width).min(220.0 / height);
+    let scale = 800.0 / width.max(height);
+    if scale >= 1.0 {
+        return Some(texture.clone());
+    }
     let width = (width * scale).round().max(1.0) as i32;
     let height = (height * scale).round().max(1.0) as i32;
     let mut download = gtk::gdk::TextureDownloader::new(texture);

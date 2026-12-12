@@ -3,9 +3,9 @@ use std::cell::{Cell, RefCell};
 use adw::prelude::*;
 use gtk::glib;
 
-const MAX_WIDTH: i32 = 264;
-const MAX_HEIGHT: i32 = 220;
-const FALLBACK_HEIGHT: i32 = 128;
+const MAX_WIDTH: i32 = 400;
+const MAX_HEIGHT: i32 = 440;
+const FALLBACK_HEIGHT: i32 = 250;
 
 fn aspect(dimensions: Option<(i32, i32)>) -> f64 {
     dimensions
@@ -149,10 +149,10 @@ mod tests {
     #[test]
     fn metadata_reserves_the_same_bounded_box_as_scaled_thumbnails() {
         for (dimensions, expected) in [
-            ((260, 520), (110, 220)),
-            ((520, 260), (264, 132)),
-            ((900, 900), (220, 220)),
-            ((253, 1000), (56, 220)),
+            ((260, 520), (220, 440)),
+            ((520, 260), (400, 200)),
+            ((900, 900), (400, 400)),
+            ((253, 1000), (111, 439)),
         ] {
             let aspect = aspect(Some(dimensions));
             let width = natural_width(aspect);

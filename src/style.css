@@ -27,18 +27,19 @@
 }
 
 .conversation {
-  padding: 10px 18px 18px;
+  padding: 8px 10px 12px;
 }
 
 .message-bubble {
-  padding: 11px 14px;
+  padding: 7px 14px;
   box-shadow: 0 1px 2px alpha(var(--view-fg-color), 0.09);
-  border-radius: 15px;
+  border-radius: 16px 16px 16px 4px;
   background: var(--card-bg-color);
   color: var(--card-fg-color);
 }
 
 .message-bubble.outgoing {
+  border-radius: 16px 16px 4px 16px;
   background: alpha(var(--accent-bg-color), 0.16);
   color: var(--view-fg-color);
 }
@@ -52,8 +53,8 @@
 
 .message-name {
   color: var(--accent-color);
-  font-weight: 700;
-  font-size: 0.85em;
+  font-weight: 600;
+  font-size: 0.98em;
 }
 
 .message-time {
@@ -129,13 +130,38 @@ scale.waveform-position slider {
 }
 
 .conversation-header .title { font-weight: 700; }
-.message-body { line-height: 1.25; }
+.message-body { font-size: 1.05em; line-height: 1.12; }
+.history-date, .reaction-chip {
+  background: alpha(var(--accent-bg-color), 0.12);
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.history-date { margin: 6px 0; font-size: 0.92em; }
+.reaction-chip.chosen, button.quick-reaction:checked {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.message-actions > button { font-weight: 500; font-size: 1.06em; }
+button.quick-reaction {
+  font-family: "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-size: 19px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 2px;
+  border-radius: 999px;
+}
+button.quick-reaction:focus-visible, button.attachment-preview:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
 .document-card {
   padding: 10px;
   border-radius: 10px;
   background: alpha(currentColor, 0.065);
 }
 .document-card image { color: var(--accent-color); }
+.document-name { font-size: 1.03em; font-weight: 600; }
 .document-card:hover, .chat-title-button:hover {
   background: alpha(var(--accent-bg-color), 0.16);
 }
