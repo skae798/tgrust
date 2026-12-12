@@ -3017,8 +3017,36 @@ impl PollDraft {
 #[derive(Clone)]
 pub struct Reaction {
     pub emoji: String,
+    pub custom: Option<i64>,
     pub count: i32,
     pub chosen: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReactionChoice {
+    pub emoji: String,
+    pub custom: Option<i64>,
+}
+
+impl ReactionChoice {
+    pub fn matches(&self, reaction: &Reaction) -> bool {
+        self.custom == reaction.custom && (self.custom.is_some() || self.emoji == reaction.emoji)
+    }
+}
+
+impl From<&str> for ReactionChoice {
+    fn from(emoji: &str) -> Self {
+        Self {
+            emoji: emoji.to_owned(),
+            custom: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ReactionMenu {
+    pub choices: Vec<ReactionChoice>,
+    pub limit: Option<usize>,
 }
 
 pub const COMMON_REACTIONS: &[&str] = &["👍", "❤️", "🔥", "😂", "👏", "😢"];

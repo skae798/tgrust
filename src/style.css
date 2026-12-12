@@ -193,3 +193,31 @@ button.quick-reaction:focus-visible, button.attachment-preview:focus-visible {
   min-height: 0;
   min-width: 0;
 }
+
+popover.message-popover > contents {
+  padding: 5px;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+}
+.action-sheet, .reaction-island {
+  padding: 5px;
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  border-radius: 16px;
+  box-shadow: 0 1px 5px alpha(black, 0.22);
+}
+.reaction-island { border-radius: 28px; transition: border-radius 140ms ease; }
+.reaction-island.expanded { border-radius: 18px; }
+button.reaction-expand, .reaction-island button.quick-reaction {
+  min-width: 32px;
+  min-height: 34px;
+  padding: 1px;
+  border-radius: 999px;
+}
+button.reaction-expand { background: alpha(currentColor, 0.09); }
+button.reaction-expand:hover, .reaction-island button.quick-reaction:hover {
+  background: alpha(var(--accent-bg-color), 0.24);
+  transform: scale(1.08);
+}
+button.custom-reaction { box-shadow: inset 0 -2px var(--accent-color); }

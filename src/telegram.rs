@@ -13,6 +13,7 @@ mod history_window;
 mod message_actions;
 pub(crate) mod playback_chunk;
 mod poll_voters;
+mod reaction_menu;
 mod reply_previews;
 mod sender_moderation;
 pub(crate) use desktop_notifications::NotificationFilter;
@@ -145,6 +146,7 @@ pub struct Telegram {
     profile: RwLock<Option<Arc<Peer>>>,
     profile_edit: Mutex<()>,
     contacts_cache: Mutex<Option<ContactSnapshot>>,
+    reaction_menu: Mutex<reaction_menu::Cache>,
     contacts_revision: AtomicU64,
     dialog_settings: Mutex<()>,
     privacy_settings: Mutex<()>,
@@ -239,6 +241,7 @@ impl Telegram {
                 profile: RwLock::new(None),
                 profile_edit: Mutex::new(()),
                 contacts_cache: Mutex::new(None),
+                reaction_menu: Mutex::default(),
                 contacts_revision: AtomicU64::new(0),
                 dialog_settings: Mutex::new(()),
                 privacy_settings: Mutex::new(()),
@@ -3360,7 +3363,7 @@ impl Telegram {
         &self,
         chat: i64,
         id: i32,
-        emoji: String,
+        choice: crate::model::ReactionChoice,
     ) -> Result<Vec<Reaction>> {
         let peer = self.peer(chat).await?;
         let message = self
@@ -3379,7 +3382,14 @@ impl Telegram {
             })
             .collect::<Vec<_>>();
         chosen.sort_by_key(|(order, _)| *order);
-        let selected = enums::Reaction::Emoji(types::ReactionEmoji { emoticon: emoji });
+        let selected = match choice.custom {
+            Some(document_id) => {
+                enums::Reaction::CustomEmoji(types::ReactionCustomEmoji { document_id })
+            }
+            None => enums::Reaction::Emoji(types::ReactionEmoji {
+                emoticon: choice.emoji,
+            }),
+        };
         if let Some(index) = chosen
             .iter()
             .position(|(_, reaction)| *reaction == selected)
@@ -4731,11 +4741,14 @@ fn project_reactions(counts: &[enums::ReactionCount]) -> Vec<Reaction> {
     counts
         .iter()
         .filter_map(|enums::ReactionCount::Count(reaction)| {
-            let enums::Reaction::Emoji(emoji) = &reaction.reaction else {
-                return None;
+            let (emoji, custom) = match &reaction.reaction {
+                enums::Reaction::Emoji(value) => (value.emoticon.clone(), None),
+                enums::Reaction::CustomEmoji(value) => ("✦".to_owned(), Some(value.document_id)),
+                _ => return None,
             };
             Some(Reaction {
-                emoji: emoji.emoticon.clone(),
+                emoji,
+                custom,
                 count: reaction.count,
                 chosen: reaction.chosen_order.is_some(),
             })

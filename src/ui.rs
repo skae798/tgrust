@@ -23,6 +23,7 @@ mod message_actions_tests;
 mod notification_tests;
 mod poll_answers;
 mod poll_attachments;
+mod reaction_menu;
 mod send_attempts;
 mod sender_moderation;
 mod update_delivery;
@@ -694,6 +695,7 @@ fn build_window_sized(
     let message_menu = gtk::Popover::new();
     crate::action_menu::navigation(&message_menu);
     message_menu.set_has_arrow(false);
+    message_menu.add_css_class("message-popover");
     history_overlay.add_overlay(&message_menu);
     conversation.append(&history_overlay);
 
@@ -5949,9 +5951,11 @@ impl Ui {
             time.add_css_class("dim-label");
             let footer = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             footer.set_halign(gtk::Align::End);
-            let mut reaction_counts = BTreeMap::<&str, (i32, bool)>::new();
+            let mut reaction_counts = BTreeMap::<(&str, Option<i64>), (i32, bool)>::new();
             for reaction in group.iter().flat_map(|item| &item.reactions) {
-                let (count, chosen) = reaction_counts.entry(&reaction.emoji).or_default();
+                let (count, chosen) = reaction_counts
+                    .entry((&reaction.emoji, reaction.custom))
+                    .or_default();
                 *count += reaction.count;
                 *chosen |= reaction.chosen;
             }
@@ -5960,7 +5964,7 @@ impl Ui {
                     .selection_mode(gtk::SelectionMode::None)
                     .column_spacing(6)
                     .build();
-                for (emoji, (count, chosen)) in reaction_counts {
+                for ((emoji, _), (count, chosen)) in reaction_counts {
                     let text = format!("{emoji} {count}");
                     let chip = label(&text, "reaction-chip");
                     if chosen {
@@ -6598,8 +6602,8 @@ impl Ui {
         let initial = std::iter::successors(menu.first_child(), |child| child.next_sibling())
             .find_map(|child| child.downcast::<gtk::Button>().ok());
         self.message_menu.set_default_widget(initial.as_ref());
-        self.message_menu
-            .set_child(Some(&crate::action_menu::scroll_content(&menu)));
+        let content = self.message_actions_with_reactions(chat, &message, &menu);
+        self.message_menu.set_child(Some(&content));
         self.message_menu
             .set_pointing_to(Some(&gtk::gdk::Rectangle::new(
                 point.x() as i32,
@@ -6706,59 +6710,6 @@ impl Ui {
                     move || ui.set_message_pinned(chat, id, pinned)
                 ),
             );
-            let reactions = gtk::Grid::builder()
-                .column_spacing(2)
-                .row_spacing(4)
-                .column_homogeneous(true)
-                .row_homogeneous(true)
-                .build();
-            for (index, emoji) in COMMON_REACTIONS
-                .iter()
-                .copied()
-                .chain(
-                    message
-                        .reactions
-                        .iter()
-                        .map(|reaction| reaction.emoji.as_str())
-                        .filter(|emoji| !COMMON_REACTIONS.contains(emoji)),
-                )
-                .enumerate()
-            {
-                let chosen = message
-                    .reactions
-                    .iter()
-                    .any(|item| item.emoji == emoji && item.chosen);
-                let title = if chosen {
-                    format!("Убрать реакцию {emoji}")
-                } else {
-                    format!("Поставить реакцию {emoji}")
-                };
-                let button = gtk::ToggleButton::builder()
-                    .label(emoji)
-                    .active(chosen)
-                    .tooltip_text(&title)
-                    .css_classes(["flat", "quick-reaction"])
-                    .build();
-                button.update_property(&[gtk::accessible::Property::Label(&title)]);
-                button.connect_clicked(glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    #[strong(rename_to = emoji)]
-                    emoji.to_owned(),
-                    move |button| {
-                        if let Some(popover) = button
-                            .ancestor(gtk::Popover::static_type())
-                            .and_downcast::<gtk::Popover>()
-                        {
-                            popover.popdown();
-                        }
-                        ui.toggle_reaction(chat, id, emoji.clone());
-                    }
-                ));
-                reactions.attach(&button, (index % 6) as i32, (index / 6) as i32, 1, 1);
-            }
-            menu.prepend(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            menu.prepend(&reactions);
         }
         if message.can_forward && !message.ephemeral {
             add_menu_button(
@@ -8825,7 +8776,7 @@ impl Ui {
         self.render_history(false);
     }
 
-    fn toggle_reaction(self: &Rc<Self>, chat: i64, id: i32, emoji: String) {
+    fn toggle_reaction(self: &Rc<Self>, chat: i64, id: i32, choice: crate::model::ReactionChoice) {
         if self.is_demo.get() {
             let mut history = self.demo_messages.borrow_mut();
             let Some(message) = history
@@ -8837,14 +8788,15 @@ impl Ui {
             if let Some(reaction) = message
                 .reactions
                 .iter_mut()
-                .find(|item| item.emoji == emoji)
+                .find(|item| choice.matches(item))
             {
                 reaction.chosen = !reaction.chosen;
                 reaction.count += if reaction.chosen { 1 } else { -1 };
                 message.reactions.retain(|item| item.count > 0);
             } else {
                 message.reactions.push(Reaction {
-                    emoji,
+                    emoji: choice.emoji,
+                    custom: choice.custom,
                     count: 1,
                     chosen: true,
                 });
@@ -8859,7 +8811,7 @@ impl Ui {
             return;
         }
         self.job(
-            async move { client.toggle_reaction(chat, id, emoji).await },
+            async move { client.toggle_reaction(chat, id, choice).await },
             move |ui, result| {
                 ui.reacting.borrow_mut().remove(&(chat, id));
                 match result {

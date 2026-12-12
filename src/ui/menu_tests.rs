@@ -625,6 +625,7 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
         message.id = 10000;
         message.text = "Синтетическое сообщение для меню".into();
         message.reactions = vec![Reaction {
+            custom: None,
             emoji: "👀".into(),
             count: 1,
             chosen: false,
@@ -664,6 +665,10 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
             Some(delete.clone().upcast())
         );
         snapshot(&ui.message_menu, "message-menu");
+        let expand = button(&ui.message_menu, "Все реакции");
+        assert!(!button(&ui.message_menu, "👀").is_mapped());
+        assert!(expand.activate());
+        settle(|| button(&ui.message_menu, "👀").is_mapped());
         press(&ui.message_menu, gtk::gdk::Key::Home);
         let thumb = button(&ui.message_menu, "👍");
         assert_eq!(
@@ -687,21 +692,26 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
             Some(eyes.clone().upcast())
         );
         press(&ui.message_menu, gtk::gdk::Key::Left);
-        let last = button(&ui.message_menu, "😢");
+        let last = button(&ui.message_menu, "Свернуть реакции");
         assert_eq!(
             gtk::prelude::RootExt::focus(&window),
             Some(last.clone().upcast())
         );
-        press(&ui.message_menu, gtk::gdk::Key::Down);
+        press(&ui.message_menu, gtk::gdk::Key::Right);
         assert_eq!(
             gtk::prelude::RootExt::focus(&window),
             Some(eyes.clone().upcast())
         );
+        assert!(last.activate());
+        settle(|| !eyes.is_mapped());
+        assert!(last.grab_focus());
         press(&ui.message_menu, gtk::gdk::Key::Right);
         assert_eq!(
             gtk::prelude::RootExt::focus(&window),
             Some(button(&ui.message_menu, "Копировать текст").upcast())
         );
+        assert!(last.activate());
+        settle(|| eyes.is_mapped());
         assert!(thumb.grab_focus());
         assert!(ui.message_menu.height() <= 400);
         let steady = Instant::now() + Duration::from_millis(350);
@@ -713,7 +723,12 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
             ui.message_menu.is_mapped(),
             "Reaction menu disappeared before a choice"
         );
+        assert!(ui.message_menu.width() <= window.width());
+        assert!(ui.message_menu.height() <= 400);
         snapshot(&ui.message_menu, "message-reactions");
+        let bottom = button(&ui.message_menu, "🏅");
+        assert!(bottom.grab_focus());
+        assert!(thumb.grab_focus());
         assert!(thumb.activate());
         settle(|| {
             ui.messages.borrow()[&10000]
