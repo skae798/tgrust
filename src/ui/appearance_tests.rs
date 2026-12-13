@@ -333,3 +333,36 @@ fn pult_viewer_follows_application_while_open() {
         window.close();
     });
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn pult_alerts_and_poll_cards() {
+    gtk::test_synced(|| {
+        let (window, ui, _) = scene_at_width("io.github.skae798.tgrust.PultAlerts", 360);
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        toggle(&window);
+        ui.show_chat(6, None);
+        settle(|| ui.history_scroll.get().is_none() && !ui.root.is_transition_running());
+        paint(&window);
+        snapshot(&window, "pult-poll");
+        ui.show_chat(7, None);
+        ui.input.buffer().set_text("/");
+        paint(&window);
+        snapshot(&window, "pult-bot");
+        ui.accounts.alerts.preferences(&window);
+        paint(&window);
+        snapshot(&window, "pult-audio");
+        let (card, _, _) =
+            crate::alerts::banner("Длинное название группы для проверки · Демо", true);
+        card.set_visible(true);
+        settle(|| card.is_mapped() && card.width() > 0);
+        paint(&window);
+        snapshot(&card, "pult-notice");
+        assert!(card.width() <= 360);
+        card.destroy();
+        window.close();
+    });
+}

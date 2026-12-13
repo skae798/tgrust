@@ -5,6 +5,29 @@ fn main() {
     }
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-changed=src/windows_alerts.c");
+    let native = out.join("windows-alerts.o");
+    let status = std::process::Command::new("gcc")
+        .args([
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            "src/windows_alerts.c",
+            "-o",
+        ])
+        .arg(&native)
+        .status()
+        .expect("Windows alerts require UCRT64 GCC");
+    assert!(status.success(), "Windows alerts compilation failed");
+    println!("cargo:rustc-link-arg={}", native.display());
+    for lib in [
+        "ole32", "uuid", "comctl32", "user32", "gdi32", "shell32", "winmm",
+    ] {
+        println!("cargo:rustc-link-arg=-l{lib}");
+    }
     let png =
         std::fs::read(root.join("data/icons/hicolor/256x256/apps/io.github.skae798.tgrust.png"))
             .unwrap();

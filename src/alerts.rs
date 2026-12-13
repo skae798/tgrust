@@ -1,0 +1,394 @@
+use crate::{accounts::Account, model::Chat};
+use adw::prelude::*;
+use gtk::{Orientation, glib};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::c_void,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+unsafe extern "C" {
+    fn gdk_win32_surface_get_handle(surface: *mut gtk::gdk::ffi::GdkSurface) -> *mut c_void;
+    fn tgrust_badge(hwnd: *mut c_void, count: u32, amber: i32);
+    fn tgrust_place_banner(hwnd: *mut c_void, parent: *mut c_void);
+    fn tgrust_can_notify() -> i32;
+    fn tgrust_chime(wave: *const u8) -> i32;
+}
+
+fn handle(window: &impl IsA<gtk::Window>) -> *mut c_void {
+    // Only called on the GTK thread with live Win32 surfaces.
+    window
+        .as_ref()
+        .surface()
+        .map_or(std::ptr::null_mut(), |s| unsafe {
+            gdk_win32_surface_get_handle(s.as_ptr())
+        })
+}
+
+fn unread(chats: &[Chat], counts: &mut HashMap<i64, u32>) -> u32 {
+    // Live dialogs supersede the background snapshot, even when now muted
+    // or read. A dialog can move into and out of the first page.
+    for chat in chats {
+        if !chat.muted && chat.unread > 0 {
+            counts.insert(chat.id, chat.unread as u32);
+        } else {
+            counts.remove(&chat.id);
+        }
+    }
+    counts.values().copied().fold(0, u32::saturating_add)
+}
+
+type Badge = (glib::WeakRef<adw::ApplicationWindow>, u32);
+pub struct Alerts {
+    demo: bool,
+    counts: RefCell<HashMap<Account, HashMap<i64, u32>>>,
+    badges: RefCell<HashMap<Account, Badge>>,
+    popup: RefCell<Option<(String, gtk::Window)>>,
+    settings: Cell<(bool, u8)>,
+    last: Cell<Option<Instant>>,
+}
+
+impl Alerts {
+    pub fn new(demo: bool) -> Rc<Self> {
+        let demo = demo || cfg!(test);
+        let settings = if demo {
+            (true, 45)
+        } else {
+            crate::storage::load_alerts()
+        };
+        Rc::new(Self {
+            demo,
+            counts: RefCell::default(),
+            badges: RefCell::default(),
+            popup: RefCell::default(),
+            settings: Cell::new(settings),
+            last: Cell::default(),
+        })
+    }
+
+    pub fn snapshot(&self, account: &Account, counts: HashMap<i64, u32>) {
+        self.counts.borrow_mut().insert(account.clone(), counts);
+    }
+
+    pub fn update(&self, account: &Account, window: &adw::ApplicationWindow, chats: &[Chat]) {
+        if self.demo || !matches!(account, Account::Saved(_)) {
+            return;
+        }
+        let total = {
+            let mut snapshots = self.counts.borrow_mut();
+            let counts = snapshots.entry(account.clone()).or_default();
+            if chats.len() < crate::telegram::Telegram::CHAT_LIMIT {
+                counts.clear()
+            }
+            unread(chats, counts)
+        };
+        self.badges
+            .borrow_mut()
+            .insert(account.clone(), (window.downgrade(), total));
+        self.refresh();
+    }
+
+    pub fn remove(&self, account: &Account) {
+        self.counts.borrow_mut().remove(account);
+        if self.badges.borrow_mut().remove(account).is_some() {
+            self.refresh()
+        }
+    }
+
+    fn refresh(&self) {
+        let mut badges = self.badges.borrow_mut();
+        badges.retain(|_, (w, _)| w.upgrade().is_some());
+        let count = badges
+            .values()
+            .fold(0u32, |sum, (_, n)| sum.saturating_add(*n));
+        let windows: Vec<_> = badges.values().filter_map(|(w, _)| w.upgrade()).collect();
+        drop(badges);
+        for window in windows {
+            unsafe {
+                tgrust_badge(
+                    handle(&window),
+                    count,
+                    window.has_css_class("tgrust-pult").into(),
+                )
+            }
+        }
+    }
+
+    pub fn withdraw(&self, id: &str) {
+        if self
+            .popup
+            .borrow()
+            .as_ref()
+            .is_some_and(|(key, _)| key == id)
+        {
+            self.dismiss()
+        }
+    }
+
+    fn dismiss(&self) {
+        let popup = self.popup.take();
+        if let Some((_, popup)) = popup {
+            popup.destroy()
+        }
+    }
+
+    pub fn notify(
+        self: &Rc<Self>,
+        parent: &adw::ApplicationWindow,
+        id: String,
+        title: &str,
+        target: (i64, i32),
+    ) {
+        let (enabled, volume) = self.settings.get();
+        if self.demo || !enabled || unsafe { tgrust_can_notify() } == 0 {
+            return;
+        }
+        self.dismiss();
+        let (popup, open, close) = banner(title, parent.has_css_class("tgrust-pult"));
+        let weak = Rc::downgrade(self);
+        close.connect_clicked(move |_| {
+            if let Some(alerts) = weak.upgrade() {
+                alerts.dismiss()
+            }
+        });
+        open.connect_clicked(glib::clone!(
+            #[weak]
+            parent,
+            #[weak(rename_to=alerts)]
+            self,
+            move |_| {
+                alerts.dismiss();
+                let _ = gtk::prelude::WidgetExt::activate_action(
+                    &parent,
+                    "win.open-conversation",
+                    Some(&target.to_variant()),
+                );
+            }
+        ));
+        self.popup.replace(Some((id, popup.clone())));
+        gtk::prelude::WidgetExt::realize(&popup);
+        unsafe { tgrust_place_banner(handle(&popup), handle(parent)) }
+        popup.set_visible(true);
+        popup.add_tick_callback(glib::clone!(
+            #[weak]
+            parent,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |w, _| {
+                unsafe { tgrust_place_banner(handle(w), handle(&parent)) }
+                glib::ControlFlow::Break
+            }
+        ));
+        glib::timeout_add_local_once(
+            Duration::from_secs(6),
+            glib::clone!(
+                #[weak(rename_to=alerts)]
+                self,
+                #[weak]
+                popup,
+                move || {
+                    if alerts
+                        .popup
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|(_, w)| *w == popup)
+                    {
+                        alerts.dismiss()
+                    }
+                }
+            ),
+        );
+        if volume > 0
+            && self
+                .last
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.last.set(Some(Instant::now()));
+            play(volume);
+        }
+    }
+
+    pub fn preferences(self: &Rc<Self>, parent: &adw::ApplicationWindow) {
+        let (enabled, volume) = self.settings.get();
+        let dialog = adw::Dialog::builder()
+            .title("Уведомления и звук")
+            .content_width(360)
+            .build();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        let body = gtk::Box::new(Orientation::Vertical, 12);
+        body.set_margin_top(12);
+        body.set_margin_bottom(18);
+        body.set_margin_start(16);
+        body.set_margin_end(16);
+        let group = adw::PreferencesGroup::new();
+        let switch = adw::SwitchRow::builder()
+            .title("Уведомления")
+            .subtitle("Все аккаунты на этом устройстве")
+            .active(enabled)
+            .build();
+        group.add(&switch);
+        body.append(&group);
+        let label = gtk::Label::new(Some(&format!("Громкость · {volume}%")));
+        let scale = gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.);
+        scale.set_value(volume.into());
+        label.set_mnemonic_widget(Some(&scale));
+        let test = gtk::Button::with_label("Проверить звук");
+        let save = gtk::Button::with_label("Сохранить");
+        save.add_css_class("suggested-action");
+        let error = gtk::Label::new(Some("Не удалось сохранить настройки"));
+        error.add_css_class("error");
+        error.set_visible(false);
+        body.append(&label);
+        body.append(&scale);
+        body.append(&test);
+        body.append(&error);
+        body.append(&save);
+        switch
+            .bind_property("active", &scale, "sensitive")
+            .sync_create()
+            .build();
+        switch
+            .bind_property("active", &test, "sensitive")
+            .sync_create()
+            .build();
+        scale.connect_value_changed(move |s| {
+            label.set_text(&format!("Громкость · {:.0}%", s.value()))
+        });
+        test.connect_clicked(glib::clone!(
+            #[weak]
+            scale,
+            move |_| play(scale.value().round() as u8)
+        ));
+        save.connect_clicked(glib::clone!(
+            #[weak(rename_to=alerts)]
+            self,
+            #[weak]
+            dialog,
+            move |_| {
+                let value = (switch.is_active(), scale.value().round() as u8);
+                if !alerts.demo && crate::storage::save_alerts(value).is_err() {
+                    error.set_visible(true);
+                    return;
+                }
+                alerts.settings.set(value);
+                if !value.0 {
+                    alerts.dismiss()
+                }
+                dialog.close();
+            }
+        ));
+        view.set_content(Some(&body));
+        dialog.set_child(Some(&view));
+        dialog.present(Some(parent));
+    }
+}
+
+pub(super) fn banner(title: &str, pult: bool) -> (gtk::Window, gtk::Button, gtk::Button) {
+    let popup = gtk::Window::builder()
+        .decorated(false)
+        .resizable(false)
+        .focusable(false)
+        .default_width(336)
+        .title("tgrust")
+        .build();
+    if pult {
+        popup.add_css_class("tgrust-pult")
+    }
+    let row = gtk::Box::new(Orientation::Horizontal, 4);
+    row.add_css_class("alert-banner");
+    let open = gtk::Button::new();
+    open.add_css_class("flat");
+    open.set_hexpand(true);
+    let text = gtk::Box::new(Orientation::Vertical, 4);
+    let heading = gtk::Label::builder()
+        .label(title)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .xalign(0.)
+        .max_width_chars(25)
+        .build();
+    heading.add_css_class("heading");
+    text.append(&heading);
+    let body = gtk::Label::new(Some("Новое сообщение"));
+    body.set_xalign(0.);
+    text.append(&body);
+    open.set_child(Some(&text));
+    row.append(&open);
+    let close = gtk::Button::from_icon_name("window-close-symbolic");
+    close.add_css_class("flat");
+    close.set_valign(gtk::Align::Center);
+    close.set_tooltip_text(Some("Закрыть"));
+    row.append(&close);
+    popup.set_child(Some(&row));
+    (popup, open, close)
+}
+
+fn play(volume: u8) {
+    if volume == 0 {
+        return;
+    }
+    gtk::gio::spawn_blocking(move || {
+        let wave = chime(volume);
+        // PlaySound uses the backing bytes synchronously on this worker.
+        unsafe { tgrust_chime(wave.as_ptr()) };
+    });
+}
+
+fn chime(volume: u8) -> Vec<u8> {
+    const RATE: u32 = 22050;
+    const SIZE: u32 = RATE / 3 * 2;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((SIZE + 36).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend([16, 0, 0, 0, 1, 0, 1, 0]);
+    bytes.extend(RATE.to_le_bytes());
+    bytes.extend((RATE * 2).to_le_bytes());
+    bytes.extend([2, 0, 16, 0]);
+    bytes.extend(b"data");
+    bytes.extend(SIZE.to_le_bytes());
+    for i in 0..SIZE / 2 {
+        let t = i as f32 / RATE as f32;
+        let phase = std::f32::consts::TAU * t;
+        let tone = (phase * 784.).sin() + 0.55 * (phase * 1176.).sin();
+        let env = (t * 100.).min(1.) * (-15. * t).exp() * (1. - 3. * t);
+        bytes.extend(((tone * env * 150. * volume as f32) as i16).to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn chime_gain_and_duration() {
+    let quiet = chime(0);
+    assert_eq!(quiet.len(), 44 + 14700);
+    assert!(quiet[44..].iter().all(|b| *b == 0));
+    let peak = |gain| {
+        chime(gain)[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| i16::from_le_bytes([p[0], p[1]]).abs())
+            .max()
+            .unwrap()
+    };
+    assert!(peak(50) > 0 && (peak(100) - 2 * peak(50)).abs() <= 1);
+}
+
+#[test]
+fn badge_counts_messages_not_marks_or_muted_chats() {
+    let mut chats = crate::demo::chats();
+    chats.truncate(4);
+    for (c, (n, muted)) in chats
+        .iter_mut()
+        .zip([(3, false), (99, true), (0, false), (5, false)])
+    {
+        c.unread = n;
+        c.muted = muted;
+    }
+    let mut counts = HashMap::from([(chats[0].id, 17), (chats[1].id, 99), (-8472, 2)]);
+    assert_eq!(unread(&chats, &mut counts), 10);
+    chats[0].muted = true;
+    assert_eq!(unread(&chats, &mut counts), 7);
+}

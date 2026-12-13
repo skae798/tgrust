@@ -3,6 +3,8 @@
 mod accounts;
 mod action_menu;
 mod admin_log;
+#[cfg(windows)]
+mod alerts;
 mod appearance;
 mod audio;
 mod blocked;

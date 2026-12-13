@@ -551,6 +551,8 @@ impl Telegram {
                     ) || matches!(
                         update.raw(),
                         enums::Update::ReadHistoryInbox(_)
+                            | enums::Update::ReadHistoryOutbox(_)
+                            | enums::Update::ReadChannelOutbox(_)
                             | enums::Update::ReadChannelInbox(_)
                             | enums::Update::PinnedMessages(_)
                             | enums::Update::PinnedChannelMessages(_)
@@ -785,6 +787,58 @@ impl Telegram {
             .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
     }
 
+    pub const CHAT_LIMIT: usize = 150;
+
+    async fn effective_mute_until(
+        &self,
+        kind: ChatKind,
+        settings: &types::PeerNotifySettings,
+        notify_defaults: &mut HashMap<ChatKind, i32>,
+    ) -> Result<i32> {
+        Ok(match settings.mute_until {
+            Some(until) => until,
+            None => {
+                let category = notification_category(kind);
+                if let Some(until) = notify_defaults.get(&category) {
+                    *until
+                } else {
+                    let until = self.default_mute_until(category).await?;
+                    notify_defaults.insert(category, until);
+                    until
+                }
+            }
+        })
+    }
+
+    // A full pass is only needed for accounts larger than the sidebar page.
+    // Retain counts alone, without building previews or downloading media.
+    #[cfg(windows)]
+    pub async fn unread_snapshot(&self) -> Result<HashMap<i64, u32>> {
+        let mut dialogs = self.client.iter_dialogs();
+        let mut counts = HashMap::new();
+        let mut defaults = HashMap::new();
+        let now = SystemTime::now();
+        while let Some(dialog) = dialogs.next().await? {
+            let enums::Dialog::Dialog(raw) = &dialog.raw else {
+                continue;
+            };
+            if raw.unread_count <= 0 {
+                continue;
+            }
+            let Some(id) = dialog.peer_id().bot_api_dialog_id() else {
+                continue;
+            };
+            let enums::PeerNotifySettings::Settings(settings) = &raw.notify_settings;
+            let until = self
+                .effective_mute_until(chat_kind(dialog.peer()), settings, &mut defaults)
+                .await?;
+            if !is_muted(until, now) {
+                counts.insert(id, raw.unread_count as u32);
+            }
+        }
+        Ok(counts)
+    }
+
     pub async fn chats(&self) -> Result<Vec<Chat>> {
         let profile = self.profile().await;
         let profile = profile.as_deref();
@@ -792,7 +846,7 @@ impl Telegram {
         let mut chats = Vec::new();
         let mut peers = HashMap::new();
         let mut notify_defaults = HashMap::new();
-        let mut dialogs = self.client.iter_dialogs().limit(150);
+        let mut dialogs = self.client.iter_dialogs().limit(Self::CHAT_LIMIT);
         while let Some(dialog) = dialogs.next().await? {
             let Some(id) = dialog.peer_id().bot_api_dialog_id() else {
                 continue;
@@ -813,19 +867,9 @@ impl Telegram {
             let kind = chat_kind(peer);
             self.remember_chat_author(peer);
             let enums::PeerNotifySettings::Settings(settings) = &raw.notify_settings;
-            let mute_until = match settings.mute_until {
-                Some(until) => until,
-                None => {
-                    let category = notification_category(kind);
-                    if let Some(until) = notify_defaults.get(&category) {
-                        *until
-                    } else {
-                        let until = self.default_mute_until(category).await?;
-                        notify_defaults.insert(category, until);
-                        until
-                    }
-                }
-            };
+            let mute_until = self
+                .effective_mute_until(kind, settings, &mut notify_defaults)
+                .await?;
             chats.push(Chat {
                 id,
                 pinned: raw.pinned,
@@ -856,6 +900,7 @@ impl Telegram {
                 forum: forum_topics::is_forum(peer),
                 unread: raw.unread_count.max(0),
                 read_inbox_max_id: raw.read_inbox_max_id.max(0),
+                read_outbox_max_id: raw.read_outbox_max_id.max(0),
                 unread_mark: raw.unread_mark,
                 last_message_id: raw.top_message.max(0),
                 broadcast: matches!(peer, Peer::Channel(_)),
@@ -2272,6 +2317,7 @@ impl Telegram {
                     forum: forum_topics::is_forum(peer),
                     unread: 0,
                     read_inbox_max_id: 0,
+                    read_outbox_max_id: 0,
                     unread_mark: false,
                     last_message_id: 0,
                     broadcast: matches!(peer, Peer::Channel(_)),

@@ -256,6 +256,8 @@ struct Ui {
     notification_chat: Cell<Option<Conversation>>,
     notified_messages: RefCell<HashMap<Conversation, i32>>,
     generation: Cell<u64>,
+    #[cfg(windows)]
+    badge_refresh: Cell<bool>,
     chat_refresh: Cell<bool>,
     chat_refresh_pending: Cell<bool>,
     moving_chats: RefCell<HashSet<i64>>,
@@ -495,6 +497,15 @@ fn build_window_sized(
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let appearance = crate::appearance::menu_button();
     menu_body.append(&appearance);
+    #[cfg(windows)]
+    let alerts_button = {
+        let button = crate::action_menu::button(
+            "Уведомления и звук",
+            "preferences-system-notifications-symbolic",
+        );
+        menu_body.append(&button);
+        button
+    };
     let updates_button =
         crate::action_menu::button("Обновления клиента", "software-update-available-symbolic");
     updates_button.set_action_name(Some("app.updates"));
@@ -837,6 +848,7 @@ fn build_window_sized(
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .build();
+    bot_suggestions.add_css_class("bot-suggestions");
     bot_suggestions.set_widget_name("bot-command-suggestions");
     let bot_suggestion_scroll = gtk::ScrolledWindow::builder()
         .child(&bot_suggestions)
@@ -1007,6 +1019,8 @@ fn build_window_sized(
         notification_chat: Cell::new(None),
         notified_messages: RefCell::new(HashMap::new()),
         generation: Cell::new(0),
+        #[cfg(windows)]
+        badge_refresh: Cell::new(false),
         chat_refresh: Cell::new(false),
         chat_refresh_pending: Cell::new(false),
         moving_chats: RefCell::new(HashSet::new()),
@@ -1079,6 +1093,39 @@ fn build_window_sized(
     });
     // Changing the timestamp font can reflow every row above the viewport.
     // Preserve any pending navigation or unread target from history loading.
+    #[cfg(windows)]
+    {
+        alerts_button.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            #[weak]
+            menu_popup,
+            #[weak]
+            window,
+            move |_| {
+                menu_popup.popdown();
+                ui.accounts.alerts.preferences(&window);
+            }
+        ));
+        window.connect_map(glib::clone!(
+            #[weak]
+            ui,
+            move |w| {
+                ui.accounts
+                    .alerts
+                    .update(&ui.account, w, &ui.chats.borrow());
+            }
+        ));
+        window.connect_css_classes_notify(glib::clone!(
+            #[weak]
+            ui,
+            move |w| {
+                ui.accounts
+                    .alerts
+                    .update(&ui.account, w, &ui.chats.borrow());
+            }
+        ));
+    }
     appearance.connect_toggled(glib::clone!(
         #[weak]
         ui,
@@ -1635,9 +1682,11 @@ fn build_window_sized(
             if ui.logging_out.get() {
                 return glib::Propagation::Stop;
             }
+            #[cfg(windows)]
+            ui.accounts.alerts.remove(&ui.account);
             if let Some(app) = ui.window.upgrade().and_then(|window| window.application()) {
                 for id in ui.notified_messages.borrow().keys() {
-                    app.withdraw_notification(&ui.notification_id(*id));
+                    ui.withdraw_alert(&app, *id);
                 }
             }
             if let Some(viewer) = ui.media_viewer.upgrade() {
@@ -2164,11 +2213,8 @@ impl Ui {
         {
             return;
         }
-        let Some(app) = self
-            .window
-            .upgrade()
-            .and_then(|window| window.application())
-        else {
+        #[cfg(not(windows))]
+        let Some(app) = self.window.upgrade().and_then(|w| w.application()) else {
             return;
         };
         let title = format!(
@@ -2176,12 +2222,16 @@ impl Ui {
             message.title,
             self.accounts.display_name(&self.account)
         );
-        let notification = gtk::gio::Notification::new(&title);
-        notification.set_body(Some("Новое сообщение"));
-        notification.set_default_action_and_target_value(
-            "app.open-account-conversation",
-            Some(&(self.account.key(), target.chat, target.topic.unwrap_or(0)).to_variant()),
-        );
+        #[cfg(not(windows))]
+        let notification = {
+            let notification = gtk::gio::Notification::new(&title);
+            notification.set_body(Some("Новое сообщение"));
+            notification.set_default_action_and_target_value(
+                "app.open-account-conversation",
+                Some(&(self.account.key(), target.chat, target.topic.unwrap_or(0)).to_variant()),
+            );
+            notification
+        };
         let mut notified = self.notified_messages.borrow_mut();
         if notified
             .get(&target)
@@ -2190,6 +2240,17 @@ impl Ui {
             return;
         }
         notified.insert(target, message.message);
+        drop(notified);
+        #[cfg(windows)]
+        if let Some(window) = self.window.upgrade() {
+            self.accounts.alerts.notify(
+                &window,
+                self.notification_id(target),
+                &title,
+                (target.chat, target.topic.unwrap_or(0)),
+            );
+        }
+        #[cfg(not(windows))]
         app.send_notification(Some(&self.notification_id(target)), &notification);
     }
 
@@ -2215,6 +2276,13 @@ impl Ui {
             .map_or_else(|| base.clone(), |topic| format!("{base}-topic-{topic}"))
     }
 
+    fn withdraw_alert(&self, _app: &gtk::Application, target: Conversation) {
+        #[cfg(windows)]
+        self.accounts.alerts.withdraw(&self.notification_id(target));
+        #[cfg(not(windows))]
+        _app.withdraw_notification(&self.notification_id(target));
+    }
+
     fn withdraw_conversation_notification(&self, target: Conversation) {
         if self.notified_messages.borrow().contains_key(&target)
             && let Some(app) = self
@@ -2222,7 +2290,7 @@ impl Ui {
                 .upgrade()
                 .and_then(|window| window.application())
         {
-            app.withdraw_notification(&self.notification_id(target));
+            self.withdraw_alert(&app, target);
         }
     }
 
@@ -2238,7 +2306,7 @@ impl Ui {
                 .keys()
                 .filter(|target| target.chat == chat)
             {
-                app.withdraw_notification(&self.notification_id(target));
+                self.withdraw_alert(&app, target);
             }
         }
     }
@@ -2272,6 +2340,50 @@ impl Ui {
         }
     }
 
+    #[cfg(windows)]
+    fn refresh_badge_snapshot(self: &Rc<Self>) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        if self.chats.borrow().len() < Telegram::CHAT_LIMIT || self.badge_refresh.replace(true) {
+            return;
+        }
+        let source = Arc::downgrade(&client);
+        self.job(
+            async move { client.unread_snapshot().await },
+            move |ui, result| {
+                if !ui
+                    .client
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|active| source.ptr_eq(&Arc::downgrade(active)))
+                {
+                    ui.badge_refresh.set(false);
+                    return;
+                }
+                if let Ok(counts) = result
+                    && let Some(w) = ui.window.upgrade()
+                {
+                    ui.accounts.alerts.snapshot(&ui.account, counts);
+                    ui.accounts
+                        .alerts
+                        .update(&ui.account, &w, &ui.chats.borrow());
+                }
+                glib::timeout_add_local_once(
+                    Duration::from_secs(120),
+                    glib::clone!(
+                        #[weak]
+                        ui,
+                        move || {
+                            ui.badge_refresh.set(false);
+                            ui.refresh_badge_snapshot();
+                        }
+                    ),
+                );
+            },
+        );
+    }
+
     fn refresh_chats(self: &Rc<Self>) {
         let Some(client) = self.client.borrow().clone() else {
             return;
@@ -2293,9 +2405,16 @@ impl Ui {
                             ui.withdraw_chat_notification(chat.id);
                         }
                         ui.chats.replace(chats);
+                        #[cfg(windows)]
+                        ui.refresh_badge_snapshot();
                         if let Some(id) = ui.selection.get()
                             && let Some(chat) = ui.chat_view(id)
                         {
+                            if previous.as_ref().is_some_and(|old| {
+                                old.read_outbox_max_id != chat.read_outbox_max_id
+                            }) {
+                                ui.update_receipts(chat.read_outbox_max_id);
+                            }
                             let previous_slow_mode =
                                 previous.as_ref().is_some_and(|old| old.slow_mode_enabled);
                             if !chat.slow_mode_enabled && previous_slow_mode {
@@ -2373,6 +2492,12 @@ impl Ui {
     }
 
     fn render_chats(self: &Rc<Self>) {
+        #[cfg(windows)]
+        if let Some(w) = self.window.upgrade() {
+            self.accounts
+                .alerts
+                .update(&self.account, &w, &self.chats.borrow());
+        }
         self.update_archive_button();
         self.update_mute_button();
         let focused = self
@@ -4850,10 +4975,13 @@ impl Ui {
             if self.search_anchor.get().is_none() && self.loaded.get() {
                 let refreshed = self.history_refreshed.get().unwrap_or(now);
                 let view = HistoryView {
-                    position: self
-                        .history_scroll
-                        .get()
-                        .unwrap_or_else(|| self.history_position()),
+                    position: self.history_scroll.get().unwrap_or_else(|| {
+                        if !self.has_newer.get() && self.history_at_bottom() {
+                            HistoryScroll::Bottom
+                        } else {
+                            self.history_position()
+                        }
+                    }),
                     has_newer: self.has_newer.get(),
                     unread_boundary: self.unread_boundary.get(),
                     received_cursor: self.history_received_cursor.get(),
@@ -4946,7 +5074,21 @@ impl Ui {
         buffer.place_cursor(&buffer.end_iter());
         self.set_chat_writability(chat.can_write);
         let cached = if anchor.is_none() {
-            self.history_cache.borrow_mut().restore(target, now)
+            self.history_cache
+                .borrow_mut()
+                .restore(target, now)
+                .filter(|cached| {
+                    // A stale partial window can no longer locate the first unread message
+                    // after a different client has read beyond the loaded range.
+                    let last = cached.messages.last_key_value().map_or(0, |(&id, _)| id);
+                    let advanced = cached.view.has_newer && (unread == 0 || read_max >= last);
+                    let new_unread = matches!(cached.view.position, HistoryScroll::Bottom)
+                        && !cached.view.has_newer
+                        && unread > 0
+                        && (read_max >= last || chat.last_message_id > last)
+                        && target.topic.is_none();
+                    !advanced && !new_unread
+                })
         } else {
             None
         };
@@ -5373,8 +5515,11 @@ impl Ui {
             && before.is_none()
             && anchor.is_none()
             && self.loaded.get()
-            && (self.has_newer.get() || !self.history_at_bottom())
-        {
+            && (self.has_newer.get()
+                || self.history_scroll.get().map_or_else(
+                    || !self.history_at_bottom(),
+                    |position| !matches!(position, HistoryScroll::Bottom),
+                )) {
             match self
                 .history_scroll
                 .get()
@@ -5551,7 +5696,11 @@ impl Ui {
                         if !was_loaded && initial_unread.is_some() {
                             ui.unread_position_pending.set(true);
                         }
-                        let at_bottom = ui.history_at_bottom() && !was_partial;
+                        let at_bottom = !was_partial
+                            && ui.history_scroll.get().map_or_else(
+                                || ui.history_at_bottom(),
+                                |position| matches!(position, HistoryScroll::Bottom),
+                            );
                         let mut current = ui.messages.borrow_mut();
                         if let Some((_, through, older)) = partial {
                             // A window refresh also reconciles deletions; keep only sends
@@ -5658,6 +5807,35 @@ impl Ui {
         );
     }
 
+    fn set_receipt(label: &gtk::Label, read: bool) {
+        let title = if read {
+            "Прочитано"
+        } else {
+            "Отправлено"
+        };
+        label.set_text(if read { "✓✓" } else { "✓" });
+        label.set_tooltip_text(Some(title));
+        label.update_property(&[gtk::accessible::Property::Label(title)]);
+    }
+
+    fn update_receipts(&self, through: i32) {
+        let mut bubble = self.history.first_child();
+        while let Some(row) = bubble {
+            if let Some(mark) = row
+                .last_child()
+                .and_then(|footer| footer.last_child())
+                .and_downcast::<gtk::Label>()
+                && let Some(id) = mark
+                    .widget_name()
+                    .strip_prefix("receipt-")
+                    .and_then(|id| id.parse::<i32>().ok())
+            {
+                Self::set_receipt(&mark, id <= through);
+            }
+            bubble = row.next_sibling();
+        }
+    }
+
     fn render_history(self: &Rc<Self>, bottom: bool) {
         self.retain_bot_requests();
         self.sync_bot_reply_from_messages();
@@ -5741,6 +5919,7 @@ impl Ui {
             place(status.upcast_ref());
         }
         let mut unread_placed = false;
+        let receipt_chat = self.selection.get().and_then(|id| self.chat_view(id));
         let mut previous_day = None;
         let mut previous: Option<&Message> = None;
         let mut remaining = messages.values().peekable();
@@ -6012,6 +6191,19 @@ impl Ui {
                 self.connect_message_menu(&bubble, chat, message.id);
             }
             footer.append(&time);
+            if message.outgoing
+                && message.self_authored
+                && message.id > 0
+                && let Some(chat) = receipt_chat
+                    .as_ref()
+                    .filter(|c| !c.saved_messages && !c.broadcast && !c.forum)
+            {
+                let last = group.last().unwrap().id;
+                let mark = label("", "receipt");
+                mark.set_widget_name(&format!("receipt-{last}"));
+                Self::set_receipt(&mark, last <= chat.read_outbox_max_id);
+                footer.append(&mark);
+            }
             bubble.append(&footer);
             place(bubble.upcast_ref());
             if selected && self.scroll_to_search_result.replace(false) {
@@ -7706,6 +7898,7 @@ impl Ui {
         } else {
             "Голосовать"
         });
+        button.add_css_class("poll-vote");
         button.set_widget_name(&format!("poll-vote-{id}"));
         button.set_halign(gtk::Align::Start);
         button.set_sensitive(!self.poll_actions.borrow().contains(&(chat, id)));

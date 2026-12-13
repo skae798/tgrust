@@ -238,3 +238,46 @@
 .tgrust-pult .playback-controls > button { color: var(--accent-color); }
 .tgrust-pult .playback-controls scale trough { background: #515e6a; }
 .tgrust-pult .playback-controls scale slider { background: #ffd595; }
+
+.tgrust-pult .receipt {color: var(--accent-color);font-weight: 600;}
+.tgrust-pult .chat-folders > button, .tgrust-pult .search-scope > button,
+.tgrust-pult .search-hit, .tgrust-pult .bot-suggestions, .tgrust-pult .poll-card {
+  background: var(--card-bg-color);
+  color: var(--card-fg-color);
+  box-shadow: inset 0 0 0 1px var(--pult-edge);
+  border-radius: 6px;
+}
+.tgrust-pult .chat-folders arrow, .tgrust-pult .search-scope arrow,
+.tgrust-pult .search-hit .heading, .tgrust-pult .poll-card .heading { color: var(--accent-color); }
+.tgrust-pult dropdown popover listview {
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+}
+.tgrust-pult dropdown popover row:selected, .tgrust-pult .bot-suggestions row:selected,
+.tgrust-pult .bot-suggestions row:focus-within, .tgrust-pult button.search-hit:hover,
+.tgrust-pult .chat-folders > button:hover, .tgrust-pult .search-scope > button:hover {
+  background: #3a3023;
+  color: #ffe8c1;
+  box-shadow: inset 3px 0 var(--accent-color);
+}
+.tgrust-pult .bot-suggestions button {border-radius:4px; font-weight:500;}
+.tgrust-pult .bot-keyboard button:not(.destructive-action):not(.suggested-action),
+.tgrust-pult .poll-vote {
+  border-radius: 5px;
+  background: #252e38;
+  color: #ffce8c;
+  box-shadow: inset 0 0 0 1px #615441;
+}
+.tgrust-pult .bot-keyboard button.success { color: var(--success-color); }
+.tgrust-pult .bot-keyboard button:not(.destructive-action):hover, .tgrust-pult .poll-vote:hover {
+  background: var(--accent-bg-color); color: var(--accent-fg-color);
+}
+.tgrust-pult .poll-card { padding: 9px; }
+.tgrust-pult .poll-card progressbar trough { background: #414d59; }
+.tgrust-pult .poll-card progressbar progress { background: var(--accent-bg-color); }
+.tgrust-pult .poll-card progressbar trough, .tgrust-pult .poll-card progressbar progress {
+  min-height: 5px; border-radius: 2px;
+}
+
+.tgrust-pult .alert-banner {background:#171d24; color:#f5f1e9; box-shadow:inset 4px 0 #ffb653, inset 0 0 0 1px #755a37;}
+.tgrust-pult .alert-banner .heading, .tgrust-pult .receipt {color:#ffcb80;}

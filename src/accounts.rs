@@ -36,6 +36,8 @@ impl Account {
 }
 
 pub struct Accounts {
+    #[cfg(windows)]
+    pub alerts: Rc<crate::alerts::Alerts>,
     demo: bool,
     app: glib::WeakRef<adw::Application>,
     windows: RefCell<HashMap<Account, WindowState>>,
@@ -51,6 +53,8 @@ enum WindowState {
 impl Accounts {
     pub fn new(app: &adw::Application, demo: bool) -> Rc<Self> {
         Rc::new(Self {
+            #[cfg(windows)]
+            alerts: crate::alerts::Alerts::new(demo),
             demo,
             app: app.downgrade(),
             windows: RefCell::new(HashMap::new()),

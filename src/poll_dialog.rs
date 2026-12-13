@@ -55,6 +55,7 @@ pub fn card_with_media(
     });
     let poll = masked.as_ref().unwrap_or(poll);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("poll-card");
     let question = label(&poll.question);
     question.set_selectable(true);
     question.add_css_class("heading");

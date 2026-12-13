@@ -87,6 +87,7 @@ pub fn chats() -> Vec<Chat> {
             .rev()
             .nth(unread.max(0) as usize)
             .map_or(0, |message| message.id),
+        read_outbox_max_id: if id == 1 { 82 } else { 0 },
         unread_mark: false,
         last_message_id: history(id).last().map_or(0, |message| message.id),
         broadcast,
