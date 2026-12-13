@@ -2706,7 +2706,41 @@ impl Telegram {
         }
     }
 
+    #[cfg(windows)]
+    pub async fn quick_reply(
+        &self,
+        request: crate::model::OutgoingMessage,
+    ) -> Result<Vec<Message>> {
+        let target = request.target;
+        let id = request.reply_to.context("Нет исходного сообщения")?;
+        let peer = self.peer(target.chat).await?;
+        let original = self
+            .message_by_id(peer, id)
+            .await?
+            .context("Сообщение больше недоступно")?;
+        ensure!(
+            original.id() == id && original.peer_id() == peer.id,
+            "Сообщение из другого чата"
+        );
+        if let Some(topic) = target.topic {
+            ensure!(
+                forum_topics::message_topic(&original.raw).unwrap_or(crate::model::GENERAL_TOPIC)
+                    == topic,
+                "Тема сообщения изменилась"
+            );
+        }
+        self.send(request).await
+    }
+
     pub async fn send(&self, request: crate::model::OutgoingMessage) -> Result<Vec<Message>> {
+        self.send_with_progress(request, None).await
+    }
+
+    pub async fn send_with_progress(
+        &self,
+        request: crate::model::OutgoingMessage,
+        progress: Option<watch::Sender<u64>>,
+    ) -> Result<Vec<Message>> {
         let crate::model::OutgoingMessage {
             target,
             text,
@@ -2740,7 +2774,7 @@ impl Telegram {
             let mut album = Vec::with_capacity(uploads.len());
             for (index, upload) in uploads.into_iter().enumerate() {
                 let kind = upload.kind;
-                let uploaded = self.upload_file(upload).await?;
+                let uploaded = self.upload_file(upload, progress.as_ref()).await?;
                 let mut media = InputMedia::new().random_id(random_ids[index]);
                 if index == 0 {
                     media = media
@@ -2772,7 +2806,7 @@ impl Telegram {
             .random_id(random_ids[0]);
         if let Some(upload) = uploads.into_iter().next() {
             let kind = upload.kind;
-            let uploaded = self.upload_file(upload).await?;
+            let uploaded = self.upload_file(upload, progress.as_ref()).await?;
             message = match kind {
                 UploadKind::File => message.file(uploaded),
                 UploadKind::Photo => message.photo(uploaded),
@@ -2960,7 +2994,7 @@ impl Telegram {
         };
         match media {
             crate::model::PollAttachment::Video(video) => {
-                let uploaded = self.upload_file(video.upload().clone()).await?;
+                let uploaded = self.upload_file(video.upload().clone(), None).await?;
                 let thumb = if let Some(preview) = video.preview() {
                     let size = preview.len();
                     let mut preview = preview;
@@ -3016,14 +3050,22 @@ impl Telegram {
         }
     }
 
-    async fn upload_file(&self, upload: Upload) -> Result<Uploaded> {
+    async fn upload_file(
+        &self,
+        upload: Upload,
+        progress: Option<&watch::Sender<u64>>,
+    ) -> Result<Uploaded> {
         use tokio::io::AsyncReadExt;
 
         let size = upload.size();
         let mut stream = upload.stream().await?.take(size as u64);
         let uploaded = self
             .client
-            .upload_stream(&mut stream, size, upload.name)
+            .upload_stream_with_progress(&mut stream, size, upload.name, &|part| {
+                if let Some(tx) = progress {
+                    tx.send_modify(|total| *total += part as u64);
+                }
+            })
             .await
             .context("Не удалось загрузить файл в Telegram")?;
         ensure!(

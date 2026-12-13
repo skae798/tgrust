@@ -21,6 +21,8 @@ mod live_history_tests;
 mod menu_tests;
 #[cfg(test)]
 mod message_actions_tests;
+#[cfg(windows)]
+mod notification_actions;
 #[cfg(test)]
 mod notification_tests;
 mod poll_answers;
@@ -233,6 +235,11 @@ struct Ui {
     bot_reply_request: RefCell<Option<bot_controls::Owned>>,
     upload_bar: gtk::Box,
     upload_name: gtk::Label,
+    upload_meter: gtk::ProgressBar,
+    upload_error: gtk::Label,
+    upload_errors: RefCell<HashMap<Conversation, String>>,
+    upload_transfer: RefCell<Option<attachment_input::Transfer>>,
+    remove_upload: gtk::Button,
     upload_preview: gtk::Image,
     upload_preview_source: RefCell<Option<Arc<[u8]>>>,
     reply_bar: gtk::Box,
@@ -506,6 +513,8 @@ fn build_window_sized(
         menu_body.append(&button);
         button
     };
+    #[cfg(windows)]
+    let autostart = crate::windows_session::startup_button(&menu_body);
     let updates_button =
         crate::action_menu::button("Обновления клиента", "software-update-available-symbolic");
     updates_button.set_action_name(Some("app.updates"));
@@ -759,7 +768,22 @@ fn build_window_sized(
     let remove_upload = icon_button("edit-clear-symbolic", "Убрать вложения");
     let upload_preview = gtk::Image::builder().pixel_size(40).visible(false).build();
     upload_bar.append(&upload_preview);
-    upload_bar.append(&upload_name);
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    details.set_hexpand(true);
+    details.set_valign(gtk::Align::Center);
+    details.append(&upload_name);
+    let upload_meter = gtk::ProgressBar::builder()
+        .visible(false)
+        .show_text(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    upload_meter.add_css_class("upload-meter");
+    details.append(&upload_meter);
+    let upload_error = label("Отправка не подтверждена", "error");
+    upload_error.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    upload_error.set_visible(false);
+    details.append(&upload_error);
+    upload_bar.append(&details);
     upload_bar.append(&remove_upload);
     let reply_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     reply_bar.add_css_class("composer");
@@ -996,6 +1020,11 @@ fn build_window_sized(
         bot_reply_request: RefCell::new(None),
         upload_bar,
         upload_name,
+        upload_meter,
+        upload_error,
+        upload_errors: RefCell::default(),
+        upload_transfer: RefCell::default(),
+        remove_upload: remove_upload.clone(),
         upload_preview,
         upload_preview_source: RefCell::default(),
         reply_bar,
@@ -1095,6 +1124,16 @@ fn build_window_sized(
     // Preserve any pending navigation or unread target from history loading.
     #[cfg(windows)]
     {
+        crate::windows_session::connect_startup(
+            &autostart,
+            &menu_popup,
+            demo,
+            glib::clone!(
+                #[weak]
+                ui,
+                move || ui.toast("Не удалось изменить автозапуск. Проверьте установку tgrust.")
+            ),
+        );
         alerts_button.connect_clicked(glib::clone!(
             #[weak]
             ui,
@@ -1735,6 +1774,10 @@ fn build_window_sized(
             glib::Propagation::Proceed
         }
     });
+    #[cfg(windows)]
+    if !demo && !cfg!(test) {
+        crate::windows_session::remember(&window, &ui.account);
+    }
     window.present();
     if demo {
         ui.start_demo();
@@ -2248,15 +2291,22 @@ impl Ui {
             } else {
                 title
             };
-            if let Some(avatar) = self.accounts.alerts.notify(
+            if let Some(actions) = self.accounts.alerts.notify(
                 &window,
                 self.notification_id(target),
                 &context,
                 (target.chat, target.topic.unwrap_or(0)),
                 &message.content,
-            ) && let Some(photo) = message.content.avatar
-            {
-                self.load_avatar(&avatar, ChatImage::Avatar(photo));
+            ) {
+                if let Some(photo) = message.content.avatar {
+                    self.load_avatar(&actions.avatar, ChatImage::Avatar(photo));
+                }
+                self.bind_notice(
+                    &actions,
+                    target,
+                    message.message,
+                    format!("{} · {}", message.content.sender, context),
+                );
             }
         }
         #[cfg(not(windows))]
@@ -2567,6 +2617,18 @@ impl Ui {
                 mark.set_widget_name(&format!("chat-receipt-{}", chat.id));
                 Self::set_receipt(&mark, read);
                 title_line.append(&mark);
+            }
+            if chat.last_activity > 0
+                && let Ok(stamp) = glib::DateTime::from_unix_local(chat.last_activity)
+                && let Ok(clock) = stamp.format("%H:%M")
+            {
+                let time = label(&clock, "message-time");
+                time.add_css_class("dim-label");
+                time.add_css_class("caption");
+                if let Ok(date) = stamp.format("%d.%m.%Y %H:%M") {
+                    time.set_tooltip_text(Some(&date));
+                }
+                title_line.append(&time);
             }
             if folder
                 .as_ref()
@@ -4782,6 +4844,7 @@ impl Ui {
                         view.preview_sender = last.map(|message| message.sender.clone());
                         view.preview_image = last.and_then(|message| message.preview_image(chat));
                         view.preview_outgoing = last.is_some_and(|m| m.outgoing && m.self_authored);
+                        view.last_activity = last.map_or(0, |m| m.timestamp);
                         view.last_message_id = last.map_or(0, |message| message.id);
                     }
                     drop(histories);
@@ -7158,6 +7221,13 @@ impl Ui {
             .is_some_and(|target| self.upload_preparations.borrow().contains_key(&target));
         self.upload_bar.set_visible(pending.is_some() || preparing);
         self.update_attachment_summary(pending.filter(|_| !preparing).map(Vec::as_slice));
+        self.update_upload_progress();
+        let errors = self.upload_errors.borrow();
+        let issue = self.conversation().and_then(|target| errors.get(&target));
+        self.upload_error
+            .set_visible(issue.is_some() && !preparing && pending.is_some());
+        self.upload_error
+            .set_tooltip_text(issue.map(String::as_str));
         let replies = self.replies.borrow();
         let reply = self.conversation().and_then(|target| replies.get(&target));
         self.reply_bar.set_visible(reply.is_some());
@@ -7388,6 +7458,7 @@ impl Ui {
             ui.upload_preparations.borrow_mut().remove(&target);
             match result {
                 Ok(uploads) => {
+                    ui.upload_errors.borrow_mut().remove(&target);
                     ui.uploads.borrow_mut().insert(target, uploads);
                 }
                 Err(error) => ui.toast(&format!("Не удалось подготовить вложения. {error}")),
@@ -7397,6 +7468,7 @@ impl Ui {
     }
 
     fn remove_uploads(&self, target: Conversation) {
+        self.upload_errors.borrow_mut().remove(&target);
         self.uploads.borrow_mut().remove(&target);
         self.upload_preparations.borrow_mut().remove(&target);
         self.send_attempts.borrow_mut().forget(target);
@@ -8333,16 +8405,18 @@ impl Ui {
         if client.is_none() && !self.is_demo.get() {
             return;
         }
-        self.send_message_with(move |request| async move {
+        self.send_message_with(move |request, progress| async move {
             client
                 .context("Нет подключения к Telegram")?
-                .send(request)
+                .send_with_progress(request, progress)
                 .await
         });
     }
 
-    fn send_message_with<F>(self: &Rc<Self>, send: impl FnOnce(crate::model::OutgoingMessage) -> F)
-    where
+    fn send_message_with<F>(
+        self: &Rc<Self>,
+        send: impl FnOnce(crate::model::OutgoingMessage, Option<watch::Sender<u64>>) -> F,
+    ) where
         F: Future<Output = Result<Vec<Message>>> + Send + 'static,
     {
         if !self.send.is_sensitive() {
@@ -8450,10 +8524,9 @@ impl Ui {
             return;
         }
         self.sending.set(true);
+        self.upload_errors.borrow_mut().remove(&target);
+        let progress = self.start_upload_progress(target, &uploads);
         self.update_send_button();
-        if !uploads.is_empty() {
-            self.toast("Отправляем вложения…");
-        }
         let random_ids =
             self.send_attempts
                 .borrow_mut()
@@ -8467,7 +8540,8 @@ impl Ui {
             reply_to,
             random_ids: random_ids.clone(),
         };
-        self.job(send(request), move |ui, result| {
+        self.job(send(request, progress), move |ui, result| {
+            ui.upload_transfer.take();
             ui.sending.set(false);
             match result {
                 Ok(mut messages) => {
@@ -8514,7 +8588,12 @@ impl Ui {
                     }
                 }
                 Err(error) => {
-                    if let Some(wait) = ui.note_slow_mode_error(chat, &error) {
+                    let wait = ui.note_slow_mode_error(chat, &error);
+                    if !uploads.is_empty() && ui.uploads.borrow().get(&target) == Some(&uploads) {
+                        ui.upload_errors
+                            .borrow_mut()
+                            .insert(target, wait.unwrap_or_else(|| error.to_string()));
+                    } else if let Some(wait) = wait {
                         if ui.selection.get() != Some(chat) {
                             ui.toast(&wait);
                         }
@@ -8962,6 +9041,7 @@ impl Ui {
                 chat.preview = last
                     .map(|message| message.preview_text().into_owned())
                     .unwrap_or_default();
+                chat.last_activity = last.map_or(0, |m| m.timestamp);
                 chat.last_message_id = last.map_or(0, |m| m.id);
                 chat.preview_outgoing = last.is_some_and(|m| m.outgoing && m.self_authored);
                 chat.preview_sender = last.filter(|_| chat.group).map(|message| {
@@ -10724,7 +10804,7 @@ mod tests {
             let accepted = RefCell::new(HashMap::new());
             let attempts = RefCell::new(Vec::new());
             for attempt in 0..2 {
-                ui.send_message_with(|request| {
+                ui.send_message_with(|request, _| {
                     assert_eq!(request.target, Conversation::from(1));
                     assert!(request.uploads.is_empty());
                     assert_eq!(request.text.text, "Синтетическое сообщение");
@@ -10769,7 +10849,7 @@ mod tests {
             // Its late result must preserve a draft typed while it was in flight.
             ui.input.buffer().set_text("Синтетическое сообщение");
             let (acknowledge, acknowledgement) = oneshot::channel();
-            ui.send_message_with(|request| {
+            ui.send_message_with(|request, _| {
                 assert_ne!(request.random_ids[0], attempts.borrow()[0]);
                 assert_ne!(request.random_ids[0], 0);
                 async move { acknowledgement.await.context("Synthetic sender dropped") }
@@ -10841,7 +10921,7 @@ mod tests {
                 ui.update_send_button();
                 accepted.borrow_mut().clear();
                 for attempt in 0..2 {
-                    ui.send_message_with(|request| {
+                    ui.send_message_with(|request, _| {
                         assert!(request.uploads == files);
                         assert_eq!(request.random_ids.len(), count);
                         for &key in &request.random_ids {
@@ -10874,6 +10954,7 @@ mod tests {
                     }
                     assert!(!ui.sending.get());
                     if attempt == 0 {
+                        assert!(ui.upload_error.is_visible() && !ui.upload_meter.is_visible());
                         assert!(ui.uploads.borrow()[&1.into()] == files);
                         assert_eq!(
                             editor_text(&ui.input.buffer()).text,
@@ -10897,7 +10978,7 @@ mod tests {
             ui.input.buffer().set_text("Ещё одна подпись");
             ui.update_send_button();
             let (acknowledge, acknowledgement) = oneshot::channel();
-            ui.send_message_with(|request| {
+            ui.send_message_with(|request, _| {
                 assert_eq!(request.target, 1.into());
                 assert_eq!(request.uploads.len(), 1);
                 async move { acknowledgement.await.context("Synthetic sender dropped") }

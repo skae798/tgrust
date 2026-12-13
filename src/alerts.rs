@@ -17,7 +17,7 @@ unsafe extern "C" {
     fn tgrust_chime(wave: *const u8) -> i32;
 }
 
-fn handle(window: &impl IsA<gtk::Window>) -> *mut c_void {
+pub(crate) fn handle(window: &impl IsA<gtk::Window>) -> *mut c_void {
     // Only called on the GTK thread with live Win32 surfaces.
     window
         .as_ref()
@@ -41,6 +41,12 @@ fn unread(chats: &[Chat], counts: &mut HashMap<i64, u32>) -> u32 {
 }
 
 type Badge = (glib::WeakRef<adw::ApplicationWindow>, u32);
+pub struct Actions {
+    pub avatar: adw::Avatar,
+    pub reply: gtk::Button,
+    pub read: gtk::Button,
+}
+
 pub struct Alerts {
     demo: bool,
     counts: RefCell<HashMap<Account, HashMap<i64, u32>>>,
@@ -141,13 +147,13 @@ impl Alerts {
         title: &str,
         target: (i64, i32),
         content: &crate::model::NoticeContent,
-    ) -> Option<adw::Avatar> {
+    ) -> Option<Actions> {
         let (enabled, volume, preview) = self.settings.get();
         if self.demo || !enabled || unsafe { tgrust_can_notify() } == 0 {
             return None;
         }
         self.dismiss();
-        let (popup, open, close, avatar) =
+        let (popup, open, close, actions) =
             banner(title, content, preview, parent.has_css_class("tgrust-pult"));
         let weak = Rc::downgrade(self);
         close.connect_clicked(move |_| {
@@ -169,6 +175,24 @@ impl Alerts {
                 );
             }
         ));
+        for button in [&actions.reply, &actions.read] {
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to=alerts)]
+                self,
+                #[weak]
+                popup,
+                move |_| {
+                    if alerts
+                        .popup
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|(_, w)| *w == popup)
+                    {
+                        alerts.dismiss()
+                    }
+                }
+            ));
+        }
         self.popup.replace(Some((id, popup.clone())));
         gtk::prelude::WidgetExt::realize(&popup);
         unsafe { tgrust_place_banner(handle(&popup), handle(parent)) }
@@ -211,7 +235,7 @@ impl Alerts {
             self.last.set(Some(Instant::now()));
             play(volume);
         }
-        Some(avatar)
+        Some(actions)
     }
 
     pub fn preferences(self: &Rc<Self>, parent: &adw::ApplicationWindow) {
@@ -309,7 +333,7 @@ pub(super) fn banner(
     content: &crate::model::NoticeContent,
     preview: bool,
     pult: bool,
-) -> (gtk::Window, gtk::Button, gtk::Button, adw::Avatar) {
+) -> (gtk::Window, gtk::Button, gtk::Button, Actions) {
     let popup = gtk::Window::builder()
         .decorated(false)
         .resizable(false)
@@ -321,7 +345,9 @@ pub(super) fn banner(
         popup.add_css_class("tgrust-pult")
     }
     let row = gtk::Box::new(Orientation::Horizontal, 4);
-    row.add_css_class("alert-banner");
+    let panel = gtk::Box::new(Orientation::Vertical, 6);
+    panel.add_css_class("alert-banner");
+    panel.append(&row);
     let open = gtk::Button::new();
     open.add_css_class("flat");
     open.set_hexpand(true);
@@ -369,8 +395,25 @@ pub(super) fn banner(
     close.set_valign(gtk::Align::Center);
     close.set_tooltip_text(Some("Закрыть"));
     row.append(&close);
-    popup.set_child(Some(&row));
-    (popup, open, close, avatar)
+    let buttons = gtk::Box::new(Orientation::Horizontal, 6);
+    buttons.set_homogeneous(true);
+    let reply = gtk::Button::with_label("Ответить");
+    let read = gtk::Button::with_label("Прочитано");
+    reply.add_css_class("notification-reply");
+    buttons.append(&reply);
+    buttons.append(&read);
+    panel.append(&buttons);
+    popup.set_child(Some(&panel));
+    (
+        popup,
+        open,
+        close,
+        Actions {
+            avatar,
+            reply,
+            read,
+        },
+    )
 }
 
 fn play(volume: u8) {

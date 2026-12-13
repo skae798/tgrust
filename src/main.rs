@@ -68,6 +68,8 @@ mod update_dialog;
 mod updater;
 mod uploads;
 mod video_decoding;
+#[cfg(windows)]
+mod windows_session;
 #[cfg(test)]
 mod zz_gtk_lifecycle;
 

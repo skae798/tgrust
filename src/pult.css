@@ -281,3 +281,16 @@
 
 .tgrust-pult .alert-banner {background:#171d24; color:#f5f1e9; box-shadow:inset 4px 0 #ffb653, inset 0 0 0 1px #755a37;}
 .tgrust-pult .alert-banner .heading, .tgrust-pult .receipt {color:#ffcb80;}
+
+.tgrust-pult .alert-banner button.notification-reply,
+.tgrust-pult.quick-reply button.suggested-action {
+  background: #f4b456; color: #15191e; border-radius: 6px;
+}
+.tgrust-pult .alert-banner button.notification-reply:hover,
+.tgrust-pult.quick-reply button.suggested-action:hover { background: #ffcd84; }
+.tgrust-pult.quick-reply { min-height: 0; }
+.tgrust-pult.quick-reply entry { background: #10151a; color: #faf4e8; }
+
+.tgrust-pult .upload-meter trough { background: #424d57; min-height: 5px; }
+.tgrust-pult .upload-meter progress { background: #f4b456; min-height: 5px; }
+.tgrust-pult .upload-meter text { opacity: 1; color: #ffcf8e; font-size: 0.92em; font-variant-numeric: tabular-nums; }

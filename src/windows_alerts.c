@@ -5,6 +5,7 @@
 #include <commctrl.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <mmsystem.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -115,4 +116,41 @@ void tgrust_place_banner(HWND hwnd,HWND parent) {
 // The worker owns the PCM buffer until synchronous playback returns.
 int tgrust_chime(const unsigned char *wave) {
     return PlaySoundW((LPCWSTR)wave,NULL,SND_MEMORY|SND_SYNC|SND_NODEFAULT|SND_NOSTOP);
+}
+
+// WINDOWPLACEMENT uses workspace coordinates for normal application windows.
+// Store physical screen coordinates so negative monitor origins survive.
+int tgrust_geometry(HWND hwnd, int *values) {
+    WINDOWPLACEMENT p = {0};
+    p.length = sizeof(p);
+    MONITORINFO monitor = {0};
+    monitor.cbSize = sizeof(monitor);
+    if (!hwnd || !GetWindowPlacement(hwnd, &p) ||
+        !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) return 0;
+    RECT r = p.rcNormalPosition;
+    values[0] = r.left + monitor.rcWork.left - monitor.rcMonitor.left;
+    values[1] = r.top + monitor.rcWork.top - monitor.rcMonitor.top;
+    values[2] = r.right - r.left;
+    values[3] = r.bottom - r.top;
+    values[4] = IsZoomed(hwnd) || (IsIconic(hwnd) && (p.flags & WPF_RESTORETOMAXIMIZED));
+    return values[2] > 0 && values[3] > 0;
+}
+
+int tgrust_restore(HWND hwnd, const int *values) {
+    if (!hwnd) return 0;
+    RECT r = {values[0], values[1], values[0]+values[2], values[1]+values[3]};
+    MONITORINFO monitor = {0};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &monitor)) return 0;
+    RECT work = monitor.rcWork;
+    int w = min(values[2], work.right - work.left);
+    int h = min(values[3], work.bottom - work.top);
+    int x = max(work.left, min(values[0], work.right-w));
+    int y = max(work.top, min(values[1], work.bottom-h));
+    return SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER|SWP_NOACTIVATE);
+}
+
+int tgrust_shell_folder(int startup, WCHAR *path) {
+    return SUCCEEDED(SHGetFolderPathW(NULL, startup ? CSIDL_STARTUP : CSIDL_PROGRAMS,
+                                     NULL, SHGFP_TYPE_CURRENT, path));
 }

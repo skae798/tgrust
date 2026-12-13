@@ -172,6 +172,13 @@ fn pult_narrow_long_names_and_history_scroll() {
                 .downcast_ref::<gtk::Label>()
                 .unwrap();
             assert_eq!(mark.text(), expected);
+            let stamp = mark
+                .next_sibling()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(stamp.text().len(), 5);
+            assert!(stamp.text().contains(':') && stamp.tooltip_text().is_some());
             assert!(mark.is_mapped() && mark.width() > 0);
         }
         snapshot(&window, "pult-receipts");
@@ -392,9 +399,12 @@ fn pult_alerts_and_poll_cards() {
         snapshot(&card, "pult-notice");
         assert!(card.width() <= 360);
         card.destroy();
-        let (private, _, _, avatar) =
+        let (private, _, _, actions) =
             crate::alerts::banner("Дизайн-команда · Демо", &content, false, true);
-        assert_eq!(avatar.text().as_deref(), Some(content.sender.as_str()));
+        assert_eq!(
+            actions.avatar.text().as_deref(),
+            Some(content.sender.as_str())
+        );
         let labels: Vec<_> = super::menu_tests::widgets(&private)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Label>().ok().map(|l| l.text()))
@@ -402,6 +412,144 @@ fn pult_alerts_and_poll_cards() {
         assert!(labels.iter().any(|l| l == "Новое сообщение"));
         assert!(!labels.iter().any(|l| l.contains("Встречаемся")));
         private.destroy();
+        window.close();
+    });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn pult_notice_actions_preserve_draft_and_newer_messages() {
+    gtk::test_synced(|| {
+        let (window, ui, _) = scene_at_width("io.github.skae798.tgrust.ReplyNotice", 360);
+        toggle(&window);
+        let draft = "Черновик другого чата";
+        ui.input.buffer().set_text(draft);
+        let target = Conversation::from(1);
+        let mut messages = demo::history(1);
+        let template = messages[0].clone();
+        for id in [251, 252] {
+            messages.push(Message {
+                id,
+                outgoing: false,
+                self_authored: false,
+                ..template.clone()
+            });
+        }
+        ui.demo_messages.borrow_mut().insert(1, messages);
+        {
+            let mut chats = ui.chats.borrow_mut();
+            let chat = chats.iter_mut().find(|c| c.id == 1).unwrap();
+            chat.unread = 2;
+            chat.last_message_id = 252;
+            chat.read_inbox_max_id = 250;
+        }
+        let content = crate::model::NoticeContent {
+            sender: "Анна Соколова".into(),
+            avatar: None,
+            preview: "До встречи!".into(),
+        };
+        let (card, _, _, actions) =
+            crate::alerts::banner("Дизайн-команда · Демо", &content, true, true);
+        ui.bind_notice(&actions, target, 251, "Анна · Дизайн-команда · Демо".into());
+        actions.read.emit_clicked();
+        assert_eq!(ui.chat_view(1).unwrap().unread, 1);
+        assert_eq!(ui.chat_view(1).unwrap().read_inbox_max_id, 251);
+        actions.reply.emit_clicked();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|w| w.has_css_class("quick-reply"))
+            .unwrap();
+        settle(|| dialog.is_mapped() && dialog.width() > 0);
+        let entry = super::menu_tests::widgets(&dialog)
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::Entry>().ok())
+            .unwrap();
+        entry.set_text("Буду в 18:30");
+        paint(&window);
+        snapshot(&dialog, "pult-quick-reply");
+        entry.emit_activate();
+        assert_eq!(ui.composer_text().as_str(), draft);
+        assert_eq!(ui.conversation(), Some(7.into()));
+        let history = ui.demo_messages.borrow();
+        let replies: Vec<_> = history[&1]
+            .iter()
+            .filter(|m| m.reply_to == Some(251))
+            .collect();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].text, "Буду в 18:30");
+        drop(history);
+        card.destroy();
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn pult_attachment_progress_stays_in_its_row_and_chat() {
+    gtk::test_synced(|| {
+        let (window, ui, _) = scene_at_width("io.github.skae798.tgrust.PultUpload", 360);
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        toggle(&window);
+        ui.show_chat(1, None);
+        settle(|| ui.history_scroll.get().is_none() && ui.input.is_mapped());
+        let target = Conversation::from(1);
+        for count in [1, 2] {
+            let files = (0..count)
+                .map(|i| {
+                    crate::uploads::fixture(
+                        &format!("Макет-проекта-номер-{i}.txt"),
+                        UploadKind::File,
+                        if i == 0 { b"abcd" } else { b"abcdefgh" },
+                    )
+                })
+                .collect::<Vec<_>>();
+            ui.uploads.borrow_mut().insert(target, files);
+            ui.input.buffer().set_text("Подпись к документам");
+            ui.update_send_button();
+            let (finish, wait) = oneshot::channel();
+            let mut reporter = None;
+            ui.is_demo.set(false);
+            ui.send_message_with(|request, progress| {
+                assert_eq!(request.target, target);
+                reporter = progress;
+                async move {
+                    wait.await?;
+                    Ok(Vec::new())
+                }
+            });
+            ui.is_demo.set(true);
+            let reporter = reporter.unwrap();
+            let total = if count == 1 { 4 } else { 12 };
+            reporter.send_replace(total / 2);
+            settle(|| ui.upload_meter.is_mapped() && ui.upload_meter.fraction() == 0.5);
+            paint(&window);
+            let meter = ui.upload_meter.compute_bounds(&window).unwrap();
+            let history = ui.scroll.compute_bounds(&window).unwrap();
+            let editor = ui.input.compute_bounds(&window).unwrap();
+            assert!(
+                history.y() + history.height() <= meter.y()
+                    && meter.y() + meter.height() <= editor.y()
+            );
+            assert!(window.width() <= 360 && !ui.remove_upload.is_sensitive());
+            if count == 2 {
+                assert!(ui.upload_meter.text().unwrap().contains("2 из 2"));
+                snapshot(&window, "pult-upload");
+                ui.show_chat(7, None);
+                assert!(!ui.upload_meter.is_visible());
+                ui.show_chat(1, None);
+                settle(|| ui.upload_meter.is_mapped());
+                assert_eq!(ui.upload_meter.fraction(), 0.5);
+            }
+            reporter.send_replace(total);
+            settle(|| ui.upload_meter.fraction() == 1.);
+            assert!(ui.upload_meter.text().unwrap().contains("подтверждения"));
+            finish.send(()).unwrap();
+            settle(|| !ui.sending.get() && !ui.upload_meter.is_visible());
+            assert!(ui.remove_upload.is_sensitive());
+        }
         window.close();
     });
 }

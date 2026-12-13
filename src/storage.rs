@@ -197,7 +197,7 @@ fn check_session_directory(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
+pub(crate) fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
     let info = match fs::symlink_metadata(path) {
         Ok(info) => info,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -225,7 +225,7 @@ fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
     Ok(Some(key_file))
 }
 
-fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<()> {
+pub(crate) fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<()> {
     let directory = path.parent().context("Нет каталога настроек")?;
     check_session_directory(directory)?;
     let data = key_file.to_data();
