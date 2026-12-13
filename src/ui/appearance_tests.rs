@@ -11,8 +11,8 @@ fn paint(window: &adw::ApplicationWindow) {
     settle(|| done.get());
 }
 
-fn toggle(window: &adw::ApplicationWindow, ui: &Ui) {
-    let was = ui.split.has_css_class("tgrust-pult");
+fn toggle(window: &adw::ApplicationWindow) {
+    let was = window.has_css_class("tgrust-pult");
     let menu = super::menu_tests::menu(window, "Меню приложения (F10)").unwrap();
     menu.popup();
     let popup = menu.popover().unwrap();
@@ -24,7 +24,7 @@ fn toggle(window: &adw::ApplicationWindow, ui: &Ui) {
     assert_eq!(button.is_active(), was);
     assert!(button.grab_focus());
     assert!(button.activate());
-    settle(|| !popup.is_mapped() && ui.split.has_css_class("tgrust-pult") != was);
+    settle(|| !popup.is_mapped() && window.has_css_class("tgrust-pult") != was);
     paint(window);
 }
 
@@ -40,13 +40,13 @@ fn pult_menu_search_folders_draft_and_reply_in_demo() {
                 && !ui.root.is_transition_running()
                 && ui.history_scroll.get().is_none()
         });
-        assert!(!ui.split.has_css_class("tgrust-pult"));
+        assert!(!window.has_css_class("tgrust-pult"));
         let draft = "Проверить новый макет";
         ui.input.buffer().set_text(draft);
         assert!(ui.input.grab_focus());
         paint(&window);
         snapshot(&window, "default-wide");
-        toggle(&window, &ui);
+        toggle(&window);
         assert_eq!(ui.composer_text().as_str(), draft);
         assert!(ui.input.grab_focus());
         paint(&window);
@@ -61,7 +61,7 @@ fn pult_menu_search_folders_draft_and_reply_in_demo() {
             .enable_all()
             .build()
             .unwrap();
-        let (other, second) = build_window_sized(
+        let (other, _second) = build_window_sized(
             &app,
             Accounts::new(&app, true),
             Account::Demo(1),
@@ -69,7 +69,7 @@ fn pult_menu_search_folders_draft_and_reply_in_demo() {
             runtime,
             900,
         );
-        settle(|| second.split.has_css_class("tgrust-pult"));
+        settle(|| other.has_css_class("tgrust-pult"));
         other.close();
         window.present();
         ui.folder_picker.set_selected(1);
@@ -108,9 +108,9 @@ fn pult_menu_search_folders_draft_and_reply_in_demo() {
         settle(|| {
             ui.replies.borrow().contains_key(&Conversation::from(1)) && !ui.message_menu.is_mapped()
         });
-        toggle(&window, &ui);
+        toggle(&window);
         assert_eq!(ui.composer_text().as_str(), draft);
-        toggle(&window, &ui);
+        toggle(&window);
         assert!(ui.send.activate());
         settle(|| ui.composer_text().is_empty());
         assert_eq!(
@@ -147,7 +147,7 @@ fn pult_narrow_long_names_and_history_scroll() {
             .clone_from(&title);
         ui.render_chats();
         settle(|| ui.list.is_mapped() && ui.list.width() > 0 && !ui.root.is_transition_running());
-        toggle(&window, &ui);
+        toggle(&window);
         assert!(window.width() <= 360);
         snapshot(&window, "pult-sidebar");
         ui.split.set_show_content(true);
@@ -184,7 +184,7 @@ fn pult_narrow_long_names_and_history_scroll() {
         snapshot(&window, "pult-narrow");
         let app = window.application().unwrap();
         gtk::prelude::ActionGroupExt::activate_action(&app, "pult", None);
-        settle(|| !ui.split.has_css_class("tgrust-pult") && ui.history_scroll.get().is_none());
+        settle(|| !window.has_css_class("tgrust-pult") && ui.history_scroll.get().is_none());
         paint(&window);
         assert!(
             matches!(ui.history_position(),HistoryScroll::Message{id: current,..} if current==id),
@@ -192,7 +192,7 @@ fn pult_narrow_long_names_and_history_scroll() {
         );
         snapshot(&window, "default-narrow");
         gtk::prelude::ActionGroupExt::activate_action(&app, "pult", None);
-        settle(|| ui.split.has_css_class("tgrust-pult") && ui.history_scroll.get().is_none());
+        settle(|| window.has_css_class("tgrust-pult") && ui.history_scroll.get().is_none());
         paint(&window);
         assert!(
             matches!(ui.history_position(),HistoryScroll::Message{id: current,..} if current==id)
@@ -200,6 +200,136 @@ fn pult_narrow_long_names_and_history_scroll() {
         scroll.set_value(scroll.upper() - scroll.page_size());
         settle(|| ui.history_at_bottom());
         assert!(ui.message_bubble(480).is_some());
+        window.close();
+    });
+}
+
+fn capture_dialog(window: &adw::ApplicationWindow, name: &str) {
+    settle(|| {
+        window
+            .visible_dialog()
+            .is_some_and(|d| d.is_mapped() && d.width() > 0)
+    });
+    let dialog = window.visible_dialog().unwrap();
+    paint(window);
+    assert!(dialog.width() <= window.width());
+    snapshot(window, name);
+    dialog.close();
+    settle(|| window.visible_dialog().is_none() && dialog.root().is_none());
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn pult_context_menus_profiles_and_preferences() {
+    gtk::test_synced(|| {
+        let (window, ui, _) = scene_at_width("io.github.skae798.tgrust.PultPanels", 1050);
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
+        ui.show_chat(1, None);
+        settle(|| ui.list.is_mapped() && ui.message_bubble(83).is_some_and(|w| w.width() > 0));
+        toggle(&window);
+        let menu = super::menu_tests::menu(&window, "Меню приложения (F10)").unwrap();
+        menu.popup();
+        let popup = menu.popover().unwrap();
+        settle(|| popup.is_mapped() && popup.width() > 0);
+        assert!(find_button(&popup, "Тема «Пульт»").unwrap().grab_focus());
+        paint(&window);
+        snapshot(&popup, "pult-app-menu");
+        popup.popdown();
+        settle(|| !popup.is_mapped());
+        let row = ui.list.selected_row().unwrap();
+        ui.open_chat_menu(&row, 1, 8., 8.);
+        settle(|| ui.chat_menu.is_mapped() && ui.chat_menu.width() > 0);
+        paint(&window);
+        snapshot(&ui.chat_menu, "pult-chat-menu");
+        ui.chat_menu.popdown();
+        settle(|| !ui.chat_menu.is_mapped());
+        let bubble = ui
+            .message_bubble(83)
+            .unwrap()
+            .downcast::<gtk::Box>()
+            .unwrap();
+        ui.open_message_menu(&bubble, 1, 83, 8., 8.);
+        settle(|| ui.message_menu.is_mapped() && ui.message_menu.width() > 0);
+        paint(&window);
+        snapshot(&ui.message_menu, "pult-message-menu");
+        ui.message_menu.popdown();
+        settle(|| !ui.message_menu.is_mapped());
+        ui.open_profile(10);
+        capture_dialog(&window, "pult-profile");
+        ui.open_own_profile();
+        capture_dialog(&window, "pult-own");
+        ui.open_privacy();
+        settle(|| {
+            window
+                .visible_dialog()
+                .is_some_and(|dialog| dialog.is_mapped())
+        });
+        let dialog = window.visible_dialog().unwrap();
+        let app = window.application().unwrap();
+        gtk::prelude::ActionGroupExt::activate_action(&app, "pult", None);
+        paint(&window);
+        assert!(!window.has_css_class("tgrust-pult"));
+        assert!(dialog.is_mapped());
+        gtk::prelude::ActionGroupExt::activate_action(&app, "pult", None);
+        assert!(window.has_css_class("tgrust-pult"));
+        capture_dialog(&window, "pult-privacy");
+        ui.open_proxy();
+        capture_dialog(&window, "pult-proxy");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn pult_viewer_follows_application_while_open() {
+    gtk::test_synced(|| {
+        let (window, ui, _) = scene_at_width("io.github.skae798.tgrust.PultViewer", 360);
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
+        ui.show_chat(1, None);
+        settle(|| ui.message_bubble(84).is_some());
+        let app = window.application().unwrap();
+        let change = || gtk::prelude::ActionGroupExt::activate_action(&app, "pult", None);
+        ui.open_photo_preview(1, 84);
+        let viewer = ui.media_viewer.upgrade().unwrap();
+        settle(|| viewer.is_mapped() && viewer.width() > 0);
+        assert!(!viewer.has_css_class("tgrust-pult"));
+        let size = viewer.default_size();
+        change();
+        settle(|| viewer.has_css_class("tgrust-pult"));
+        paint(&window);
+        snapshot(&viewer, "pult-photo");
+        assert_eq!(viewer.default_size(), size);
+        change();
+        assert!(!viewer.has_css_class("tgrust-pult"));
+        viewer.close();
+        change();
+        ui.open_proxy();
+        capture_dialog(&window, "pult-narrow-proxy");
+        ui.open_profile(10);
+        capture_dialog(&window, "pult-narrow-profile");
+        ui.show_chat(5, None);
+        settle(|| ui.message_bubble(2).is_some());
+        let video = ui.messages.borrow()[&2].playback.unwrap();
+        ui.open_playback(5, 2, video);
+        let player = ui.media_viewer.upgrade().unwrap();
+        settle(|| player.is_mapped() && player.width() > 0);
+        assert!(player.has_css_class("tgrust-pult"));
+        fn playing(widget: &gtk::Widget) -> bool {
+            if widget.has_css_class("playback-controls") && widget.is_mapped() {
+                return true;
+            }
+            std::iter::successors(widget.first_child(), |w| w.next_sibling()).any(|w| playing(&w))
+        }
+        settle(|| playing(player.upcast_ref()));
+        paint(&window);
+        snapshot(&player, "pult-video");
+        player.close();
         window.close();
     });
 }

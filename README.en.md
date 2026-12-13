@@ -42,7 +42,7 @@ Maintainers can run a Windows release manually with Actions → Windows x86-64 �
 
 ## Features
 
-- **Pult theme** — open the application menu (F10) in the chat list and select **Тема «Пульт»**. Select it again to restore the default appearance. The theme covers the chat list, conversation and composer. Side bars mark the selected chat and outgoing messages, badges indicate unread chats and an outline shows keyboard focus. All account windows share the local setting. Demo mode saves its choice separately.
+- **Pult theme** — open the application menu (F10) in the chat list and select **Тема «Пульт»**. Select it again to restore the default appearance. The theme covers the chat list, conversation, composer, menus, settings, profiles and media viewer. Open windows switch together. Native file pickers keep the OS appearance. Side bars mark the selected chat and outgoing messages, badges indicate unread chats and an outline shows keyboard focus. All account windows share the local setting. Demo mode saves its choice separately.
 
 - **Message and caption actions** — `#tags` search the current chat, `@names` open profiles and `/command@bot` is inserted before the draft in the current topic. Review all text before sending. Ctrl+C and the context menu copy the selection or all visible text. Click inline code or a code block to copy it in full. On Windows, fallback system fonts cover additional characters in display names.
 - **Documents** — click a card or focus it with Tab and press Enter. Choose a new file in the system dialog. You can cancel the download. Click again to open TXT, PDF and common image files saved during this session. Use the menu to save another copy.

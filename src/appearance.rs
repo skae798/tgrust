@@ -5,12 +5,30 @@ pub fn register(app: &adw::Application, demo: bool) {
     let directory = glib::user_config_dir().join("tgrust");
     let enabled = !cfg!(test) && crate::storage::load_pult(&directory, demo);
     let action = gio::SimpleAction::new_stateful("pult", None, &enabled.to_variant());
+    // Dialogs share their parent's widget tree. Media viewers are independent
+    // application windows and must pick up the same state before first paint.
+    app.connect_window_added(glib::clone!(
+        #[strong]
+        action,
+        move |_, window| {
+            if action.state().and_then(|value| value.get::<bool>()) == Some(true) {
+                window.add_css_class("tgrust-pult");
+            }
+        }
+    ));
     action.connect_activate(glib::clone!(
         #[weak]
         app,
         move |action, _| {
             let enabled = action.state().and_then(|v| v.get::<bool>()) != Some(true);
             action.set_state(&enabled.to_variant());
+            for window in app.windows() {
+                if enabled {
+                    window.add_css_class("tgrust-pult");
+                } else {
+                    window.remove_css_class("tgrust-pult");
+                }
+            }
             if !cfg!(test)
                 && crate::storage::save_pult(&directory, demo, enabled).is_err()
                 && let Some(toasts) = app
@@ -28,24 +46,18 @@ pub fn register(app: &adw::Application, demo: bool) {
     app.add_action(&action);
 }
 
-pub fn menu_button(split: &adw::NavigationSplitView) -> gtk::ToggleButton {
+pub fn menu_button() -> gtk::ToggleButton {
     let button = gtk::ToggleButton::builder().css_classes(["flat"]).build();
     let title = "Тема «Пульт»";
     crate::action_menu::set_button(button.upcast_ref(), title, "preferences-color-symbolic");
-    button.connect_toggled(glib::clone!(
-        #[weak]
-        split,
-        move |button| {
-            let icon = if button.is_active() {
-                split.add_css_class("tgrust-pult");
-                "object-select-symbolic"
-            } else {
-                split.remove_css_class("tgrust-pult");
-                "preferences-color-symbolic"
-            };
-            crate::action_menu::set_button(button.upcast_ref(), title, icon);
-        }
-    ));
+    button.connect_toggled(move |button| {
+        let icon = if button.is_active() {
+            "object-select-symbolic"
+        } else {
+            "preferences-color-symbolic"
+        };
+        crate::action_menu::set_button(button.upcast_ref(), title, icon);
+    });
     button.set_action_name(Some("app.pult"));
     button
 }

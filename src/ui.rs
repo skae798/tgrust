@@ -493,7 +493,7 @@ fn build_window_sized(
     let proxy_button = crate::action_menu::button("Прокси", "network-wired-symbolic");
     menu_body.append(&proxy_button);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let appearance = crate::appearance::menu_button(&split);
+    let appearance = crate::appearance::menu_button();
     menu_body.append(&appearance);
     let updates_button =
         crate::action_menu::button("Обновления клиента", "software-update-available-symbolic");
@@ -2651,6 +2651,7 @@ impl Ui {
         menu.append(&read);
         self.restore_chat_focus.set(false);
         self.menu_chat.set(Some(id));
+        menu.add_css_class("action-list");
         self.chat_menu.set_child(Some(&menu));
         self.chat_menu
             .set_pointing_to(Some(&gtk::gdk::Rectangle::new(
@@ -9263,6 +9264,7 @@ impl Ui {
             cfg!(windows),
         );
         let content = gtk::Overlay::new();
+        content.add_css_class("media-stage");
         content.add_overlay(&picture);
         toolbar.set_content(Some(&content));
         viewer.set_default_size(width.max(header_width), height + header_height);

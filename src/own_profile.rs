@@ -81,6 +81,7 @@ pub fn open(window: &adw::ApplicationWindow, context: ProfileContext) -> adw::Di
         .label("Изменить фото")
         .valign(gtk::Align::Center)
         .build();
+    photo.add_css_class("profile-identity");
     photo.append(&avatar);
     photo.append(&photo_button);
     content.append(&photo);

@@ -1,4 +1,4 @@
-/* Scoped to the split view. Login, standalone viewers and other apps keep their theme. */
+/* Only windows registered with this tgrust application opt into the palette. */
 .tgrust-pult {
   --window-bg-color: #11151a;
   --window-fg-color: #eef1f4;
@@ -18,6 +18,14 @@
   --accent-bg-color: #efaa4d;
   --accent-fg-color: #19140e;
   --destructive-color: #ff9389;
+  --error-color: #ff9389;
+  --success-color: #89deae;
+  --warning-color: #ffd080;
+  --dialog-bg-color: #161c22;
+  --dialog-fg-color: #edf0f4;
+  --headerbar-border-color: #39434e;
+  --border-color: #39434e;
+  --outline-color: #ffd697;
   --pult-edge: #39434e;
   --pult-muted: #b7c1cc;
   background: var(--window-bg-color);
@@ -42,8 +50,6 @@
   background: var(--headerbar-bg-color);
   color: var(--headerbar-fg-color);
   box-shadow: inset 0 -1px var(--pult-edge);
-}
-.tgrust-pult .chat-sidebar headerbar, .tgrust-pult .conversation-header {
   background-image: repeating-linear-gradient(120deg, var(--accent-bg-color) 0 4px, transparent 4px 7px),
                     linear-gradient(to right, var(--accent-bg-color), var(--accent-bg-color));
   background-size: 23px 5px, 45px 2px;
@@ -127,3 +133,108 @@
   outline: 2px solid #fff4d9;
   outline-offset: -3px;
 }
+
+/* Popovers keep their own silhouette. The message menu has two floating parts. */
+.tgrust-pult popover:not(.message-popover) > contents,
+.tgrust-pult .action-sheet, .tgrust-pult .reaction-island {
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 1px #526070, 0 3px 10px alpha(black, 0.35);
+}
+.tgrust-pult .reaction-island { border-radius: 18px; }
+.tgrust-pult .reaction-island.expanded { border-radius: 10px; }
+.tgrust-pult popover arrow { background: var(--popover-bg-color); }
+.tgrust-pult .action-list > button, .tgrust-pult popover modelbutton {
+  border-radius: 4px;
+  font-weight: 500;
+}
+.tgrust-pult .action-list > button:not(.destructive-action) image { color: var(--accent-color); }
+.tgrust-pult .action-list > button:hover, .tgrust-pult popover modelbutton:hover,
+.tgrust-pult .action-list > button:checked {
+  background: #38332b;
+  box-shadow: inset 3px 0 var(--accent-bg-color);
+}
+.tgrust-pult .action-list > button.destructive-action { color: var(--destructive-color); }
+.tgrust-pult .action-list > button.destructive-action:hover {
+  background: #48272b;
+  box-shadow: inset 3px 0 var(--destructive-color);
+}
+.tgrust-pult .action-list > separator { background: #465360; }
+.tgrust-pult .reaction-island button:checked { box-shadow: inset 0 0 0 2px var(--accent-color); }
+
+/* Libadwaita preferences, profile cards and editable rows. */
+.tgrust-pult dialog toolbarview {
+  background-color: var(--dialog-bg-color);
+  color: var(--dialog-fg-color);
+}
+.tgrust-pult dialog .boxed-list, .tgrust-pult .profile-identity {
+  background: var(--card-bg-color);
+  color: var(--card-fg-color);
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px var(--pult-edge);
+}
+.tgrust-pult .profile-identity {
+  padding: 12px;
+  box-shadow: inset 3px 0 var(--accent-bg-color), inset 0 0 0 1px #5f5140;
+}
+.tgrust-pult dialog preferencesgroup .heading,
+.tgrust-pult .profile-identity .title-2 { color: var(--accent-color); }
+.tgrust-pult dialog .subtitle, .tgrust-pult dialog .description {
+  color: var(--pult-muted);
+  opacity: 1;
+}
+.tgrust-pult dialog button:not(.circular), .tgrust-pult dialog entry,
+.tgrust-pult dialog textview { border-radius: 5px; }
+.tgrust-pult dialog entry, .tgrust-pult dialog textview, .tgrust-pult dialog textview text {
+  background-color: var(--view-bg-color);
+  color: var(--view-fg-color);
+  caret-color: var(--accent-color);
+}
+.tgrust-pult dialog .boxed-list > row:hover { background-color: #29323c; }
+.tgrust-pult dialog .boxed-list > row:focus-within, .tgrust-pult dialog entry:focus-within,
+.tgrust-pult dialog textview:focus-within {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+.tgrust-pult switch:checked, .tgrust-pult check:checked,
+.tgrust-pult progressbar progress, .tgrust-pult scale highlight {
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.tgrust-pult switch:checked slider { background-color: #201d18; }
+.tgrust-pult dialog button.suggested-action {
+  background-color: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.tgrust-pult dialog button.suggested-action:hover { background-color: #ffca80; }
+.tgrust-pult dialog button.suggested-action:disabled {
+  opacity: 1;
+  background: #323b45;
+  color: #a3afba;
+}
+.tgrust-pult dialog button.flat.destructive-action { color: var(--destructive-color); }
+.tgrust-pult dialog .boxed-list > row:disabled .subtitle { color: #d9e1ea; }
+.tgrust-pult popover modelbutton:focus-visible, .tgrust-pult .action-list > button:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
+/* Keep the stage opaque and leave photos and video frames untouched. */
+.tgrust-pult.media-viewer, .tgrust-pult .media-stage {
+  background: #0c0f13;
+  color: var(--view-fg-color);
+}
+.tgrust-pult.media-viewer headerbar button:hover { background: #35404b; }
+.tgrust-pult.media-viewer .bottom-bar {
+  background: var(--headerbar-bg-color);
+  box-shadow: inset 0 1px var(--pult-edge);
+}
+.tgrust-pult .playback-controls > label {
+  font-family: "Consolas", "DejaVu Sans Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--pult-muted);
+}
+.tgrust-pult .playback-controls > button { color: var(--accent-color); }
+.tgrust-pult .playback-controls scale trough { background: #515e6a; }
+.tgrust-pult .playback-controls scale slider { background: #ffd595; }
