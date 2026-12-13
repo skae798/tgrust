@@ -70,6 +70,9 @@ pub fn chats() -> Vec<Chat> {
         last_activity: now() - id,
         title: title.to_owned(),
         preview: preview.to_owned(),
+        preview_outgoing: history(id)
+            .last()
+            .is_some_and(|m| m.outgoing && m.self_authored),
         preview_sender: matches!(id, 1 | 6 | SLOW_MODE_GROUP | MODERATION_GROUP | FORUM_CHAT)
             .then(|| "Анна".to_owned()),
         preview_image: history(id).last().and_then(|message| {

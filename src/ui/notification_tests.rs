@@ -99,6 +99,8 @@ fn forum_notification_identity_and_foreground_checks_keep_other_topics_separate(
         assert_ne!(ui.notification_id(first), ui.notification_id(second));
         assert_eq!(ui.notification_id(1.into()), "account-demo-0-chat-1");
         let notice = IncomingMessage {
+            #[cfg(windows)]
+            content: Default::default(),
             chat: demo::FORUM_CHAT,
             topic: None,
             origin_channel: None,

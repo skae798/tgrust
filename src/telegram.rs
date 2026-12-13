@@ -528,7 +528,7 @@ impl Telegram {
                         let _ = self.join_request_changes.send(chat);
                     }
                     if let Update::NewMessage(message) = &update
-                        && let Some(notification) = notification_for(message, started)
+                        && let Some(notification) = notification_for(&self, message, started)
                     {
                         let _ = incoming.try_send(notification);
                     }
@@ -881,6 +881,13 @@ impl Telegram {
                         redact_spoilers(&text, &message_styles(message)).into_owned()
                     })
                     .unwrap_or_default(),
+                preview_outgoing: last.is_some_and(|m| {
+                    m.id() == raw.top_message
+                        && m.outgoing()
+                        && m.action().is_none()
+                        && message_chat_author(m).is_none()
+                        && authored_by_account(m, None, profile)
+                }),
                 preview_sender: if group {
                     last.filter(|message| message.action().is_none())
                         .and_then(|message| {
@@ -1929,6 +1936,14 @@ impl Telegram {
     }
 
     async fn default_mute_until(&self, kind: ChatKind) -> Result<i32> {
+        Ok(self
+            .default_notifications(kind)
+            .await?
+            .mute_until
+            .unwrap_or_default())
+    }
+
+    async fn default_notifications(&self, kind: ChatKind) -> Result<types::PeerNotifySettings> {
         let peer = match notification_category(kind) {
             ChatKind::Group => enums::InputNotifyPeer::InputNotifyChats,
             ChatKind::Broadcast => enums::InputNotifyPeer::InputNotifyBroadcasts,
@@ -1938,7 +1953,7 @@ impl Telegram {
             .client
             .invoke(&grammers_client::tl::functions::account::GetNotifySettings { peer })
             .await?;
-        Ok(settings.mute_until.unwrap_or_default())
+        Ok(settings)
     }
 
     pub async fn set_muted(&self, chat: i64, muted: bool) -> Result<()> {
@@ -2310,6 +2325,7 @@ impl Telegram {
                     }
                     .to_owned(),
                     preview: String::new(),
+                    preview_outgoing: false,
                     preview_sender: None,
                     preview_image: None,
                     group: matches!(peer, Peer::Group(_) | Peer::Community(_)),
@@ -4420,14 +4436,7 @@ fn message_view(
             .filter(|id| id.kind() == PeerKind::User)
             .and_then(PeerId::bot_api_dialog_id),
         sender_avatar: author.and_then(|author| author.avatar),
-        self_authored: chat_author.is_none()
-            && (matches!(message.sender(), Some(Peer::User(user)) if user.is_self())
-                || message.sender_id().is_some_and(|id| {
-                    id == PeerId::self_user()
-                        || Some(id) == self_id
-                        || profile.is_some_and(|own| own.id() == id)
-                })
-                || (outgoing && !message.post() && message.sender_id().is_none())),
+        self_authored: chat_author.is_none() && authored_by_account(message, self_id, profile),
         timestamp: message.date().as_second(),
         text: if attachment.is_some() || poll.is_some() || sticker.is_some() {
             message.text().to_owned()
@@ -5000,6 +5009,20 @@ fn thumbnail(media: &Media) -> Option<AttachmentThumbnail> {
 
 fn quote_preview(text: &str, entities: &[enums::MessageEntity]) -> String {
     redact_spoilers(text, &incoming_styles(text, entities)).into_owned()
+}
+
+fn authored_by_account(
+    message: &TelegramMessage,
+    self_id: Option<PeerId>,
+    profile: Option<&Peer>,
+) -> bool {
+    matches!(message.sender(), Some(Peer::User(user)) if user.is_self())
+        || message.sender_id().is_some_and(|id| {
+            id == PeerId::self_user()
+                || Some(id) == self_id
+                || profile.is_some_and(|own| own.id() == id)
+        })
+        || (message.outgoing() && !message.post() && message.sender_id().is_none())
 }
 
 fn message_styles(message: &TelegramMessage) -> Vec<TextSpan> {

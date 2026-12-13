@@ -150,6 +150,31 @@ fn pult_narrow_long_names_and_history_scroll() {
         toggle(&window);
         assert!(window.width() <= 360);
         snapshot(&window, "pult-sidebar");
+        {
+            let mut chats = ui.chats.borrow_mut();
+            for c in chats.iter_mut().filter(|c| matches!(c.id, 1 | 5)) {
+                c.preview_outgoing = true;
+                c.last_message_id = 90;
+                c.read_outbox_max_id = if c.id == 1 { 90 } else { 89 };
+                c.preview_sender = None;
+                c.preview = "Увидимся завтра!".into();
+                c.unread = 0;
+            }
+        }
+        ui.render_chats();
+        paint(&window);
+        let marks = super::menu_tests::widgets(&ui.list);
+        for (name, expected) in [("chat-receipt-1", "✓✓"), ("chat-receipt-5", "✓")] {
+            let mark = marks
+                .iter()
+                .find(|w| w.widget_name() == name)
+                .unwrap()
+                .downcast_ref::<gtk::Label>()
+                .unwrap();
+            assert_eq!(mark.text(), expected);
+            assert!(mark.is_mapped() && mark.width() > 0);
+        }
+        snapshot(&window, "pult-receipts");
         ui.split.set_show_content(true);
         ui.title.set_title(&title);
         settle(|| {
@@ -355,14 +380,28 @@ fn pult_alerts_and_poll_cards() {
         ui.accounts.alerts.preferences(&window);
         paint(&window);
         snapshot(&window, "pult-audio");
-        let (card, _, _) =
-            crate::alerts::banner("Длинное название группы для проверки · Демо", true);
+        let content = crate::model::NoticeContent {
+            sender: "Анна Соколова".into(),
+            avatar: None,
+            preview: "Готово! Встречаемся в 18:30 у входа в парк 🌿".into(),
+        };
+        let (card, _, _, _) = crate::alerts::banner("Дизайн-команда · Демо", &content, true, true);
         card.set_visible(true);
         settle(|| card.is_mapped() && card.width() > 0);
         paint(&window);
         snapshot(&card, "pult-notice");
         assert!(card.width() <= 360);
         card.destroy();
+        let (private, _, _, avatar) =
+            crate::alerts::banner("Дизайн-команда · Демо", &content, false, true);
+        assert_eq!(avatar.text().as_deref(), Some(content.sender.as_str()));
+        let labels: Vec<_> = super::menu_tests::widgets(&private)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok().map(|l| l.text()))
+            .collect();
+        assert!(labels.iter().any(|l| l == "Новое сообщение"));
+        assert!(!labels.iter().any(|l| l.contains("Встречаемся")));
+        private.destroy();
         window.close();
     });
 }

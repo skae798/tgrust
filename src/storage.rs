@@ -238,7 +238,7 @@ fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<
 }
 
 #[cfg(windows)]
-pub fn load_alerts() -> (bool, u8) {
+pub fn load_alerts() -> (bool, u8, bool) {
     let path = gtk::glib::user_config_dir().join("tgrust/notifications.conf");
     let settings = read_private_settings(&path)
         .ok()
@@ -250,15 +250,17 @@ pub fn load_alerts() -> (bool, u8) {
             .integer("Alerts", "Volume")
             .unwrap_or(45)
             .clamp(0, 100) as u8,
+        settings.boolean("Alerts", "Preview").unwrap_or(true),
     )
 }
 
 #[cfg(windows)]
-pub fn save_alerts((enabled, volume): (bool, u8)) -> Result<()> {
+pub fn save_alerts((enabled, volume, preview): (bool, u8, bool)) -> Result<()> {
     let dir = gtk::glib::user_config_dir().join("tgrust");
     crate::platform::private_directory(&dir)?;
     let settings = gtk::glib::KeyFile::new();
     settings.set_boolean("Alerts", "Enabled", enabled);
+    settings.set_boolean("Alerts", "Preview", preview);
     settings.set_integer("Alerts", "Volume", volume.into());
     write_private_settings(&dir.join("notifications.conf"), &settings)
 }

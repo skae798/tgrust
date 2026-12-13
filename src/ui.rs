@@ -2195,7 +2195,7 @@ impl Ui {
             && (!self.split.is_collapsed() || self.split.shows_content())
     }
 
-    fn notify_message(&self, message: &IncomingMessage) {
+    fn notify_message(self: &Rc<Self>, message: &IncomingMessage) {
         let target = self.notification_target(message);
         let muted = |id| {
             self.muting_chats.borrow().contains(&id)
@@ -2243,12 +2243,21 @@ impl Ui {
         drop(notified);
         #[cfg(windows)]
         if let Some(window) = self.window.upgrade() {
-            self.accounts.alerts.notify(
+            let context = if message.content.sender == message.title {
+                self.accounts.display_name(&self.account)
+            } else {
+                title
+            };
+            if let Some(avatar) = self.accounts.alerts.notify(
                 &window,
                 self.notification_id(target),
-                &title,
+                &context,
                 (target.chat, target.topic.unwrap_or(0)),
-            );
+                &message.content,
+            ) && let Some(photo) = message.content.avatar
+            {
+                self.load_avatar(&avatar, ChatImage::Avatar(photo));
+            }
         }
         #[cfg(not(windows))]
         app.send_notification(Some(&self.notification_id(target)), &notification);
@@ -2553,6 +2562,12 @@ impl Ui {
             let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             title.set_hexpand(true);
             title_line.append(&title);
+            if let Some(read) = chat.preview_receipt() {
+                let mark = label("", "receipt");
+                mark.set_widget_name(&format!("chat-receipt-{}", chat.id));
+                Self::set_receipt(&mark, read);
+                title_line.append(&mark);
+            }
             if folder
                 .as_ref()
                 .map_or(chat.pinned, |folder| folder.pinned.contains(&chat.id))
@@ -4766,6 +4781,7 @@ impl Ui {
                         });
                         view.preview_sender = last.map(|message| message.sender.clone());
                         view.preview_image = last.and_then(|message| message.preview_image(chat));
+                        view.preview_outgoing = last.is_some_and(|m| m.outgoing && m.self_authored);
                         view.last_message_id = last.map_or(0, |message| message.id);
                     }
                     drop(histories);
@@ -8640,6 +8656,7 @@ impl Ui {
                 .unwrap_or_else(|| "Вложение".into());
             chat.last_activity = last.timestamp;
             chat.last_message_id = last.id;
+            chat.preview_outgoing = last.outgoing && last.self_authored;
             chat.preview_sender = chat.group.then(|| {
                 last.displayed_sender(self.own_name.borrow().as_deref())
                     .to_owned()
@@ -8945,6 +8962,8 @@ impl Ui {
                 chat.preview = last
                     .map(|message| message.preview_text().into_owned())
                     .unwrap_or_default();
+                chat.last_message_id = last.map_or(0, |m| m.id);
+                chat.preview_outgoing = last.is_some_and(|m| m.outgoing && m.self_authored);
                 chat.preview_sender = last.filter(|_| chat.group).map(|message| {
                     message
                         .displayed_sender(self.own_name.borrow().as_deref())

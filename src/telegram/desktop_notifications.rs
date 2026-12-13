@@ -51,6 +51,7 @@ pub(crate) struct NotificationFilter {
 }
 
 pub(super) fn notification_for(
+    _telegram: &Telegram,
     message: &TelegramMessage,
     started: SystemTime,
 ) -> Option<PendingNotification> {
@@ -82,13 +83,50 @@ pub(super) fn notification_for(
         Peer::Channel(channel) => Some(ChannelHint::from_channel(&channel.raw)),
         _ => None,
     };
-    candidate(
+    let pending = candidate(
         raw,
         message.peer_id().bot_api_dialog_id()?,
         peer.name().unwrap_or("Telegram"),
         chat_kind(peer),
         channel,
-    )
+    )?;
+    #[cfg(windows)]
+    let pending = {
+        let mut pending = pending;
+        let author = _telegram.message_author(message, None);
+        let content = &mut pending.message.content;
+        if let Some(author) = author {
+            content.sender = author.name;
+            content.avatar = author.avatar;
+        } else {
+            content.sender = pending.message.title.clone();
+            content.avatar = super::peer_avatar(peer);
+        }
+        if !raw.noforwards {
+            content.preview = notice_preview(
+                message.text(),
+                &super::message_styles(message),
+                raw.media.is_some(),
+            );
+        }
+        pending
+    };
+    Some(pending)
+}
+
+#[cfg(windows)]
+fn notice_preview(text: &str, spans: &[crate::model::TextSpan], media: bool) -> String {
+    let safe = crate::model::redact_spoilers(text, spans);
+    let line = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() && media {
+        return "Вложение".into();
+    }
+    let mut chars = line.chars();
+    let mut preview: String = chars.by_ref().take(160).collect();
+    if chars.next().is_some() {
+        preview.push('…')
+    }
+    preview
 }
 
 fn candidate(
@@ -129,6 +167,8 @@ fn candidate(
     }
     Some(PendingNotification {
         message: IncomingMessage {
+            #[cfg(windows)]
+            content: Default::default(),
             chat,
             topic: super::forum_topics::reply_topic(raw.reply_to.as_ref()).or_else(|| {
                 channel
@@ -260,7 +300,7 @@ impl Telegram {
         kind: ChatKind,
         discussion_root: Option<(i64, i32)>,
         topic: Option<i32>,
-    ) -> Result<bool> {
+    ) -> Result<(bool, bool)> {
         use grammers_client::tl::functions::account::GetNotifySettings;
 
         let peer: enums::InputPeer = match self.notification_peer(chat).await {
@@ -281,7 +321,7 @@ impl Telegram {
                 .into()
             }
         };
-        let mute_until = resolve_mute_until(
+        let (mute_until, preview) = resolve_settings(
             topic,
             |topic| {
                 let peer = peer.clone();
@@ -294,34 +334,54 @@ impl Telegram {
                     };
                     let enums::PeerNotifySettings::Settings(settings) =
                         self.client.invoke(&GetNotifySettings { peer }).await?;
-                    Ok(settings.mute_until)
+                    Ok((
+                        settings.mute_until,
+                        if cfg!(windows) {
+                            settings.show_previews
+                        } else {
+                            Some(false)
+                        },
+                    ))
                 }
             },
-            || self.default_mute_until(kind),
+            || async {
+                let defaults = self.default_notifications(kind).await?;
+                Ok((
+                    defaults.mute_until.unwrap_or_default(),
+                    defaults.show_previews.unwrap_or(true),
+                ))
+            },
         )
         .await?;
-        Ok(!is_muted(mute_until, SystemTime::now()))
+        Ok((!is_muted(mute_until, SystemTime::now()), preview))
     }
 }
 
-async fn resolve_mute_until<Lookup, Default>(
+// Topic and chat overrides inherit independently for sound/mute and text.
+async fn resolve_settings<Lookup, Default>(
     topic: Option<i32>,
     mut lookup: impl FnMut(Option<i32>) -> Lookup,
     default: impl FnOnce() -> Default,
-) -> Result<i32>
+) -> Result<(i32, bool)>
 where
-    Lookup: Future<Output = Result<Option<i32>>>,
-    Default: Future<Output = Result<i32>>,
+    Lookup: Future<Output = Result<(Option<i32>, Option<bool>)>>,
+    Default: Future<Output = Result<(i32, bool)>>,
 {
-    if let Some(topic) = topic
-        && let Some(until) = lookup(Some(topic)).await?
-    {
-        return Ok(until);
+    let (mut until, mut preview) = if topic.is_some() {
+        lookup(topic).await?
+    } else {
+        (None, None)
+    };
+    if until.is_none() || preview.is_none() {
+        let parent = lookup(None).await?;
+        until = until.or(parent.0);
+        preview = preview.or(parent.1);
     }
-    match lookup(None).await? {
-        Some(until) => Ok(until),
-        None => default().await,
+    if let (Some(until), Some(preview)) = (until, preview) {
+        return Ok((until, preview));
     }
+    let fallback = default().await?;
+    Ok((until.unwrap_or(fallback.0), preview.unwrap_or(fallback.1)))
 }
 
 impl NotificationFilter {
@@ -335,7 +395,7 @@ impl NotificationFilter {
     where
         Audience: Future<Output = Result<ChannelAudience>>,
         Fetch: Future<Output = Result<Option<enums::Message>>>,
-        Enabled: Future<Output = Result<bool>>,
+        Enabled: Future<Output = Result<(bool, bool)>>,
     {
         let mut message = pending.message;
         if let Some(hint) = pending.channel
@@ -406,15 +466,24 @@ impl NotificationFilter {
                 }
             }
             if let Some(source) = source {
-                if !enabled(source, ChatKind::Broadcast, source_context, None).await? {
+                let (allowed, _preview) =
+                    enabled(source, ChatKind::Broadcast, source_context, None).await?;
+                #[cfg(windows)]
+                if !_preview {
+                    message.content.preview.clear();
+                }
+                if !allowed {
                     return Ok(None);
                 }
                 message.origin_channel = Some(source);
             }
         }
-        Ok(enabled(message.chat, message.kind, None, message.topic)
-            .await?
-            .then_some(message))
+        let (allowed, _preview) = enabled(message.chat, message.kind, None, message.topic).await?;
+        #[cfg(windows)]
+        if !_preview {
+            message.content.preview.clear();
+        }
+        Ok(allowed.then_some(message))
     }
 }
 
@@ -432,6 +501,54 @@ mod tests {
     const GROUP: i64 = -1000000000140;
     const SOURCE: i64 = -1000000000120;
     const ROOT: i32 = 18;
+
+    #[tokio::test]
+    async fn topic_preview_inherits_independently_from_mute() {
+        let settings = resolve_settings(
+            Some(18),
+            |scope| async move {
+                Ok(if scope.is_some() {
+                    (Some(0), None)
+                } else {
+                    (Some(i32::MAX), Some(false))
+                })
+            },
+            || async { panic!("unneeded default") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(settings, (0, false));
+        let settings = resolve_settings(
+            None,
+            |_| async { Ok((Some(0), None)) },
+            || async { Ok((123, false)) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(settings, (0, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_redacts_before_truncation() {
+        use crate::model::{TextSpan, TextStyle};
+        let text = "🌿 Привет  секрет\nмир";
+        let start = text.find("секрет").unwrap();
+        let spans = [TextSpan {
+            range: start..start + "секрет".len(),
+            style: TextStyle::Spoiler,
+        }];
+        let preview = notice_preview(text, &spans, false);
+        assert!(!preview.contains("секрет") && !preview.contains('\n'));
+        assert!(preview.starts_with("🌿 Привет") && preview.ends_with("мир"));
+        assert_eq!(notice_preview("", &[], true), "Вложение");
+        assert_eq!(
+            notice_preview(&"🦊".repeat(200), &[], false)
+                .chars()
+                .count(),
+            161
+        );
+    }
 
     #[tokio::test]
     async fn topic_mute_overrides_parent_and_missing_values_inherit_lazily() {
@@ -459,27 +576,30 @@ mod tests {
         ] {
             let calls = RefCell::new(Vec::new());
             let used_default = Cell::new(false);
-            let until = resolve_mute_until(
+            let until = resolve_settings(
                 topic,
                 |scope| {
                     calls.borrow_mut().push(scope);
-                    std::future::ready(Ok(if scope.is_some() { specific } else { parent }))
+                    std::future::ready(Ok((
+                        if scope.is_some() { specific } else { parent },
+                        Some(true),
+                    )))
                 },
                 || {
                     used_default.set(true);
-                    std::future::ready(Ok(default))
+                    std::future::ready(Ok((default, true)))
                 },
             )
             .await
             .unwrap();
-            assert_eq!(until, expected);
+            assert_eq!(until.0, expected);
             assert_eq!(*calls.borrow(), scopes);
             assert_eq!(
                 used_default.get(),
                 parent.is_none() && (topic.is_none() || specific.is_none())
             );
         }
-        let failure = resolve_mute_until(
+        let failure = resolve_settings(
             Some(100),
             |scope| async move {
                 assert_eq!(scope, Some(100));
@@ -540,7 +660,7 @@ mod tests {
                     assert_eq!(chat, GROUP);
                     assert!(root.is_none());
                     assert_eq!(topic, Some(crate::model::GENERAL_TOPIC));
-                    Ok(true)
+                    Ok((true, true))
                 },
             )
             .await
@@ -673,7 +793,7 @@ mod tests {
                     assert_eq!(chat, SOURCE);
                     assert!(kind == ChatKind::Broadcast);
                     assert_eq!(root, Some((GROUP, ROOT)));
-                    Ok(false)
+                    Ok((false, true))
                 },
             )
             .await
@@ -712,7 +832,7 @@ mod tests {
                             || (chat == SOURCE && kind == ChatKind::Broadcast)
                     );
                     assert_eq!(context, None);
-                    Ok(true)
+                    Ok((true, true))
                 },
             )
             .await
@@ -752,7 +872,7 @@ mod tests {
                             .into(),
                         ))
                     },
-                    |chat, _, _, _| async move { Ok(chat != SOURCE) },
+                    |chat, _, _, _| async move { Ok((chat != SOURCE, true)) },
                 )
                 .await
                 .unwrap();
@@ -776,7 +896,7 @@ mod tests {
                         fetches += 1;
                         async { Ok(Some(automatic_post().into())) }
                     },
-                    |chat, _, _, _| async move { Ok(muted != Some(chat)) },
+                    |chat, _, _, _| async move { Ok((muted != Some(chat), true)) },
                 )
                 .await
                 .unwrap();
@@ -822,7 +942,7 @@ mod tests {
                     assert_eq!(chat, GROUP);
                     assert!(kind == ChatKind::Group);
                     assert_eq!(context, None);
-                    Ok(true)
+                    Ok((true, true))
                 },
             )
             .await

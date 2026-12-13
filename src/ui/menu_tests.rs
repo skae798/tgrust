@@ -10,7 +10,7 @@ fn settle(mut ready: impl FnMut() -> bool) {
     assert!(ready(), "Menu did not settle");
 }
 
-fn widgets(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
+pub(super) fn widgets(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
     fn visit(widget: &gtk::Widget, result: &mut Vec<gtk::Widget>) {
         result.push(widget.clone());
         let mut child = widget.first_child();

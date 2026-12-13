@@ -30,6 +30,7 @@ pub struct Chat {
     pub last_activity: i64,
     pub title: String,
     pub preview: String,
+    pub preview_outgoing: bool,
     pub preview_sender: Option<String>,
     pub preview_image: Option<ChatImage>,
     pub group: bool,
@@ -109,6 +110,7 @@ impl Contact {
                 self.name.clone()
             },
             preview: String::new(),
+            preview_outgoing: false,
             preview_sender: None,
             preview_image: None,
             group: false,
@@ -138,6 +140,15 @@ pub struct ReadRequest {
 }
 
 impl Chat {
+    pub fn preview_receipt(&self) -> Option<bool> {
+        (self.preview_outgoing
+            && self.last_message_id > 0
+            && !self.saved_messages
+            && !self.broadcast
+            && !self.forum)
+            .then_some(self.last_message_id <= self.read_outbox_max_id)
+    }
+
     pub fn poll_options(&self) -> PollCreateOptions {
         PollCreateOptions {
             open_answers: !self.broadcast,
@@ -1265,6 +1276,7 @@ impl NewChatDraft {
             last_activity: date,
             title: self.info.title.clone(),
             preview: String::new(),
+            preview_outgoing: false,
             preview_sender: None,
             preview_image: None,
             group: self.kind != NewChatKind::Channel,
@@ -3397,7 +3409,17 @@ impl HistoryCache {
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+pub struct NoticeContent {
+    pub sender: String,
+    pub avatar: Option<Avatar>,
+    pub preview: String,
+}
+
 pub struct IncomingMessage {
+    #[cfg(windows)]
+    pub content: NoticeContent,
     pub chat: i64,
     pub topic: Option<i32>,
     pub origin_channel: Option<i64>,
@@ -3969,6 +3991,28 @@ mod tests {
     }
 
     #[test]
+    fn chat_receipts_require_own_last_message_and_supported_chat() {
+        let mut chat = crate::demo::chats().remove(0);
+        chat.last_message_id = 42;
+        chat.read_outbox_max_id = 41;
+        chat.preview_outgoing = true;
+        assert_eq!(chat.preview_receipt(), Some(false));
+        chat.read_outbox_max_id = 42;
+        assert_eq!(chat.preview_receipt(), Some(true));
+        chat.preview_outgoing = false;
+        assert_eq!(chat.preview_receipt(), None);
+        chat.preview_outgoing = true;
+        chat.forum = true;
+        assert_eq!(chat.preview_receipt(), None);
+        chat.forum = false;
+        chat.broadcast = true;
+        assert_eq!(chat.preview_receipt(), None);
+        chat.broadcast = false;
+        chat.saved_messages = true;
+        assert_eq!(chat.preview_receipt(), None);
+    }
+
+    #[test]
     fn manual_unread_mark_filters_as_unread_without_faking_a_message_count() {
         let mut chat = crate::demo::chats().remove(0);
         chat.unread = 0;
@@ -4165,6 +4209,7 @@ mod tests {
             last_activity: 0,
             title: "Тест".into(),
             preview: String::new(),
+            preview_outgoing: false,
             preview_sender: None,
             preview_image: None,
             group: true,

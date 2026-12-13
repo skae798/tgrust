@@ -46,7 +46,7 @@ pub struct Alerts {
     counts: RefCell<HashMap<Account, HashMap<i64, u32>>>,
     badges: RefCell<HashMap<Account, Badge>>,
     popup: RefCell<Option<(String, gtk::Window)>>,
-    settings: Cell<(bool, u8)>,
+    settings: Cell<(bool, u8, bool)>,
     last: Cell<Option<Instant>>,
 }
 
@@ -54,7 +54,7 @@ impl Alerts {
     pub fn new(demo: bool) -> Rc<Self> {
         let demo = demo || cfg!(test);
         let settings = if demo {
-            (true, 45)
+            (true, 45, true)
         } else {
             crate::storage::load_alerts()
         };
@@ -140,13 +140,15 @@ impl Alerts {
         id: String,
         title: &str,
         target: (i64, i32),
-    ) {
-        let (enabled, volume) = self.settings.get();
+        content: &crate::model::NoticeContent,
+    ) -> Option<adw::Avatar> {
+        let (enabled, volume, preview) = self.settings.get();
         if self.demo || !enabled || unsafe { tgrust_can_notify() } == 0 {
-            return;
+            return None;
         }
         self.dismiss();
-        let (popup, open, close) = banner(title, parent.has_css_class("tgrust-pult"));
+        let (popup, open, close, avatar) =
+            banner(title, content, preview, parent.has_css_class("tgrust-pult"));
         let weak = Rc::downgrade(self);
         close.connect_clicked(move |_| {
             if let Some(alerts) = weak.upgrade() {
@@ -209,10 +211,11 @@ impl Alerts {
             self.last.set(Some(Instant::now()));
             play(volume);
         }
+        Some(avatar)
     }
 
     pub fn preferences(self: &Rc<Self>, parent: &adw::ApplicationWindow) {
-        let (enabled, volume) = self.settings.get();
+        let (enabled, volume, show_preview) = self.settings.get();
         let dialog = adw::Dialog::builder()
             .title("Уведомления и звук")
             .content_width(360)
@@ -231,6 +234,16 @@ impl Alerts {
             .active(enabled)
             .build();
         group.add(&switch);
+        let preview = adw::SwitchRow::builder()
+            .title("Предпросмотр сообщения")
+            .subtitle("Показывать текст в уведомлении")
+            .active(show_preview)
+            .build();
+        switch
+            .bind_property("active", &preview, "sensitive")
+            .sync_create()
+            .build();
+        group.add(&preview);
         body.append(&group);
         let label = gtk::Label::new(Some(&format!("Громкость · {volume}%")));
         let scale = gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.);
@@ -269,13 +282,17 @@ impl Alerts {
             #[weak]
             dialog,
             move |_| {
-                let value = (switch.is_active(), scale.value().round() as u8);
+                let value = (
+                    switch.is_active(),
+                    scale.value().round() as u8,
+                    preview.is_active(),
+                );
                 if !alerts.demo && crate::storage::save_alerts(value).is_err() {
                     error.set_visible(true);
                     return;
                 }
                 alerts.settings.set(value);
-                if !value.0 {
+                if !value.0 || !value.2 {
                     alerts.dismiss()
                 }
                 dialog.close();
@@ -287,7 +304,12 @@ impl Alerts {
     }
 }
 
-pub(super) fn banner(title: &str, pult: bool) -> (gtk::Window, gtk::Button, gtk::Button) {
+pub(super) fn banner(
+    title: &str,
+    content: &crate::model::NoticeContent,
+    preview: bool,
+    pult: bool,
+) -> (gtk::Window, gtk::Button, gtk::Button, adw::Avatar) {
     let popup = gtk::Window::builder()
         .decorated(false)
         .resizable(false)
@@ -303,19 +325,44 @@ pub(super) fn banner(title: &str, pult: bool) -> (gtk::Window, gtk::Button, gtk:
     let open = gtk::Button::new();
     open.add_css_class("flat");
     open.set_hexpand(true);
-    let text = gtk::Box::new(Orientation::Vertical, 4);
-    let heading = gtk::Label::builder()
-        .label(title)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .xalign(0.)
-        .max_width_chars(25)
-        .build();
+    let line = gtk::Box::new(Orientation::Horizontal, 10);
+    let avatar = adw::Avatar::new(40, Some(&content.sender), true);
+    line.append(&avatar);
+    let text = gtk::Box::new(Orientation::Vertical, 3);
+    text.set_hexpand(true);
+    let label = |s: &str| {
+        gtk::Label::builder()
+            .label(s)
+            .xalign(0.)
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(18)
+            .build()
+    };
+    let context = label(title);
+    context.add_css_class("caption");
+    context.add_css_class("dim-label");
+    text.append(&context);
+    let heading = label(&content.sender);
     heading.add_css_class("heading");
     text.append(&heading);
-    let body = gtk::Label::new(Some("Новое сообщение"));
-    body.set_xalign(0.);
+    let body = gtk::Label::builder()
+        .label(if preview && !content.preview.is_empty() {
+            &content.preview
+        } else {
+            "Новое сообщение"
+        })
+        .xalign(0.)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .lines(2)
+        .max_width_chars(18)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    body.add_css_class("alert-preview");
     text.append(&body);
-    open.set_child(Some(&text));
+    line.append(&text);
+    open.set_child(Some(&line));
     row.append(&open);
     let close = gtk::Button::from_icon_name("window-close-symbolic");
     close.add_css_class("flat");
@@ -323,7 +370,7 @@ pub(super) fn banner(title: &str, pult: bool) -> (gtk::Window, gtk::Button, gtk:
     close.set_tooltip_text(Some("Закрыть"));
     row.append(&close);
     popup.set_child(Some(&row));
-    (popup, open, close)
+    (popup, open, close, avatar)
 }
 
 fn play(volume: u8) {
@@ -339,7 +386,18 @@ fn play(volume: u8) {
 
 fn chime(volume: u8) -> Vec<u8> {
     const RATE: u32 = 22050;
-    const SIZE: u32 = RATE / 3 * 2;
+    const FRAMES: u32 = RATE * 3 / 5;
+    const SIZE: u32 = FRAMES * 2;
+    // A quiet D5–A5 pair. A short second harmonic softens into a sine tail.
+    fn note(t: f32, hz: f32, decay: f32) -> f32 {
+        if t <= 0.0 {
+            return 0.0;
+        }
+        let phase = std::f32::consts::TAU * t * hz;
+        let attack = (t / 0.014).min(1.0);
+        let envelope = attack * attack * (3.0 - 2.0 * attack) * (-decay * t).exp();
+        envelope * (phase.sin() + 0.16 * (-18.0 * t).exp() * (2.0 * phase).sin())
+    }
     let mut bytes = b"RIFF".to_vec();
     bytes.extend((SIZE + 36).to_le_bytes());
     bytes.extend(b"WAVEfmt ");
@@ -351,10 +409,10 @@ fn chime(volume: u8) -> Vec<u8> {
     bytes.extend(SIZE.to_le_bytes());
     for i in 0..SIZE / 2 {
         let t = i as f32 / RATE as f32;
-        let phase = std::f32::consts::TAU * t;
-        let tone = (phase * 784.).sin() + 0.55 * (phase * 1176.).sin();
-        let env = (t * 100.).min(1.) * (-15. * t).exp() * (1. - 3. * t);
-        bytes.extend(((tone * env * 150. * volume as f32) as i16).to_le_bytes());
+        let pair = note(t, 587.33, 10.5) + 0.69 * note(t - 0.105, 880.0, 8.4);
+        let release = ((FRAMES - 1 - i) as f32 / (0.08 * RATE as f32)).min(1.0);
+        let gain = release * release * (3.0 - 2.0 * release) * 145.0 * f32::from(volume.min(100));
+        bytes.extend(((pair * gain) as i16).to_le_bytes());
     }
     bytes
 }
@@ -362,7 +420,13 @@ fn chime(volume: u8) -> Vec<u8> {
 #[test]
 fn chime_gain_and_duration() {
     let quiet = chime(0);
-    assert_eq!(quiet.len(), 44 + 14700);
+    assert_eq!(quiet.len(), 44 + 26460);
+    let signal = chime(100);
+    assert_eq!(&signal[44..46], &[0, 0]);
+    assert_eq!(&signal[signal.len() - 2..], &[0, 0]);
+    for frames in [&signal[44..4044], &signal[5344..9344]] {
+        assert!(frames.iter().any(|v| *v != 0));
+    }
     assert!(quiet[44..].iter().all(|b| *b == 0));
     let peak = |gain| {
         chime(gain)[44..]
@@ -373,6 +437,7 @@ fn chime_gain_and_duration() {
             .max()
             .unwrap()
     };
+    assert!(peak(100) < 20000);
     assert!(peak(50) > 0 && (peak(100) - 2 * peak(50)).abs() <= 1);
 }
 
