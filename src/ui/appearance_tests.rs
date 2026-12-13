@@ -182,6 +182,30 @@ fn pult_narrow_long_names_and_history_scroll() {
             assert!(mark.is_mapped() && mark.width() > 0);
         }
         snapshot(&window, "pult-receipts");
+        #[cfg(windows)]
+        {
+            assert_eq!(window.surface_transform(), (0., 0.));
+            let image = gtk::WidgetPaintable::new(Some(&window));
+            let snapshot = gtk::Snapshot::new();
+            let (width, height) = (window.width(), window.height());
+            image.snapshot(&snapshot, f64::from(width), f64::from(height));
+            let mut pixels =
+                gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, width, height)
+                    .unwrap();
+            snapshot
+                .to_node()
+                .unwrap()
+                .draw(&gtk::cairo::Context::new(&pixels).unwrap());
+            let stride = pixels.stride() as usize;
+            let data = pixels.data().unwrap();
+            let alpha = |x: i32, y: i32| data[y as usize * stride + x as usize * 4 + 3];
+            for x in [0, width - 1] {
+                for y in [0, height - 1] {
+                    assert_eq!(alpha(x, y), 0, "opaque corner at {x},{y}");
+                }
+                assert!(alpha(x, height / 2) > 0);
+            }
+        }
         ui.split.set_show_content(true);
         ui.title.set_title(&title);
         settle(|| {

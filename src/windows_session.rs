@@ -81,6 +81,8 @@ pub fn frame(window: &impl IsA<gtk::Window>) {
     let w = window.as_ref();
     w.set_decorated(false);
     w.add_css_class("frame-only");
+    // Clip child backgrounds to the rounded edge inside the existing surface.
+    w.set_overflow(gtk::Overflow::Hidden);
     if !w.is_resizable() {
         return;
     }
