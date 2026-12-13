@@ -42,7 +42,7 @@ fn button(root: &impl IsA<gtk::Widget>, label: &str) -> gtk::Button {
     find_button(root, label).unwrap_or_else(|| panic!("Missing action: {label}"))
 }
 
-fn menu(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::MenuButton> {
+pub(super) fn menu(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::MenuButton> {
     widgets(root)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::MenuButton>().ok())

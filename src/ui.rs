@@ -1,4 +1,6 @@
 mod admin_log_copy;
+#[cfg(test)]
+mod appearance_tests;
 mod attachment_input;
 mod bot_contact;
 mod bot_controls;
@@ -466,6 +468,7 @@ fn build_window_sized(
     root.add_named(&split, Some("chats"));
 
     let sidebar = adw::ToolbarView::new();
+    sidebar.add_css_class("chat-sidebar");
     let side_header = adw::HeaderBar::new();
     let devices_button = crate::action_menu::button("Устройства", "computer-symbolic");
     let menu_body = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -490,6 +493,8 @@ fn build_window_sized(
     let proxy_button = crate::action_menu::button("Прокси", "network-wired-symbolic");
     menu_body.append(&proxy_button);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let appearance = crate::appearance::menu_button(&split);
+    menu_body.append(&appearance);
     let updates_button =
         crate::action_menu::button("Обновления клиента", "software-update-available-symbolic");
     updates_button.set_action_name(Some("app.updates"));
@@ -500,6 +505,11 @@ fn build_window_sized(
     menu_body.append(&logout);
     let menu_popup = crate::action_menu::popover(&menu_body);
     menu_popup.set_default_widget(Some(&my_profile));
+    appearance.connect_clicked(glib::clone!(
+        #[weak]
+        menu_popup,
+        move |_| menu_popup.popdown()
+    ));
     updates_button.connect_clicked(glib::clone!(
         #[weak]
         menu_popup,
@@ -543,14 +553,17 @@ fn build_window_sized(
         .margin_start(10)
         .margin_end(10)
         .build();
+    filter.add_css_class("chat-filter");
     side_body.append(&filter);
     let folder_picker = gtk::DropDown::from_strings(&["Все чаты"]);
+    folder_picker.add_css_class("chat-folders");
     folder_picker.set_margin_start(10);
     folder_picker.set_margin_end(10);
     folder_picker.set_visible(false);
     folder_picker.update_property(&[gtk::accessible::Property::Label("Папки чатов")]);
     side_body.append(&folder_picker);
     let list = gtk::ListBox::new();
+    list.add_css_class("chat-list");
     list.set_selection_mode(gtk::SelectionMode::Single);
     list.add_css_class("navigation-sidebar");
     let list_scroll = gtk::ScrolledWindow::builder()
@@ -569,6 +582,7 @@ fn build_window_sized(
     split.set_sidebar(Some(&adw::NavigationPage::new(&sidebar, "Чаты")));
 
     let pane = adw::ToolbarView::new();
+    pane.add_css_class("chat-pane");
     let pane_header = adw::HeaderBar::new();
     pane_header.add_css_class("conversation-header");
     let title = adw::WindowTitle::new("Чаты", "");
@@ -690,6 +704,7 @@ fn build_window_sized(
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
     let history_overlay = gtk::Overlay::new();
+    history_overlay.add_css_class("chat-history");
     history_overlay.set_vexpand(true);
     history_overlay.set_child(Some(&scroll));
     let message_menu = gtk::Popover::new();
@@ -775,6 +790,7 @@ fn build_window_sized(
     input_placeholder.set_accessible_role(gtk::AccessibleRole::Presentation);
     input_box.add_overlay(&input_placeholder);
     let send = icon_button("mail-send-symbolic", "Отправить");
+    send.add_css_class("composer-send");
     send.add_css_class("suggested-action");
     let bot_menu_button = gtk::MenuButton::builder()
         .icon_name("view-list-symbolic")
@@ -1061,6 +1077,22 @@ fn build_window_sized(
         loaded: Cell::new(false),
         has_older: Cell::new(false),
     });
+    // Changing the timestamp font can reflow every row above the viewport.
+    // Preserve any pending navigation or unread target from history loading.
+    appearance.connect_toggled(glib::clone!(
+        #[weak]
+        ui,
+        move |_| {
+            if ui.history_scroll.get().is_none() && ui.history.width() > 0 && ui.loaded.get() {
+                let position = if ui.history_at_bottom() {
+                    HistoryScroll::Bottom
+                } else {
+                    ui.history_position()
+                };
+                ui.set_history_position(position);
+            }
+        }
+    ));
     ui.install_bot_suggestion_navigation();
     ui.bot_reply_toggle.connect_toggled(glib::clone!(
         #[weak]
@@ -2448,6 +2480,7 @@ impl Ui {
             description.append(&preview_line);
             line.append(&description);
             if chat.is_unread() {
+                row.add_css_class("has-unread");
                 let value = if chat.unread > 0 {
                     chat.unread.to_string()
                 } else {

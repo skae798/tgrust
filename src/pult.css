@@ -1,0 +1,129 @@
+/* Scoped to the split view. Login, standalone viewers and other apps keep their theme. */
+.tgrust-pult {
+  --window-bg-color: #11151a;
+  --window-fg-color: #eef1f4;
+  --view-bg-color: #101317;
+  --view-fg-color: #edf0f2;
+  --headerbar-bg-color: #1c2229;
+  --headerbar-fg-color: #f4f5f6;
+  --headerbar-backdrop-color: #191e24;
+  --sidebar-bg-color: #171c22;
+  --sidebar-fg-color: #eef1f4;
+  --sidebar-backdrop-color: #151a20;
+  --card-bg-color: #20272f;
+  --card-fg-color: #edf0f4;
+  --popover-bg-color: #222932;
+  --popover-fg-color: #f2f4f6;
+  --accent-color: #ffc06b;
+  --accent-bg-color: #efaa4d;
+  --accent-fg-color: #19140e;
+  --destructive-color: #ff9389;
+  --pult-edge: #39434e;
+  --pult-muted: #b7c1cc;
+  background: var(--window-bg-color);
+  color: var(--window-fg-color);
+}
+.tgrust-pult .chat-sidebar {
+  background: var(--sidebar-bg-color);
+  color: var(--sidebar-fg-color);
+  box-shadow: inset -1px 0 var(--pult-edge);
+}
+.tgrust-pult .chat-pane, .tgrust-pult .chat-history {
+  background: var(--view-bg-color);
+  color: var(--view-fg-color);
+}
+/* Static grid only on the history background, outside the message cards. */
+.tgrust-pult .chat-history {
+  background-image: linear-gradient(to right, alpha(#98abba, 0.04) 1px, transparent 1px),
+                    linear-gradient(to bottom, alpha(#98abba, 0.04) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+.tgrust-pult headerbar {
+  background: var(--headerbar-bg-color);
+  color: var(--headerbar-fg-color);
+  box-shadow: inset 0 -1px var(--pult-edge);
+}
+.tgrust-pult .chat-sidebar headerbar, .tgrust-pult .conversation-header {
+  background-image: repeating-linear-gradient(120deg, var(--accent-bg-color) 0 4px, transparent 4px 7px),
+                    linear-gradient(to right, var(--accent-bg-color), var(--accent-bg-color));
+  background-size: 23px 5px, 45px 2px;
+  background-position: 48px bottom, left bottom;
+  background-repeat: no-repeat;
+}
+.tgrust-pult .chat-filter, .tgrust-pult .chat-folders > button,
+.tgrust-pult .composer-field {
+  color: var(--view-fg-color);
+  background: #101419;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px #485461;
+  caret-color: var(--accent-color);
+}
+.tgrust-pult .chat-filter placeholder, .tgrust-pult .dim-label,
+.tgrust-pult .chat-preview, .tgrust-pult .message-time {
+  opacity: 1;
+  color: var(--pult-muted);
+}
+.tgrust-pult .chat-list { background: transparent; color: var(--sidebar-fg-color); }
+.tgrust-pult .chat-list > row {
+  background: transparent;
+  border-radius: 4px;
+  box-shadow: inset 0 -1px #293039;
+}
+.tgrust-pult .chat-list > row:hover { background: #242b34; }
+.tgrust-pult .chat-list > row:selected {
+  background: #332d24;
+  color: #fff2dd;
+  box-shadow: inset 4px 0 var(--accent-bg-color), inset 0 0 0 1px #856338;
+}
+.tgrust-pult .chat-list > row:selected .chat-preview { color: #e0cfb9; }
+.tgrust-pult .chat-list > row.has-unread .heading { font-weight: 800; }
+.tgrust-pult .unread-count, .tgrust-pult .message-time,
+.tgrust-pult .history-date, .tgrust-pult .video-meta {
+  font-family: "Consolas", "DejaVu Sans Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+.tgrust-pult .message-time { font-size: 0.92em; }
+.tgrust-pult .unread-count { border-radius: 4px; padding: 2px 6px; }
+.tgrust-pult .history-date {
+  background: #1c2229;
+  color: #d0d8e1;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--pult-edge);
+}
+.tgrust-pult .message-bubble {
+  border-radius: 4px 10px 10px 4px;
+  background: var(--card-bg-color);
+  box-shadow: inset 0 0 0 1px var(--pult-edge);
+}
+.tgrust-pult .message-bubble.outgoing {
+  border-radius: 10px 3px 3px 10px;
+  background: #302a21;
+  color: #fff4e2;
+  box-shadow: inset -3px 0 var(--accent-bg-color), inset 0 0 0 1px #735735;
+}
+.tgrust-pult .outgoing .message-time { color: #e4c59b; }
+.tgrust-pult .message-name, .tgrust-pult .message-body link { color: var(--accent-color); }
+.tgrust-pult .message-body link:visited { color: #e0bda1; }
+.tgrust-pult .document-card, .tgrust-pult .reaction-chip,
+.tgrust-pult .attachment-preview { border-radius: 5px; }
+.tgrust-pult .document-card { box-shadow: inset 0 0 0 1px #596472; }
+.tgrust-pult .composer {
+  background: #1b2128;
+  box-shadow: inset 0 1px var(--pult-edge);
+}
+.tgrust-pult .composer-field textview, .tgrust-pult .composer-field textview text {
+  color: var(--view-fg-color);
+  caret-color: var(--accent-color);
+}
+.tgrust-pult .composer button, .tgrust-pult headerbar button { border-radius: 5px; }
+.tgrust-pult .composer-send:disabled { background: #414953; color: #bbc4ce; }
+.tgrust-pult .composer-send:not(:disabled) { background: var(--accent-bg-color); color: var(--accent-fg-color); }
+.tgrust-pult .composer-send:not(:disabled):hover { background: #ffcb80; }
+.tgrust-pult .composer-field:focus-within, .tgrust-pult .chat-filter:focus-within {
+  box-shadow: inset 0 0 0 2px var(--accent-color);
+}
+.tgrust-pult button:focus-visible, .tgrust-pult .chat-list > row:focus-visible,
+.tgrust-pult .message-bubble:focus-visible, .tgrust-pult .message-body:focus-visible {
+  outline: 2px solid #fff4d9;
+  outline-offset: -3px;
+}

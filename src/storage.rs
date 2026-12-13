@@ -237,6 +237,30 @@ fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<
     Ok(())
 }
 
+fn appearance_path(directory: &Path, demo: bool) -> PathBuf {
+    directory.join(if demo {
+        "demo-appearance.conf"
+    } else {
+        "appearance.conf"
+    })
+}
+
+pub fn load_pult(directory: &Path, demo: bool) -> bool {
+    let path = appearance_path(directory, demo);
+    read_private_settings(&path)
+        .ok()
+        .flatten()
+        .and_then(|settings| settings.boolean("Appearance", "Pult").ok())
+        .unwrap_or(false)
+}
+
+pub fn save_pult(directory: &Path, demo: bool, enabled: bool) -> Result<()> {
+    crate::platform::private_directory(directory)?;
+    let settings = gtk::glib::KeyFile::new();
+    settings.set_boolean("Appearance", "Pult", enabled);
+    write_private_settings(&appearance_path(directory, demo), &settings)
+}
+
 pub fn account_identity(
     profile: &crate::model::AccountProfile,
 ) -> Option<crate::model::AccountIdentity> {

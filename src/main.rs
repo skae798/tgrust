@@ -3,6 +3,7 @@
 mod accounts;
 mod action_menu;
 mod admin_log;
+mod appearance;
 mod audio;
 mod blocked;
 mod chat_addresses;
@@ -146,7 +147,11 @@ fn application(demo: bool) -> adw::Application {
         gtk::Window::set_default_icon_name(APP_ID);
         if let Some(display) = gtk::gdk::Display::default() {
             let provider = gtk::CssProvider::new();
-            provider.load_from_string(include_str!("style.css"));
+            provider.load_from_string(concat!(
+                include_str!("style.css"),
+                "\n",
+                include_str!("pult.css")
+            ));
             gtk::style_context_add_provider_for_display(
                 &display,
                 &provider,
@@ -154,6 +159,7 @@ fn application(demo: bool) -> adw::Application {
             );
         }
     });
+    appearance::register(&app, demo);
     update_dialog::register(&app, demo);
     let accounts = accounts::Accounts::new(&app, demo);
     let target_type = <(String, i64)>::static_variant_type();
