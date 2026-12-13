@@ -53,7 +53,10 @@ pub(crate) fn viewer_window(parent: &adw::ApplicationWindow, title: &str) -> adw
         .resizable(false)
         .build();
     #[cfg(windows)]
-    window.add_css_class("tgrust-window");
+    {
+        window.add_css_class("tgrust-window");
+        crate::windows_session::frame(&window);
+    }
     window.add_css_class("media-viewer");
     window.set_display(&gtk::prelude::WidgetExt::display(parent));
     window.set_application(parent.application().as_ref());

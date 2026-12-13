@@ -387,6 +387,26 @@ fn pult_alerts_and_poll_cards() {
         ui.accounts.alerts.preferences(&window);
         paint(&window);
         snapshot(&window, "pult-audio");
+        let chooser = || {
+            super::menu_tests::widgets(&window.visible_dialog().unwrap())
+                .into_iter()
+                .find(|w| w.widget_name() == "alert-corner")
+                .unwrap()
+                .downcast::<adw::ComboRow>()
+                .unwrap()
+        };
+        assert_eq!(chooser().selected(), 3);
+        chooser().set_selected(0);
+        super::menu_tests::widgets(&window.visible_dialog().unwrap())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some("Сохранить"))
+            .unwrap()
+            .emit_clicked();
+        settle(|| window.visible_dialog().is_none());
+        ui.accounts.alerts.preferences(&window);
+        paint(&window);
+        assert_eq!(chooser().selected(), 0);
         let content = crate::model::NoticeContent {
             sender: "Анна Соколова".into(),
             avatar: None,

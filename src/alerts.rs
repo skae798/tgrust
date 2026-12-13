@@ -1,3 +1,4 @@
+use crate::storage::AlertSettings;
 use crate::{accounts::Account, model::Chat};
 use adw::prelude::*;
 use gtk::{Orientation, glib};
@@ -12,7 +13,7 @@ use std::{
 unsafe extern "C" {
     fn gdk_win32_surface_get_handle(surface: *mut gtk::gdk::ffi::GdkSurface) -> *mut c_void;
     fn tgrust_badge(hwnd: *mut c_void, count: u32, amber: i32);
-    fn tgrust_place_banner(hwnd: *mut c_void, parent: *mut c_void);
+    fn tgrust_place_banner(hwnd: *mut c_void, parent: *mut c_void, corner: u32);
     fn tgrust_can_notify() -> i32;
     fn tgrust_chime(wave: *const u8) -> i32;
 }
@@ -52,7 +53,7 @@ pub struct Alerts {
     counts: RefCell<HashMap<Account, HashMap<i64, u32>>>,
     badges: RefCell<HashMap<Account, Badge>>,
     popup: RefCell<Option<(String, gtk::Window)>>,
-    settings: Cell<(bool, u8, bool)>,
+    settings: Cell<AlertSettings>,
     last: Cell<Option<Instant>>,
 }
 
@@ -60,7 +61,12 @@ impl Alerts {
     pub fn new(demo: bool) -> Rc<Self> {
         let demo = demo || cfg!(test);
         let settings = if demo {
-            (true, 45, true)
+            AlertSettings {
+                enabled: true,
+                volume: 45,
+                preview: true,
+                corner: 3,
+            }
         } else {
             crate::storage::load_alerts()
         };
@@ -148,7 +154,12 @@ impl Alerts {
         target: (i64, i32),
         content: &crate::model::NoticeContent,
     ) -> Option<Actions> {
-        let (enabled, volume, preview) = self.settings.get();
+        let AlertSettings {
+            enabled,
+            volume,
+            preview,
+            corner,
+        } = self.settings.get();
         if self.demo || !enabled || unsafe { tgrust_can_notify() } == 0 {
             return None;
         }
@@ -195,7 +206,7 @@ impl Alerts {
         }
         self.popup.replace(Some((id, popup.clone())));
         gtk::prelude::WidgetExt::realize(&popup);
-        unsafe { tgrust_place_banner(handle(&popup), handle(parent)) }
+        unsafe { tgrust_place_banner(handle(&popup), handle(parent), corner) }
         popup.set_visible(true);
         popup.add_tick_callback(glib::clone!(
             #[weak]
@@ -203,7 +214,7 @@ impl Alerts {
             #[upgrade_or]
             glib::ControlFlow::Break,
             move |w, _| {
-                unsafe { tgrust_place_banner(handle(w), handle(&parent)) }
+                unsafe { tgrust_place_banner(handle(w), handle(&parent), corner) }
                 glib::ControlFlow::Break
             }
         ));
@@ -239,7 +250,12 @@ impl Alerts {
     }
 
     pub fn preferences(self: &Rc<Self>, parent: &adw::ApplicationWindow) {
-        let (enabled, volume, show_preview) = self.settings.get();
+        let AlertSettings {
+            enabled,
+            volume,
+            preview: show_preview,
+            corner,
+        } = self.settings.get();
         let dialog = adw::Dialog::builder()
             .title("Уведомления и звук")
             .content_width(360)
@@ -268,6 +284,22 @@ impl Alerts {
             .sync_create()
             .build();
         group.add(&preview);
+        let position = adw::ComboRow::builder()
+            .title("Угол появления")
+            .model(&gtk::StringList::new(&[
+                "Слева вверху",
+                "Справа вверху",
+                "Слева внизу",
+                "Справа внизу",
+            ]))
+            .build();
+        position.set_selected(corner);
+        position.set_widget_name("alert-corner");
+        switch
+            .bind_property("active", &position, "sensitive")
+            .sync_create()
+            .build();
+        group.add(&position);
         body.append(&group);
         let label = gtk::Label::new(Some(&format!("Громкость · {volume}%")));
         let scale = gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.);
@@ -306,23 +338,29 @@ impl Alerts {
             #[weak]
             dialog,
             move |_| {
-                let value = (
-                    switch.is_active(),
-                    scale.value().round() as u8,
-                    preview.is_active(),
-                );
+                let value = AlertSettings {
+                    enabled: switch.is_active(),
+                    volume: scale.value().round() as u8,
+                    preview: preview.is_active(),
+                    corner: position.selected(),
+                };
                 if !alerts.demo && crate::storage::save_alerts(value).is_err() {
                     error.set_visible(true);
                     return;
                 }
                 alerts.settings.set(value);
-                if !value.0 || !value.2 {
+                if !value.enabled || !value.preview || value.corner != corner {
                     alerts.dismiss()
                 }
                 dialog.close();
             }
         ));
-        view.set_content(Some(&body));
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&body)
+            .build();
+        view.set_content(Some(&scroll));
         dialog.set_child(Some(&view));
         dialog.present(Some(parent));
     }

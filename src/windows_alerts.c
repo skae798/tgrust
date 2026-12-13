@@ -98,7 +98,7 @@ int tgrust_can_notify(void) {
     return SUCCEEDED(SHQueryUserNotificationState(&state)) && state==QUNS_ACCEPTS_NOTIFICATIONS;
 }
 
-void tgrust_place_banner(HWND hwnd,HWND parent) {
+void tgrust_place_banner(HWND hwnd,HWND parent,UINT corner) {
     if(!hwnd) return;
     MONITORINFO monitor={0};
     monitor.cbSize=sizeof(monitor);
@@ -108,8 +108,13 @@ void tgrust_place_banner(HWND hwnd,HWND parent) {
     RECT r;
     if(GetWindowRect(hwnd,&r)) {
         RECT work=monitor.rcWork;
-        SetWindowPos(hwnd,HWND_TOPMOST,max(work.left,work.right-16-(r.right-r.left)),
-            max(work.top,work.bottom-16-(r.bottom-r.top)),0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+        // Combo row order: top-left, top-right, bottom-left, bottom-right.
+        int dx=max(0,(work.right-work.left)-(r.right-r.left));
+        int dy=max(0,(work.bottom-work.top)-(r.bottom-r.top));
+        int padX=min(16,dx/2), padY=min(16,dy/2);
+        int x=work.left+((corner&1) ? dx-padX : padX);
+        int y=work.top+((corner&2) ? dy-padY : padY);
+        SetWindowPos(hwnd,HWND_TOPMOST,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
     }
 }
 

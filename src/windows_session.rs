@@ -16,7 +16,7 @@ unsafe extern "C" {
 
 const KEYS: [&str; 5] = ["Left", "Top", "Width", "Height", "Maximized"];
 
-fn load(path: &Path) -> Option<[i32; 5]> {
+fn load(path: &Path) -> Option<([i32; 5], bool)> {
     let data = storage::read_private_settings(path).ok()??;
     let mut values = [0; 5];
     for (n, key) in values.iter_mut().zip(KEYS) {
@@ -28,16 +28,100 @@ fn load(path: &Path) -> Option<[i32; 5]> {
         && (320..=65536).contains(&w)
         && (320..=65536).contains(&h)
         && matches!(maximized, 0 | 1))
-    .then_some(values)
+    .then_some((values, data.boolean("Window", "FrameOnly").unwrap_or(false)))
 }
 
 fn save(path: &Path, values: [i32; 5]) -> anyhow::Result<()> {
     let data = glib::KeyFile::new();
+    data.set_boolean("Window", "FrameOnly", true);
     for (value, key) in values.into_iter().zip(KEYS) {
         data.set_integer("Window", key, value);
     }
     crate::platform::private_directory(path.parent().unwrap())?;
     storage::write_private_settings(path, &data)
+}
+
+fn visible_rect([x, y, w, h, maximized]: [i32; 5], insets: (f64, f64), scale: i32) -> [i32; 5] {
+    let dx = (insets.0 * f64::from(scale)).round() as i32;
+    let dy = (insets.1 * f64::from(scale)).round() as i32;
+    [x + dx, y + dy, w - 2 * dx, h - 2 * dy, maximized]
+}
+
+fn resize_edge(
+    width: i32,
+    height: i32,
+    x: f64,
+    y: f64,
+) -> Option<(gtk::gdk::SurfaceEdge, &'static str)> {
+    use gtk::gdk::SurfaceEdge::*;
+    // The mouse target is inside the window and does not affect its allocation.
+    let axis = |p: f64, size: i32| {
+        if p < 5.0 {
+            -1
+        } else if p >= f64::from(size) - 5.0 {
+            1
+        } else {
+            0
+        }
+    };
+    Some(match (axis(x, width), axis(y, height)) {
+        (-1, -1) => (NorthWest, "nw-resize"),
+        (0, -1) => (North, "n-resize"),
+        (1, -1) => (NorthEast, "ne-resize"),
+        (-1, 0) => (West, "w-resize"),
+        (1, 0) => (East, "e-resize"),
+        (-1, 1) => (SouthWest, "sw-resize"),
+        (0, 1) => (South, "s-resize"),
+        (1, 1) => (SouthEast, "se-resize"),
+        _ => return None,
+    })
+}
+
+pub fn frame(window: &impl IsA<gtk::Window>) {
+    let w = window.as_ref();
+    w.set_decorated(false);
+    w.add_css_class("frame-only");
+    if !w.is_resizable() {
+        return;
+    }
+    let edge = |w: &gtk::Window, x: f64, y: f64| {
+        if w.is_maximized() || w.is_fullscreen() || !w.is_resizable() {
+            return None;
+        }
+        resize_edge(w.width(), w.height(), x, y)
+    };
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    motion.connect_motion(glib::clone!(
+        #[weak]
+        w,
+        move |_, x, y| {
+            w.set_cursor_from_name(edge(&w, x, y).map(|(_, cursor)| cursor));
+        }
+    ));
+    motion.connect_leave(glib::clone!(
+        #[weak]
+        w,
+        move |_| w.set_cursor_from_name(None)
+    ));
+    w.add_controller(motion);
+    let press = gtk::GestureClick::new();
+    press.set_button(1);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed(glib::clone!(
+        #[weak]
+        w,
+        move |gesture, _, x, y| {
+            if let Some((side, _)) = edge(&w, x, y)
+                && let Some(surface) = w.surface().and_downcast::<gtk::gdk::Toplevel>()
+                && let Some(device) = gesture.current_event_device()
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                surface.begin_resize(side, Some(&device), 1, x, y, gesture.current_event_time());
+            }
+        }
+    ));
+    w.add_controller(press);
 }
 
 pub fn remember(window: &adw::ApplicationWindow, account: &Account) {
@@ -49,13 +133,22 @@ pub fn remember(window: &adw::ApplicationWindow, account: &Account) {
 }
 
 fn track(window: &adw::ApplicationWindow, path: PathBuf) {
-    if let Some(values) = load(&path) {
+    // Legacy files contain the entire decorated surface. Measure the old
+    // theme before removing its shadow, without ever mapping a decorated HWND.
+    let legacy = window.surface_transform();
+    frame(window);
+    if let Some((values, frame_only)) = load(&path) {
         let once = std::cell::Cell::new(false);
         window.connect_map(move |w| {
             if once.replace(true) {
                 return;
             }
             w.add_tick_callback(move |w, _| {
+                let values = if frame_only {
+                    values
+                } else {
+                    visible_rect(values, legacy, w.scale_factor())
+                };
                 if unsafe { tgrust_restore(handle(w), values.as_ptr()) } != 0 && values[4] == 1 {
                     w.maximize()
                 }
@@ -167,7 +260,16 @@ fn geometry_round_trip_and_startup_only_in_temp_directory() {
     let path = root.path().join("settings/window.conf");
     let geometry = [-1700, 50, 1300, 840, 1];
     save(&path, geometry).unwrap();
-    assert_eq!(load(&path), Some(geometry));
+    assert_eq!(load(&path), Some((geometry, true)));
+    assert_eq!(
+        visible_rect([1535, 287, 410, 770, 0], (25., 25.), 1),
+        [1560, 312, 360, 720, 0]
+    );
+    assert_eq!(
+        resize_edge(360, 720, 359., 719.).unwrap().0,
+        gtk::gdk::SurfaceEdge::SouthEast
+    );
+    assert!(resize_edge(360, 720, 180., 30.).is_none());
     save(&path, [i32::MAX, 0, 0, 0, 0]).unwrap();
     assert!(load(&path).is_none());
     let startup = Startup {
@@ -194,13 +296,43 @@ fn windows_restores_position_size_and_clamps_missing_monitor() {
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(None::<&gtk::gio::Cancellable>).unwrap();
-        for initial in [[45, 52, 510, 492, 0], [-50000, -50000, 510, 492, 0]] {
+        unsafe extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, data: *mut i32, flags: u32) -> i32;
+        }
+        let mut area = [0; 4];
+        assert_ne!(
+            unsafe { SystemParametersInfoW(0x30, 0, area.as_mut_ptr(), 0) },
+            0
+        );
+        let bottom_right = [area[2] - 360, area[3] - 720, 360, 720, 0];
+        let mut migrate = true;
+        for initial in [
+            [45, 52, 510, 492, 0],
+            [-50000, -50000, 510, 492, 0],
+            bottom_right,
+            bottom_right,
+        ] {
             save(&path, initial).unwrap();
             let w = adw::ApplicationWindow::builder()
                 .application(&app)
                 .default_width(380)
                 .default_height(390)
                 .build();
+            if migrate && initial == bottom_right {
+                migrate = false;
+                let legacy = gtk::glib::KeyFile::new();
+                let (dx, dy) = w.surface_transform();
+                let dx = (dx * f64::from(w.scale_factor())) as i32;
+                let dy = (dy * f64::from(w.scale_factor())) as i32;
+                let [x, y, width, height, _] = initial;
+                for (v, key) in [x - dx, y - dy, width + 2 * dx, height + 2 * dy, 0]
+                    .into_iter()
+                    .zip(KEYS)
+                {
+                    legacy.set_integer("Window", key, v);
+                }
+                storage::write_private_settings(&path, &legacy).unwrap();
+            }
             track(&w, path.clone());
             w.present();
             let ctx = glib::MainContext::default();
@@ -209,8 +341,12 @@ fn windows_restores_position_size_and_clamps_missing_monitor() {
                 ctx.iteration(false);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            assert_eq!(w.surface_transform(), (0., 0.));
+            let surface = w.surface().unwrap();
+            assert_eq!((w.width(), w.height()), (surface.width(), surface.height()));
             w.close();
-            let restored = load(&path).unwrap();
+            let (restored, frame_only) = load(&path).unwrap();
+            assert!(frame_only);
             assert_eq!(&restored[2..], &initial[2..]);
             if initial[0] > 0 {
                 assert_eq!(restored, initial)

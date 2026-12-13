@@ -1777,6 +1777,8 @@ fn build_window_sized(
     #[cfg(windows)]
     if !demo && !cfg!(test) {
         crate::windows_session::remember(&window, &ui.account);
+    } else {
+        crate::windows_session::frame(&window);
     }
     window.present();
     if demo {

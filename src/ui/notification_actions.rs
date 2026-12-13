@@ -94,6 +94,7 @@ impl Ui {
         if parent.has_css_class("tgrust-pult") {
             dialog.add_css_class("tgrust-pult")
         }
+        crate::windows_session::frame(&dialog);
         dialog.add_css_class("quick-reply");
         let view = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();

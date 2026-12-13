@@ -1,3 +1,10 @@
+window.frame-only {
+  box-shadow: none;
+  border-radius: 0;
+  outline: 1px solid alpha(var(--window-fg-color), 0.16);
+  outline-offset: -1px;
+}
+
 .tgrust-window {
   font-size: 1.16em;
   /* Win32 Pango may miss syllabics and mathematical alphabets in bold names. */
@@ -130,6 +137,12 @@ scale.waveform-position slider {
 }
 
 .conversation-header .title { font-weight: 700; }
+/* Selectable labels retain focus and selection, but are never editors. */
+window label {
+  caret-color: transparent;
+  -gtk-secondary-caret-color: transparent;
+}
+
 .message-body { font-size: 1.05em; line-height: 1.12; }
 .history-date, .reaction-chip {
   background: alpha(var(--accent-bg-color), 0.12);

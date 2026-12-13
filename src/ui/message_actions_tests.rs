@@ -162,6 +162,30 @@ fn caption_actions_preserve_drafts_and_selection() {
         assert!(activate("/help"));
         assert_eq!(ui.composer_text(), "Черновик\nстрока");
         text.select_region(0, 0);
+        // Render just the caret to a transparent surface. A collapsed label
+        // selection must not leave a mark. The editor must still draw one.
+        #[allow(deprecated)]
+        fn draws_caret(widget: &impl IsA<gtk::Widget>) -> bool {
+            let snapshot = gtk::Snapshot::new();
+            let layout = widget.create_pango_layout(Some("Пример"));
+            snapshot.render_insertion_cursor(
+                &widget.style_context(),
+                4.,
+                4.,
+                &layout,
+                0,
+                gtk::pango::Direction::Ltr,
+            );
+            let Some(node) = snapshot.to_node() else {
+                return false;
+            };
+            let mut surface =
+                gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 64, 64).unwrap();
+            node.draw(&gtk::cairo::Context::new(&surface).unwrap());
+            surface.data().unwrap().iter().any(|v| *v != 0)
+        }
+        assert!(!draws_caret(&text));
+        assert!(draws_caret(&ui.input));
         assert!(activate("/help"));
         assert!(activate("/help"));
         assert_eq!(ui.composer_text(), "/help Черновик\nстрока");

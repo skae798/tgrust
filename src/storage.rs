@@ -238,31 +238,81 @@ pub(crate) fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile)
 }
 
 #[cfg(windows)]
-pub fn load_alerts() -> (bool, u8, bool) {
-    let path = gtk::glib::user_config_dir().join("tgrust/notifications.conf");
-    let settings = read_private_settings(&path)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    (
-        settings.boolean("Alerts", "Enabled").unwrap_or(true),
-        settings
-            .integer("Alerts", "Volume")
-            .unwrap_or(45)
-            .clamp(0, 100) as u8,
-        settings.boolean("Alerts", "Preview").unwrap_or(true),
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertSettings {
+    pub enabled: bool,
+    pub volume: u8,
+    pub preview: bool,
+    pub corner: u32,
 }
 
 #[cfg(windows)]
-pub fn save_alerts((enabled, volume, preview): (bool, u8, bool)) -> Result<()> {
-    let dir = gtk::glib::user_config_dir().join("tgrust");
-    crate::platform::private_directory(&dir)?;
+pub fn load_alerts() -> AlertSettings {
+    read_alerts(&gtk::glib::user_config_dir().join("tgrust/notifications.conf"))
+}
+
+#[cfg(windows)]
+fn read_alerts(path: &Path) -> AlertSettings {
+    let settings = read_private_settings(path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    AlertSettings {
+        enabled: settings.boolean("Alerts", "Enabled").unwrap_or(true),
+        volume: settings
+            .integer("Alerts", "Volume")
+            .unwrap_or(45)
+            .clamp(0, 100) as u8,
+        preview: settings.boolean("Alerts", "Preview").unwrap_or(true),
+        corner: settings
+            .integer("Alerts", "Corner")
+            .ok()
+            .filter(|v| (0..4).contains(v))
+            .unwrap_or(3) as u32,
+    }
+}
+
+#[cfg(windows)]
+pub fn save_alerts(value: AlertSettings) -> Result<()> {
+    write_alerts(&gtk::glib::user_config_dir().join("tgrust"), value)
+}
+
+#[cfg(windows)]
+fn write_alerts(
+    dir: &Path,
+    AlertSettings {
+        enabled,
+        volume,
+        preview,
+        corner,
+    }: AlertSettings,
+) -> Result<()> {
+    crate::platform::private_directory(dir)?;
     let settings = gtk::glib::KeyFile::new();
     settings.set_boolean("Alerts", "Enabled", enabled);
     settings.set_boolean("Alerts", "Preview", preview);
     settings.set_integer("Alerts", "Volume", volume.into());
+    settings.set_integer("Alerts", "Corner", corner as i32);
     write_private_settings(&dir.join("notifications.conf"), &settings)
+}
+
+#[cfg(windows)]
+#[test]
+fn alert_corner_round_trip_preserves_volume_and_preview() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config");
+    let path = dir.join("notifications.conf");
+    assert_eq!(read_alerts(&path).corner, 3);
+    for corner in 0..4 {
+        let value = AlertSettings {
+            enabled: true,
+            volume: 23,
+            preview: false,
+            corner,
+        };
+        write_alerts(&dir, value).unwrap();
+        assert_eq!(read_alerts(&path), value);
+    }
 }
 
 fn appearance_path(directory: &Path, demo: bool) -> PathBuf {
