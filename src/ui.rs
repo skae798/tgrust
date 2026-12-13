@@ -6327,34 +6327,45 @@ impl Ui {
         }
         let adjustment = self.scroll.vadjustment();
         let generation = self.generation.get();
-        after_layout(
-            &self.history,
-            glib::clone!(
-                #[weak(rename_to = ui)]
-                self,
-                move || {
-                    if ui.generation.get() == generation {
-                        ui.prepend_scroll.set(None);
-                        if let Some(position) = ui.history_scroll.get() {
-                            ui.restore_history_position(position);
-                        }
-                        ui.history_scroll.set(None);
-                        if let Some(viewport) = ui.history.parent().and_downcast::<gtk::Viewport>()
-                        {
-                            viewport.set_scroll_to_focus(true);
-                            // GTK can consume an allocation queued by the adjustment during the
-                            // current layout. Apply the final offset even if the value is unchanged.
-                            viewport.queue_allocate();
-                        }
-                        if adjustment.upper() - adjustment.page_size() <= adjustment.lower() {
-                            ui.older_history_pending.set(true);
-                        }
-                        ui.continue_history();
-                        ui.schedule_visible_read();
+        let frame = Cell::new(0);
+        self.history.add_tick_callback(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |_, _| {
+                if ui.generation.get() != generation {
+                    return glib::ControlFlow::Break;
+                }
+                frame.set(frame.get() + 1);
+                if frame.get() == 1 {
+                    return glib::ControlFlow::Continue;
+                }
+                ui.prepend_scroll.set(None);
+                if let Some(position) = ui.history_scroll.get() {
+                    ui.restore_history_position(position);
+                    // On Wayland the initial configure can reflow rows during
+                    // this frame's layout, after the tick. Keep the anchor
+                    // pending through that layout before enabling read tracking.
+                    if frame.get() == 2 && matches!(position, HistoryScroll::Message { .. }) {
+                        return glib::ControlFlow::Continue;
                     }
                 }
-            ),
-        );
+                ui.history_scroll.set(None);
+                if let Some(viewport) = ui.history.parent().and_downcast::<gtk::Viewport>() {
+                    viewport.set_scroll_to_focus(true);
+                    // GTK can consume an allocation queued by the adjustment during the
+                    // current layout. Apply the final offset even if the value is unchanged.
+                    viewport.queue_allocate();
+                }
+                if adjustment.upper() - adjustment.page_size() <= adjustment.lower() {
+                    ui.older_history_pending.set(true);
+                }
+                ui.continue_history();
+                ui.schedule_visible_read();
+                glib::ControlFlow::Break
+            }
+        ));
     }
 
     fn message_bubble(&self, id: i32) -> Option<gtk::Widget> {
