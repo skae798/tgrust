@@ -44,6 +44,11 @@ Unix-права 0700/0600 сохраняются на Linux. Дополните�
 доступна ручная замена пакета. Если текущая установка создана сборкой
 без автообновления, выполните установку нового выпуска один раз.
 
+При первом запуске после обновления GStreamer проверяет модули в фоне.
+Если на карточке аудио видна «Подготовка медиаплеера», можно продолжать
+переписку. Для отмены нажмите на кнопку воспроизведения ещё раз.
+Для видео закройте окно просмотра.
+
 ## Сборка
 
 Установите [MSYS2](https://www.msys2.org/) и в терминале **UCRT64** выполните:
@@ -93,6 +98,10 @@ git diff --check
 демо не подтверждают реальный вход, доставку и восстановление авторизации.
 
 ## English
+
+On the first launch after an update, GStreamer checks plugins in the
+background. You can keep chatting during player setup. Click the audio
+play button again or close the video window to cancel playback.
 
 Pin tgrust from Start. The taskbar shortcut and startup entry use the
 permanent launcher in `%LOCALAPPDATA%\Programs\tgrust`. It reads
