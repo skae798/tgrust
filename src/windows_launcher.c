@@ -76,6 +76,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         || !set_dir(L"GSETTINGS_SCHEMA_DIR", base, L"share\\glib-2.0\\schemas")
         || !set_dir(L"GST_PLUGIN_PATH_1_0", base, L"lib\\gstreamer-1.0")
         || !set_dir(L"GST_PLUGIN_SYSTEM_PATH_1_0", base, L"lib\\gstreamer-1.0")
+        || !set_dir(L"GST_REGISTRY_1_0", root, L"gst-registry-x86_64.bin")
+        || !set_dir(L"GST_PLUGIN_SCANNER_1_0", base, L"libexec\\gstreamer-1.0\\gst-plugin-scanner.exe")
         || !set_dir(L"GST_PLUGIN_SCANNER", base, L"libexec\\gstreamer-1.0\\gst-plugin-scanner.exe")
         || !set_dir(L"GIO_MODULE_DIR", base, L"lib\\gio\\modules")) return 3;
     WCHAR command[32768];

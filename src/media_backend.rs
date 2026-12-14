@@ -60,6 +60,42 @@ async fn wait(mut state: watch::Receiver<State>) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires isolated Win32 desktop and the packaged GStreamer plugins"]
+    fn first_and_second_media_file_construction_after_warmup() {
+        use std::time::{Duration, Instant};
+        gtk::test_synced(|| {
+            adw::init().unwrap();
+            let began = Instant::now();
+            start();
+            let mut longest = began.elapsed();
+            let mut state = backend().clone();
+            loop {
+                if let Some(result) = state.borrow_and_update().clone() {
+                    result.unwrap();
+                    break;
+                }
+                let tick = Instant::now();
+                gtk::glib::MainContext::default().iteration(false);
+                longest = longest.max(tick.elapsed());
+                assert!(began.elapsed() < Duration::from_secs(120));
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            eprintln!(
+                "Backend ready in {:?}, longest GTK dispatch {longest:?}",
+                began.elapsed()
+            );
+            for attempt in 1..=2 {
+                let tick = Instant::now();
+                let player = gtk::MediaFile::new();
+                let elapsed = tick.elapsed();
+                eprintln!("MediaFile::new #{attempt} took {elapsed:?}");
+                drop(player);
+                assert!(elapsed < Duration::from_secs(1));
+            }
+        });
+    }
+
     #[tokio::test]
     async fn failed_or_stopped_worker_releases_waiters() {
         let (tx, rx) = watch::channel(None);

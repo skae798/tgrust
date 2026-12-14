@@ -42,6 +42,10 @@ try {
 #include <string.h>
 int main(int argc, char **argv) {
     if (argc != 2 || strcmp(argv[1], "--demo") || !getenv("GSETTINGS_SCHEMA_DIR")) return 1;
+    const char *scanner = getenv("GST_PLUGIN_SCANNER_1_0");
+    const char *cache = getenv("GST_REGISTRY_1_0");
+    if (!scanner || !strstr(scanner, "\\libexec\\gstreamer-1.0\\gst-plugin-scanner.exe")) return 3;
+    if (!cache || !strstr(cache, "\\gst-registry-x86_64.bin") || strstr(cache, "\\versions\\")) return 4;
     FILE *out = fopen("started", "w");
     if (!out) return 2;
     return fclose(out);

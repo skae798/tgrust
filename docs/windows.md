@@ -45,6 +45,7 @@ Unix-права 0700/0600 сохраняются на Linux. Дополните�
 без автообновления, выполните установку нового выпуска один раз.
 
 При первом запуске после обновления GStreamer проверяет модули в фоне.
+Установленная версия хранит отдельный кеш `gst-registry-x86_64.bin` рядом с запускателем.
 Если на карточке аудио видна «Подготовка медиаплеера», можно продолжать
 переписку. Для отмены нажмите на кнопку воспроизведения ещё раз.
 Для видео закройте окно просмотра.
@@ -100,7 +101,8 @@ git diff --check
 ## English
 
 On the first launch after an update, GStreamer checks plugins in the
-background. You can keep chatting during player setup. Click the audio
+background. The installed app keeps its own `gst-registry-x86_64.bin` beside
+the launcher. You can keep chatting during player setup. Click the audio
 play button again or close the video window to cancel playback.
 
 Pin tgrust from Start. The taskbar shortcut and startup entry use the
