@@ -41,6 +41,22 @@ try {
     New-Item -ItemType Directory -Path $bin -Force | Out-Null
     Copy-Item -LiteralPath $executable -Destination $bin
 
+    # The installed shortcut must never point inside versions\<id>.
+    $scratch = Join-Path $OutputDirectory 'launcher-build'
+    New-Item -ItemType Directory -Path $scratch | Out-Null
+    $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($executable)
+    $stream = [IO.File]::Create((Join-Path $scratch 'launcher.ico'))
+    try { $icon.Save($stream) } finally { $stream.Dispose(); $icon.Dispose() }
+    Push-Location $scratch
+    try {
+        '1 ICON "launcher.ico"' | Set-Content launcher.rc -Encoding ascii
+        & windres -i launcher.rc -o launcher.o -O coff
+        if ($LASTEXITCODE) { throw 'Launcher icon compilation failed' }
+        & gcc -std=c11 -Wall -Wextra -Werror -Os -s -mwindows -municode (Join-Path $root 'src\windows_launcher.c') launcher.o -lole32 -luuid -o ..\tgrust-launcher.exe
+        if ($LASTEXITCODE) { throw 'Windows launcher compilation failed' }
+        Remove-Item -LiteralPath 'launcher.ico','launcher.rc','launcher.o'
+    } finally { Pop-Location }
+    Remove-Item -LiteralPath $scratch
     # Preserve the runtime layout used by GTK/GIO/GStreamer, without compilers,
     # MSYS POSIX emulation, package databases or the developer's credentials.
     foreach ($relative in @('lib\gio\modules', 'lib\gdk-pixbuf-2.0',

@@ -6,7 +6,7 @@
 
 ## Быстрый старт на Windows
 
-Скачайте `tgrust-windows-x86_64.zip` из [GitHub Releases](https://github.com/skae798/tgrust/releases/latest) и распакуйте весь архив. В PowerShell в папке пакета запустите `.\install-windows.ps1`, затем откройте **Пуск → Все приложения → tgrust**. Установленный клиент проверяет обновления с GitHub. Для запуска из папки используйте `tgrust.cmd`, для демо с вымышленными данными — `.\tgrust.cmd --demo`. [Подробности для Windows](docs/windows.md)
+Скачайте `tgrust-windows-x86_64.zip` из [GitHub Releases](https://github.com/skae798/tgrust/releases/latest) и распакуйте весь архив. В PowerShell в папке пакета запустите `.\install-windows.ps1`, затем откройте **Пуск → Все приложения → tgrust**. Закрепите tgrust из меню «Пуск» на панели задач. Ярлык запускает актуальную версию после обновления с GitHub. Для запуска из папки используйте `tgrust.cmd`, для демо с вымышленными данными — `.\tgrust.cmd --demo`. [Подробности для Windows](docs/windows.md)
 
 ## Запуск на Linux
 

@@ -6,7 +6,7 @@ An unofficial Telegram client built with Rust, GTK4, and Libadwaita. Windows x86
 
 ## Quick start on Windows
 
-Download `tgrust-windows-x86_64.zip` from [GitHub Releases](https://github.com/skae798/tgrust/releases/latest) and extract the whole archive. Run `.\install-windows.ps1` in PowerShell from the package folder, then open **Start → All apps → tgrust**. The installed client checks for GitHub updates. To launch from the folder, open `tgrust.cmd`, or run `.\tgrust.cmd --demo` for fictional data. [Windows guide](docs/windows.md#english)
+Download `tgrust-windows-x86_64.zip` from [GitHub Releases](https://github.com/skae798/tgrust/releases/latest) and extract the whole archive. Run `.\install-windows.ps1` in PowerShell from the package folder, then open **Start → All apps → tgrust**. Pin tgrust from the Start menu to the taskbar. The shortcut follows the active version after GitHub updates. To launch from the folder, open `tgrust.cmd`, or run `.\tgrust.cmd --demo` for fictional data. [Windows guide](docs/windows.md#english)
 
 ## Launching on Linux
 

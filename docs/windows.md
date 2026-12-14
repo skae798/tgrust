@@ -30,6 +30,11 @@ Unix-права 0700/0600 сохраняются на Linux. Дополните�
 выпуска. Установщик сверяет SHA-256 файлов, копирует выпуск в
 `%LOCALAPPDATA%\Programs\tgrust` и добавляет ярлык в «Пуск → Все приложения».
 
+Для панели задач закрепите tgrust из меню «Пуск». Ярлык и автозапуск
+используют постоянный файл `%LOCALAPPDATA%\Programs\tgrust\tgrust.exe`.
+Он читает `current.txt` перед каждым запуском. После обновления закройте
+все окна tgrust и запустите его снова. Не закрепляйте файл из `versions`.
+
 Установленный клиент проверяет выпуск GitHub при запуске и каждые шесть
 часов. Ручная проверка доступна в меню приложения → «Обновления клиента».
 Клиент сверяет размер и SHA-256 ZIP с метаданными GitHub, проверяет
@@ -88,6 +93,11 @@ git diff --check
 демо не подтверждают реальный вход, доставку и восстановление авторизации.
 
 ## English
+
+Pin tgrust from Start. The taskbar shortcut and startup entry use the
+permanent launcher in `%LOCALAPPDATA%\Programs\tgrust`. It reads
+`current.txt` at each launch. Close all tgrust windows and reopen after
+updating. Avoid pinning a specific executable from `versions`.
 
 This native Windows x86-64 build retains the GTK4/Libadwaita interface.
 Extract the whole folder and run `tgrust.cmd`, or `tgrust.cmd --demo` for

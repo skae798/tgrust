@@ -126,6 +126,14 @@ fn main() -> ExitCode {
         eprintln!("Не удалось настроить декодер / Cannot configure video decoding: {error}");
         return ExitCode::FAILURE;
     }
+    #[cfg(windows)]
+    if !options.demo && updater::Installation::detect(false).is_ok() {
+        // Match the stable shortcut instead of grouping by the versioned EXE.
+        let id: Vec<u16> = APP_ID.encode_utf16().chain([0]).collect();
+        unsafe {
+            windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
+        }
+    }
     let app = application(options.demo);
     if options.software_video {
         if let Err(error) = app.register(None::<&gtk::gio::Cancellable>) {
