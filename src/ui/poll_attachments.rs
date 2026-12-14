@@ -424,7 +424,7 @@ impl Ui {
                         .map_err(anyhow::Error::from)
                 });
                 match texture {
-                    Ok(texture) => self.present_photo(&texture, save),
+                    Ok(texture) => self.present_photo(&texture, save, None, None),
                     Err(error) => self.toast(&format!("Не удалось открыть фото. {error}")),
                 }
             } else if let Some(client) = self.client.borrow().clone() {
@@ -445,14 +445,14 @@ impl Ui {
                                 .map_err(anyhow::Error::from)
                         });
                         match result {
-                            Ok(texture) => ui.present_photo(&texture, save),
+                            Ok(texture) => ui.present_photo(&texture, save, None, None),
                             Err(error) => ui.toast(&format!("Не удалось открыть фото. {error}")),
                         }
                     },
                 );
             }
         } else if let Some(kind) = media.playback {
-            self.inline_audio.take();
+            self.stop_audio();
             let client = self.client.borrow().clone();
             let demo = self.is_demo.get();
             let selected_video = demo

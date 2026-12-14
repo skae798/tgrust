@@ -1,5 +1,9 @@
+mod engine;
+use engine::Command;
+pub use engine::{Mix, Status};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::{Arc, mpsc};
 
 use adw::prelude::*;
 use gtk::glib;
@@ -148,8 +152,8 @@ impl AudioCard {
         });
     }
 
-    fn update(&self, stream: Option<&gtk::MediaFile>, loading: Option<&str>, failed: bool) {
-        let playing = stream.is_some_and(gtk::prelude::MediaStreamExt::is_playing);
+    fn update(&self, stream: Option<&Status>, loading: Option<&str>, failed: bool) {
+        let playing = stream.is_some_and(|s| s.playing);
         let hint = if let Some(loading) = loading {
             loading
         } else if failed {
@@ -181,14 +185,14 @@ impl AudioCard {
             }
         }
         self.updating.set(true);
-        let elapsed = stream.map_or(0, |stream| stream.timestamp().max(0));
+        let elapsed = stream.map_or(0, |stream| stream.position.max(0));
         let duration = stream
-            .map(|stream| stream.duration())
+            .map(|stream| stream.duration)
             .filter(|duration| *duration > 0)
             .or(self.duration);
-        let can_seek = stream.is_some_and(|stream| stream.is_seekable() && stream.duration() > 0);
+        let can_seek = stream.is_some_and(|stream| stream.seekable && stream.duration > 0);
         self.position.set_sensitive(can_seek);
-        if !stream.is_some_and(gtk::prelude::MediaStreamExt::is_seeking) {
+        {
             self.position.set_value(
                 duration
                     .filter(|duration| *duration > 0)
@@ -271,8 +275,11 @@ fn line(text: &str) -> gtk::Label {
 pub struct InlinePlayer {
     context: PlaybackContext,
     card: RefCell<AudioCard>,
-    source: RefCell<Option<PlaybackSource>>,
-    stream: RefCell<Option<gtk::MediaFile>>,
+    source: RefCell<Option<Arc<PlaybackSource>>>,
+    stream: Cell<Option<Status>>,
+    commands: RefCell<Option<mpsc::Sender<Command>>>,
+    mix: Cell<Mix>,
+    changed: Box<dyn Fn(&InlinePlayer)>,
     task: RefCell<Option<tokio::task::AbortHandle>>,
     loading: RefCell<Option<String>>,
     failed: Cell<bool>,
@@ -280,12 +287,21 @@ pub struct InlinePlayer {
 }
 
 impl InlinePlayer {
-    pub fn open(context: PlaybackContext, card: AudioCard, toasts: adw::ToastOverlay) -> Rc<Self> {
+    pub fn open(
+        context: PlaybackContext,
+        card: AudioCard,
+        toasts: adw::ToastOverlay,
+        mix: Mix,
+        changed: impl Fn(&InlinePlayer) + 'static,
+    ) -> Rc<Self> {
         let player = Rc::new(Self {
             context,
             card: RefCell::new(card),
             source: RefCell::new(None),
-            stream: RefCell::new(None),
+            stream: Cell::new(None),
+            commands: RefCell::new(None),
+            mix: Cell::new(mix),
+            changed: Box::new(changed),
             task: RefCell::new(None),
             loading: RefCell::new(None),
             failed: Cell::new(false),
@@ -304,46 +320,41 @@ impl InlinePlayer {
         self.loading.borrow().is_some()
     }
 
+    pub fn status(&self) -> Option<Status> {
+        self.stream.get()
+    }
+    pub fn failed(&self) -> bool {
+        self.failed.get()
+    }
+    fn send(&self, command: Command) {
+        if let Some(tx) = self.commands.borrow().as_ref() {
+            let _ = tx.send(command);
+        }
+    }
+    pub fn set_mix(&self, mix: Mix) {
+        self.mix.set(mix);
+        self.send(Command::Mix(mix));
+    }
     pub fn toggle(self: &Rc<Self>) {
         if self.failed.get() {
-            let streaming = matches!(
-                self.source.borrow().as_ref(),
-                Some(PlaybackSource::Stream(..))
-            );
-            if streaming {
-                self.source.take();
-                self.load(true);
-            } else if self.source.borrow().is_some() {
-                self.prepare();
-            } else {
-                self.load(false);
-            }
-        } else if let Some(stream) = self.stream.borrow().clone() {
-            if stream.is_playing() {
-                stream.pause();
-            } else {
-                if stream.is_ended() && stream.is_seekable() {
-                    stream.seek(0);
-                }
-                stream.play();
-            }
+            let whole = self
+                .source
+                .borrow()
+                .as_deref()
+                .is_some_and(|s| matches!(s, PlaybackSource::Stream(..)));
+            self.load(whole);
+        } else {
+            self.send(Command::Toggle);
         }
     }
-
     pub fn seek(&self, fraction: f64) {
-        let stream = self.stream.borrow().clone();
-        if let Some(stream) = stream.filter(|stream| stream.is_seekable() && stream.duration() > 0)
-        {
-            let target = (fraction * stream.duration() as f64) as i64;
-            if target.abs_diff(stream.timestamp()) > 1 {
-                stream.seek(target);
-            }
-        }
+        self.send(Command::Seek(fraction.clamp(0., 1.)));
     }
-
     fn load(self: &Rc<Self>, whole: bool) {
-        if let Some(media) = self.stream.take() {
-            media.clear();
+        self.commands.take();
+        self.stream.take();
+        if let Some(PlaybackSource::Stream(_, stream)) = self.source.take().as_deref() {
+            stream.cancel();
         }
         self.loading("Загрузка аудио… Нажмите для отмены");
         let (progress, mut updates) = watch::channel(PlaybackProgress::default());
@@ -384,8 +395,7 @@ impl InlinePlayer {
             player.task.take();
             match result {
                 Ok(file) if file.media() == player.context.media => {
-                    player.source.replace(Some(file));
-                    player.prepare();
+                    player.prepare(Arc::new(file));
                 }
                 Ok(_) => player.error("Аудио в сообщении изменилось. Обновите чат."),
                 Err(error) => player.error(&format!("Не удалось загрузить аудио. {error}")),
@@ -393,50 +403,45 @@ impl InlinePlayer {
         });
     }
 
-    fn prepare(self: &Rc<Self>) {
-        let Some(file) = self
-            .source
-            .borrow()
-            .as_ref()
-            .map(|source| crate::media_viewer::media_input(source, &self.context.runtime))
-        else {
-            return;
-        };
+    fn prepare(self: &Rc<Self>, file: Arc<PlaybackSource>) {
+        self.source.replace(Some(file.clone()));
         self.loading("Подготовка аудио… Нажмите для отмены");
-        let file = match file {
-            Ok(file) => file,
-            Err(error) => {
-                self.error(&format!("Не удалось открыть аудио: {error}"));
-                return;
-            }
-        };
-        let stream = gtk::MediaFile::new();
-        if let Some(previous) = self.stream.replace(Some(stream.clone())) {
-            previous.clear();
+        let (commands, rx) = mpsc::channel();
+        let (updates, mut state) = watch::channel(Ok(None));
+        let runtime = self.context.runtime.clone();
+        let muted = self.context.muted;
+        let mix = self.mix.get();
+        if let Err(e) = std::thread::Builder::new()
+            .name("audio-player".into())
+            .spawn(move || {
+                if let Err(e) = engine::run(file, runtime, muted, mix, rx, &updates) {
+                    let _ = updates.send_replace(Err(e.to_string()));
+                }
+            })
+        {
+            self.error(&e.to_string());
+            return;
         }
-        stream.connect_notify_local(
-            None,
-            glib::clone!(
-                #[weak(rename_to = player)]
-                self,
-                move |stream, property| {
-                    if player.stream.borrow().as_ref() != Some(stream) {
-                        return;
-                    }
-                    if property.name() == "error"
-                        && let Some(error) = stream.error()
-                    {
-                        player.error(&format!("Не удалось воспроизвести аудио. {error}"));
-                    } else if stream.is_prepared() && !player.failed.get() {
+        self.commands.replace(Some(commands));
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            while state.changed().await.is_ok() {
+                let Some(player) = weak.upgrade() else { break };
+                let result = state.borrow_and_update().clone();
+                match result {
+                    Ok(Some(status)) => {
                         player.loading.take();
+                        player.stream.set(Some(status));
                         player.update();
                     }
+                    Err(e) => {
+                        player.error(&format!("Не удалось воспроизвести аудио. {e}"));
+                        break;
+                    }
+                    Ok(None) => (),
                 }
-            ),
-        );
-        file.bind(&stream);
-        stream.set_muted(self.context.muted);
-        stream.play();
+            }
+        });
     }
 
     fn loading(&self, status: &str) {
@@ -453,16 +458,15 @@ impl InlinePlayer {
     }
 
     fn update(&self) {
-        let stream = self.stream.borrow();
+        let stream = self.stream.get();
         let loading = self.loading.borrow();
         let failed = self.failed.get();
         self.card.borrow().update(
-            stream
-                .as_ref()
-                .filter(|stream| stream.is_prepared() && !failed && loading.is_none()),
+            stream.as_ref().filter(|_| !failed && loading.is_none()),
             loading.as_deref(),
             failed,
         );
+        (self.changed)(self);
     }
 }
 
@@ -471,13 +475,10 @@ impl Drop for InlinePlayer {
         if let Some(task) = self.task.get_mut().take() {
             task.abort();
         }
-        if let Some(PlaybackSource::Stream(_, stream)) = self.source.get_mut().as_ref() {
+        if let Some(PlaybackSource::Stream(_, stream)) = self.source.get_mut().as_deref() {
             stream.cancel();
         }
-        if let Some(stream) = self.stream.get_mut().take() {
-            stream.pause();
-            stream.clear();
-        }
+        self.commands.take();
         self.card.get_mut().update(None, None, false);
     }
 }
@@ -510,7 +511,8 @@ mod tests {
             let context = PlaybackContext {
                 runtime: runtime.handle().clone(),
                 media,
-                muted: true,
+                // Exercise the actual audio sink with a silent synthetic file.
+                muted: false,
                 load: Box::new(move |_, _| {
                     let bytes = bytes.clone();
                     Box::pin(async move {
@@ -526,19 +528,16 @@ mod tests {
             let window = gtk::Window::builder().child(&toasts).build();
             window.present();
             let started = Instant::now();
-            let player = InlinePlayer::open(context, card, toasts);
+            let player = InlinePlayer::open(context, card, toasts, Mix::default(), |_| {});
             let mut longest = Duration::ZERO;
             loop {
                 let tick = Instant::now();
                 glib::MainContext::default().iteration(false);
                 longest = longest.max(tick.elapsed());
                 assert!(!player.failed.get(), "voice playback failed");
-                if player
-                    .stream
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|s| s.timestamp() > 1_000_000 && s.duration() >= 43_900_000)
-                {
+                if player.stream.get().as_ref().is_some_and(|s| {
+                    s.position > 1_000_000 && s.duration >= 43_900_000 && s.equalizer && s.seekable
+                }) {
                     break;
                 }
                 assert!(
@@ -550,7 +549,7 @@ mod tests {
             eprintln!("Playback started; longest GTK dispatch {longest:?}");
             player.seek(0.95);
             let deadline = Instant::now() + Duration::from_secs(8);
-            while !player.stream.borrow().as_ref().unwrap().is_ended() {
+            while !player.stream.get().unwrap().ended {
                 let tick = Instant::now();
                 glib::MainContext::default().iteration(false);
                 longest = longest.max(tick.elapsed());

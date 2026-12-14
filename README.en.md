@@ -29,6 +29,8 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 
 - Click a hashtag to search the chat, code to copy it, or a bot command to insert it into the composer.
 - Drop or paste a file into the conversation. Upload progress appears above the composer.
+- Play music or a voice message to show the player above the composer. Adjust volume, use the three-band equalizer, repeat a track or shuffle the loaded history of the current chat or topic.
+- Browse photos and videos using the viewer buttons or **Page Up / Page Down**. Arrow keys switch photos or seek five seconds in a video.
 - On Windows, reply or mark a message as read from its notification. Choose **F10 → Уведомления и звук** (Notifications and sound) to adjust volume, previews and screen position.
 
 ![Notification with Reply and Mark as read actions](docs/screenshots/pult-notice.png)

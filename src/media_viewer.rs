@@ -102,8 +102,18 @@ pub fn open(
     context: PlaybackContext,
     save: Option<SaveAttachment>,
 ) -> adw::Window {
+    open_with_header(parent, context, save, None, |_, _| {})
+}
+pub fn open_with_header(
+    parent: &adw::ApplicationWindow,
+    context: PlaybackContext,
+    save: Option<SaveAttachment>,
+    reuse: Option<adw::Window>,
+    decorate: impl FnOnce(&adw::Window, &adw::HeaderBar),
+) -> adw::Window {
     let screen = monitor_size(parent);
-    let window = viewer_window(parent, context.media.title());
+    let window = reuse.unwrap_or_else(|| viewer_window(parent, context.media.title()));
+    window.set_title(Some(context.media.title()));
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::builder()
         .show_title(false)
@@ -186,6 +196,7 @@ pub fn open(
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
+    decorate(&window, &header);
     let state = Rc::new(Viewer {
         context,
         window: window.downgrade(),
@@ -276,13 +287,14 @@ pub fn open(
             glib::Propagation::Proceed
         }
     ));
-    window.add_controller(keys);
-    constrain_to_workspace(&window, screen);
+    toasts.add_controller(keys);
+    if !window.is_realized() {
+        constrain_to_workspace(&window, screen);
+    }
     state.load(false);
-    window.connect_close_request(move |_| {
-        state.stop();
-        glib::Propagation::Proceed
-    });
+    // The content owns this player. Replacing it in the same gallery window
+    // must cancel the previous stream and remove its keyboard handlers.
+    toasts.connect_unrealize(move |_| state.stop());
     window.present();
     window
 }

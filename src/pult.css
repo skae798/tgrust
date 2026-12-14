@@ -294,3 +294,6 @@
 .tgrust-pult .upload-meter trough { background: #424d57; min-height: 5px; }
 .tgrust-pult .upload-meter progress { background: #f4b456; min-height: 5px; }
 .tgrust-pult .upload-meter text { opacity: 1; color: #ffcf8e; font-size: 0.92em; font-variant-numeric: tabular-nums; }
+
+.tgrust-pult .audio-panel { background: #191f25; border-top: 1px solid var(--accent-bg-color); }
+.tgrust-pult .audio-panel .numeric { font-family: monospace; color: var(--accent-bg-color); }
