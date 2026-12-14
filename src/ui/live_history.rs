@@ -255,8 +255,7 @@ impl Ui {
             }
             return;
         };
-        let was_bottom =
-            self.history_at_bottom() && !self.has_newer.get() && self.search_anchor.get().is_none();
+        let was_bottom = self.follow_live_history();
         // Cache/answer-list effects are processed even when an RPC already replayed
         // these events into the selected conversation.
         for update in &batch.updates {
