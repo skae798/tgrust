@@ -239,11 +239,18 @@ mod tests {
             let levels = Rc::new(Levels::load(path.clone()));
             levels.set_audio(0.29);
             let controls = PlaybackControls::with_levels(false, levels.clone());
-            let first = gtk::MediaFile::new();
+            // GtkGstMediaFile creates its GstPlay when the source is bound.
+            // A bare MediaFile cannot receive volume changes on GTK 4.24.
+            let media = || {
+                let bytes = glib::Bytes::from_static(include_bytes!("../data/demo-audio.wav"));
+                let input = gtk::gio::MemoryInputStream::from_bytes(&bytes);
+                gtk::MediaFile::for_input_stream(&input)
+            };
+            let first = media();
             controls.restore_volume(&first);
             controls.set_media_stream(Some(&first));
             controls.volume.set_value(0.65);
-            let second = gtk::MediaFile::new();
+            let second = media();
             controls.restore_volume(&second);
             assert_eq!(second.volume(), 0.65);
             assert!(!second.is_muted());
@@ -254,7 +261,7 @@ mod tests {
             let restored = Rc::new(Levels::load(path.clone()));
             assert_eq!(restored.audio(), 0.29);
             let controls = PlaybackControls::with_levels(false, restored.clone());
-            let third = gtk::MediaFile::new();
+            let third = media();
             controls.restore_volume(&third);
             assert!(third.is_muted());
             controls.set_media_stream(Some(&third));
