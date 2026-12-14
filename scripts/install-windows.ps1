@@ -33,6 +33,20 @@ set /p "version="<"%~dp0current.txt"
 if not defined version exit /b 1
 call "%~dp0versions\%version%\tgrust.cmd" %*
 "@ | Set-Content -LiteralPath $launcher -Encoding ascii
+# Keep the shell target stable across both manual and in-app updates.
+$native = Join-Path $install 'tgrust.exe'
+$next = Join-Path $install "launcher-$version.exe"
+Copy-Item -LiteralPath (Join-Path $destination 'tgrust-launcher.exe') -Destination $next
+if ([IO.File]::Exists($native)) {
+    [IO.File]::Replace($next, $native, [NullString]::Value)
+} else {
+    [IO.File]::Move($next, $native)
+}
+$process = Start-Process -FilePath $native -ArgumentList '--create-shortcut' -WindowStyle Hidden -PassThru -Wait
+$template = Join-Path $install 'tgrust.lnk'
+if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $template)) {
+    throw 'Failed to create the Windows application shortcut'
+}
 $pointer = Join-Path $install "current-$version.txt"
 Set-Content -LiteralPath $pointer -Value $version -Encoding ascii
 $current = Join-Path $install 'current.txt'
@@ -50,12 +64,22 @@ try {
 
 $programs = [Environment]::GetFolderPath('Programs')
 $shortcutPath = Join-Path $programs 'tgrust.lnk'
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $launcher
-$shortcut.WorkingDirectory = $install
-$shortcut.IconLocation = "$(Join-Path $destination 'bin\tgrust.exe'),0"
-$shortcut.Description = 'tgrust - Telegram'
-$shortcut.WindowStyle = 7
-$shortcut.Save()
+Copy-Item -LiteralPath $template -Destination $shortcutPath -Force
+# Migrate only existing tgrust shortcuts owned by this installation.
+$startup = [Environment]::GetFolderPath('Startup')
+$pins = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+$links = @(Get-ChildItem -LiteralPath $startup -Filter 'tgrust - *.lnk' -File | Select-Object -ExpandProperty FullName)
+if (Test-Path -LiteralPath $pins) {
+    $links += @(Get-ChildItem -LiteralPath $pins -Filter 'tgrust*.lnk' -File | Select-Object -ExpandProperty FullName)
+}
+$shell = New-Object -ComObject WScript.Shell
+foreach ($path in $links) {
+    if (!(Test-Path -LiteralPath $path)) { continue }
+    $link = $shell.CreateShortcut($path)
+    if (!$link.Arguments -and ($link.TargetPath -eq $launcher -or $link.TargetPath -eq $native -or
+        $link.TargetPath -match ('^' + [regex]::Escape($versions) + '\\[a-z0-9-]+\\bin\\tgrust\.exe$'))) {
+        Copy-Item -LiteralPath $template -Destination $path -Force
+    }
+}
 Write-Output "Installed tgrust in $destination"
 Write-Output "Start menu shortcut: $shortcutPath"

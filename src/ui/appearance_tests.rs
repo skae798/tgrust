@@ -420,6 +420,23 @@ fn pult_alerts_and_poll_cards() {
                 .unwrap()
         };
         assert_eq!(chooser().selected(), 3);
+        chooser().set_selected(1);
+        super::menu_tests::widgets(&window.visible_dialog().unwrap())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some("Проверить уведомление"))
+            .unwrap()
+            .emit_clicked();
+        let popup = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.widget_name() == "alert-sample")
+            .unwrap();
+        settle(|| popup.is_mapped() && popup.width() > 0);
+        paint(&window);
+        paint(&window);
+        assert_top_right(&window, &popup);
+        popup.destroy();
         chooser().set_selected(0);
         super::menu_tests::widgets(&window.visible_dialog().unwrap())
             .into_iter()
@@ -596,4 +613,42 @@ fn pult_attachment_progress_stays_in_its_row_and_chat() {
         }
         window.close();
     });
+}
+
+#[cfg(windows)]
+fn assert_top_right(parent: &adw::ApplicationWindow, popup: &gtk::Window) {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct MonitorInfo {
+        size: u32,
+        monitor: [i32; 4],
+        work: [i32; 4],
+        flags: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut i32) -> i32;
+        fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+    }
+    let mut info = MonitorInfo {
+        size: std::mem::size_of::<MonitorInfo>() as u32,
+        ..Default::default()
+    };
+    let mut rect = [0; 4];
+    unsafe {
+        let monitor = MonitorFromWindow(crate::alerts::handle(parent), 1);
+        assert_ne!(GetMonitorInfoW(monitor, &mut info), 0);
+        assert_ne!(
+            GetWindowRect(crate::alerts::handle(popup), rect.as_mut_ptr()),
+            0
+        );
+    }
+    assert_eq!(
+        (info.work[2] - rect[2], rect[1] - info.work[1]),
+        (16, 16),
+        "popup {rect:?}, work {:?}",
+        info.work
+    );
 }

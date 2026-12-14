@@ -70,6 +70,7 @@ jobs:
             $env:TGRUST_WINDOWS_UPDATE_BUILD = $env:GITHUB_RUN_NUMBER
           }
           ./scripts/build-windows.ps1 -MsysRoot $env:MSYS_ROOT
+          ./scripts/test-windows-launcher.ps1 -PackageDirectory 'dist/tgrust-windows-x86_64'
           ./scripts/smoke-windows-package.ps1 -PackageDirectory 'dist/tgrust-windows-x86_64'
           $archive = 'dist/tgrust-windows-x86_64.zip'
           Compress-Archive -LiteralPath 'dist/tgrust-windows-x86_64' -DestinationPath $archive

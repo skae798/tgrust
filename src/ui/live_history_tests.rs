@@ -264,6 +264,87 @@ fn evicted_received_events_reconcile_instead_of_retrying_an_unusable_cursor() {
 
 #[test]
 #[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn incoming_message_preserves_scrolling_during_both_history_updates() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene("io.github.skae798.tgrust.LiveScroll", 0);
+        let state = source(&ui);
+        let before = *ui.messages.borrow().first_key_value().unwrap().0;
+        ui.load_history(Some(before));
+        settle("older page", || {
+            !ui.history_refresh.get() && ui.history_scroll.get().is_none()
+        });
+        let adjustment = ui.scroll.vadjustment();
+        adjustment.set_value(adjustment.upper() * 0.32);
+        let HistoryScroll::Message { id, offset } = ui.history_position() else {
+            panic!("Missing older anchor")
+        };
+        assert!(id < before);
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        let mut incoming = ui.messages.borrow()[&240].clone();
+        incoming.id = 241;
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(incoming.clone());
+        publish(&state, 1, incoming, true);
+        ui.refresh_received_history();
+        assert!(ui.history_scroll.get().is_some());
+        let start = adjustment.value();
+        let clock = ui.history.frame_clock().unwrap();
+        let positions = Rc::new(RefCell::new(Vec::new()));
+        let handler = clock.connect_after_paint({
+            let positions = positions.clone();
+            let weak = Rc::downgrade(&ui);
+            move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    let y = ui
+                        .message_bubble(id)
+                        .and_then(|row| row.compute_bounds(&ui.scroll))
+                        .map(|bounds| bounds.y());
+                    positions.borrow_mut().push(y);
+                }
+            }
+        });
+        // The reader keeps scrolling while the pushed message is being laid out.
+        adjustment.set_value(start + 430.0);
+        settle("live paint", || ui.history_scroll.get().is_none());
+        assert!(
+            (adjustment.value() - start - 430.0).abs() <= 1.0,
+            "Live paint moved the viewport by {}",
+            adjustment.value() - start - 430.0
+        );
+        let split = positions.borrow().len();
+        assert!(split > 0);
+        release.send(()).unwrap();
+        settle("metadata response", || !ui.history_refresh.get());
+        assert!(ui.history_scroll.get().is_some());
+        adjustment.set_value(adjustment.value() - 210.0);
+        settle("metadata paint", || ui.history_scroll.get().is_none());
+        clock.disconnect(handler);
+        let positions = positions.borrow();
+        assert!(positions.len() > split);
+        let final_y = positions.last().unwrap().unwrap();
+        assert!(
+            positions.iter().all(|y| y
+                .is_some_and(|y| (y - final_y).abs() <= 1.0 || (y - final_y + 210.0).abs() <= 1.0)),
+            "unexpected jump: {positions:?}"
+        );
+        let y = ui
+            .message_bubble(id)
+            .unwrap()
+            .compute_bounds(&ui.history)
+            .unwrap()
+            .y();
+        assert!((f64::from(y) - adjustment.value() - offset + 220.0).abs() <= 1.0);
+        assert!(ui.messages.borrow().contains_key(&241));
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
 fn received_updates_keep_the_unread_window_and_visible_anchor() {
     gtk::test_synced(|| {
         let (window, ui) =

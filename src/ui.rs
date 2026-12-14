@@ -1678,7 +1678,9 @@ fn build_window_sized(
             if let Some(target) = ui.conversation()
                 && ui.chat_in_foreground(target.chat)
             {
-                ui.withdraw_conversation_notification(target);
+                if ui.follow_live_history() {
+                    ui.withdraw_conversation_notification(target);
+                }
                 ui.schedule_visible_read();
             }
         }
@@ -2181,7 +2183,9 @@ impl Ui {
         glib::MainContext::default().spawn_local(async move {
             while let Some(message) = desktop_messages.recv().await {
                 let Some(ui) = weak.upgrade() else { break };
-                if !ui.conversation_in_foreground(ui.notification_target(&message)) {
+                if !ui.conversation_in_foreground(ui.notification_target(&message))
+                    || !ui.follow_live_history()
+                {
                     ui.notify_message(&message);
                 }
             }
@@ -2462,8 +2466,15 @@ impl Ui {
                 match result {
                     Ok(chats) => {
                         let previous = ui.selection.get().and_then(|id| ui.chat_view(id));
-                        for chat in chats.iter().filter(|chat| chat.unread == 0 || chat.muted) {
-                            ui.withdraw_chat_notification(chat.id);
+                        // A dialogs RPC can predate a live notification. A stale
+                        // zero count alone cannot acknowledge a newer message.
+                        for (&target, &message) in ui.notified_messages.borrow().iter() {
+                            if let Some(chat) = chats.iter().find(|c| c.id == target.chat)
+                                && (target.topic.is_none() && chat.muted
+                                    || chat.unread == 0 && chat.last_message_id >= message)
+                            {
+                                ui.withdraw_conversation_notification(target);
+                            }
                         }
                         ui.chats.replace(chats);
                         #[cfg(windows)]
@@ -5431,6 +5442,15 @@ impl Ui {
         HistoryScroll::Value(value)
     }
 
+    fn follow_live_history(&self) -> bool {
+        !self.has_newer.get()
+            && self.search_anchor.get().is_none()
+            && self.history_scroll.get().map_or_else(
+                || self.history_at_bottom(),
+                |position| matches!(position, HistoryScroll::Bottom),
+            )
+    }
+
     fn history_at_bottom(&self) -> bool {
         let adjustment = self.scroll.vadjustment();
         adjustment.upper() - adjustment.page_size() - adjustment.value() < 36.0
@@ -5509,9 +5529,7 @@ impl Ui {
             self.older_history_pending.set(true);
         }
         if self.loaded.get() && self.has_received_source() {
-            let was_bottom = self.history_at_bottom()
-                && !self.has_newer.get()
-                && self.search_anchor.get().is_none();
+            let was_bottom = self.follow_live_history();
             if let Some(batch) = self.received_since(id, self.history_received_cursor.get()) {
                 let applied = self.apply_received_to_current(&batch);
                 if applied.changed {
@@ -6327,6 +6345,16 @@ impl Ui {
         }
         let adjustment = self.scroll.vadjustment();
         let generation = self.generation.get();
+        // Only track motion in an existing conversation. A prepend adjusts
+        // the viewport by the height of the inserted page before the first
+        // paint, and initial/search navigation supplies its own destination.
+        let last_value = Cell::new(
+            (matches!(position, HistoryScroll::Message { .. })
+                && self.prepend_scroll.get().is_none()
+                && !self.unread_position_pending.get()
+                && !self.scroll_to_search_result.get())
+            .then(|| adjustment.value()),
+        );
         let frame = Cell::new(0);
         self.history.add_tick_callback(glib::clone!(
             #[weak(rename_to = ui)]
@@ -6342,8 +6370,19 @@ impl Ui {
                     return glib::ControlFlow::Continue;
                 }
                 ui.prepend_scroll.set(None);
-                if let Some(position) = ui.history_scroll.get() {
+                if let Some(mut position) = ui.history_scroll.get() {
+                    // A wheel, scrollbar or kinetic scroll can move the view
+                    // between ticks. Carry that distance into both restores.
+                    if let HistoryScroll::Message { ref mut offset, .. } = position
+                        && let Some(previous) = last_value.get()
+                    {
+                        let limit =
+                            (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+                        *offset -= adjustment.value() - previous.clamp(adjustment.lower(), limit);
+                        ui.history_scroll.set(Some(position));
+                    }
                     ui.restore_history_position(position);
+                    last_value.set(Some(adjustment.value()));
                     // On Wayland the initial configure can reflow rows during
                     // this frame's layout, after the tick. Keep the anchor
                     // pending through that layout before enabling read tracking.

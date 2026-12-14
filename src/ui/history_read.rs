@@ -114,6 +114,14 @@ impl Ui {
         let Some(max_id) = self.visible_history_max(self.chat_in_foreground(target.chat)) else {
             return;
         };
+        if self
+            .notified_messages
+            .borrow()
+            .get(&target)
+            .is_some_and(|id| *id <= max_id)
+        {
+            self.withdraw_conversation_notification(target);
+        }
         self.acknowledge_visible_history(target, max_id);
     }
 

@@ -205,19 +205,7 @@ impl Alerts {
             ));
         }
         self.popup.replace(Some((id, popup.clone())));
-        gtk::prelude::WidgetExt::realize(&popup);
-        unsafe { tgrust_place_banner(handle(&popup), handle(parent), corner) }
-        popup.set_visible(true);
-        popup.add_tick_callback(glib::clone!(
-            #[weak]
-            parent,
-            #[upgrade_or]
-            glib::ControlFlow::Break,
-            move |w, _| {
-                unsafe { tgrust_place_banner(handle(w), handle(&parent), corner) }
-                glib::ControlFlow::Break
-            }
-        ));
+        show_banner(&popup, parent, corner);
         glib::timeout_add_local_once(
             Duration::from_secs(6),
             glib::clone!(
@@ -305,7 +293,7 @@ impl Alerts {
         let scale = gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.);
         scale.set_value(volume.into());
         label.set_mnemonic_widget(Some(&scale));
-        let test = gtk::Button::with_label("Проверить звук");
+        let test = gtk::Button::with_label("Проверить уведомление");
         let save = gtk::Button::with_label("Сохранить");
         save.add_css_class("suggested-action");
         let error = gtk::Label::new(Some("Не удалось сохранить настройки"));
@@ -330,7 +318,49 @@ impl Alerts {
         test.connect_clicked(glib::clone!(
             #[weak]
             scale,
-            move |_| play(scale.value().round() as u8)
+            #[weak]
+            parent,
+            #[weak]
+            position,
+            #[weak]
+            preview,
+            #[weak(rename_to=alerts)]
+            self,
+            move |_| {
+                let content = crate::model::NoticeContent {
+                    sender: "tgrust".into(),
+                    avatar: None,
+                    preview: "Так выглядит уведомление о новом сообщении".into(),
+                };
+                let (popup, open, close, actions) = banner(
+                    "Проверка уведомления",
+                    &content,
+                    preview.is_active(),
+                    parent.has_css_class("tgrust-pult"),
+                );
+                popup.set_widget_name("alert-sample");
+                actions.reply.set_visible(false);
+                actions.read.set_visible(false);
+                for button in [open, close] {
+                    button.connect_clicked(glib::clone!(
+                        #[weak]
+                        popup,
+                        move |_| popup.destroy()
+                    ));
+                }
+                show_banner(&popup, &parent, position.selected());
+                glib::timeout_add_local_once(
+                    Duration::from_secs(4),
+                    glib::clone!(
+                        #[weak]
+                        popup,
+                        move || popup.destroy()
+                    ),
+                );
+                if !alerts.demo {
+                    play(scale.value().round() as u8);
+                }
+            }
         ));
         save.connect_clicked(glib::clone!(
             #[weak(rename_to=alerts)]
@@ -364,6 +394,29 @@ impl Alerts {
         dialog.set_child(Some(&view));
         dialog.present(Some(parent));
     }
+}
+
+fn show_banner(popup: &gtk::Window, parent: &adw::ApplicationWindow, corner: u32) {
+    gtk::prelude::WidgetExt::realize(popup);
+    unsafe { tgrust_place_banner(handle(popup), handle(parent), corner) }
+    popup.set_visible(true);
+    // The first tick precedes GTK allocation. Position again with the
+    // measured window size, including wrapping and the monitor scale.
+    let first = Cell::new(true);
+    popup.add_tick_callback(glib::clone!(
+        #[weak]
+        parent,
+        #[upgrade_or]
+        glib::ControlFlow::Break,
+        move |w, _| {
+            unsafe { tgrust_place_banner(handle(w), handle(&parent), corner) }
+            if first.replace(false) {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        }
+    ));
 }
 
 pub(super) fn banner(
