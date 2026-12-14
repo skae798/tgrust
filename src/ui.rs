@@ -867,7 +867,7 @@ fn build_window_sized(
         .visible(false)
         .build();
     conversation.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let panel = player::Panel::new();
+    let panel = player::Panel::new(demo);
     conversation.append(&panel.root);
     conversation.append(&reply_bar);
     conversation.append(&upload_bar);

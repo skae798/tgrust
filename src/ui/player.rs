@@ -38,7 +38,7 @@ fn mode(icon: &str, hint: &str) -> gtk::ToggleButton {
     b
 }
 impl Panel {
-    pub fn new() -> Self {
+    pub fn new(demo: bool) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.set_visible(false);
         root.add_css_class("composer");
@@ -124,6 +124,9 @@ impl Panel {
                 sound.set_icon_name(icon);
             }
         ));
+        let levels = crate::playback_volume::levels(demo);
+        volume.set_value(levels.audio());
+        volume.connect_value_changed(move |slider| levels.set_audio(slider.value()));
         let equalizer = menu("preferences-system-symbolic", "Эквалайзер", eq.upcast_ref());
         let sliders = gtk::DrawingArea::builder()
             .content_width(16)
@@ -549,6 +552,7 @@ mod tests {
             panel.play.emit_clicked();
             settle(|| !status().playing);
             panel.volume.set_value(0.35);
+            assert_eq!(Panel::new(true).volume.value(), 0.35);
             panel.bands[1].set_value(5.);
             assert_eq!(panel.mix().bands, [0., 5., 0.]);
             assert!(window.width() <= 360, "window width {}", window.width());

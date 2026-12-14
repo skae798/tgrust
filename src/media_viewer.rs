@@ -13,6 +13,8 @@ use crate::model::{PlayableMedia, PlaybackProgress, PlaybackSource};
 
 #[cfg(test)]
 mod playback_tests;
+#[cfg(windows)]
+mod scaled;
 
 type PlaybackFuture = Pin<Box<dyn Future<Output = Result<PlaybackSource>> + Send>>;
 
@@ -188,7 +190,7 @@ pub fn open_with_header(
     audio.update_property(&[gtk::accessible::Property::Label("Воспроизведение аудио")]);
     visual.add_named(&audio, Some("audio"));
     stack.add_named(&visual, Some("player"));
-    let controls = crate::playback_controls::PlaybackControls::new();
+    let controls = crate::playback_controls::PlaybackControls::new(context.muted);
     controls.set_margin_start(8);
     controls.set_margin_end(8);
     controls.set_visible(false);
@@ -444,6 +446,14 @@ impl Viewer {
             }
         };
         self.controls.set_media_stream(None);
+        #[cfg(windows)]
+        let media = scaled::create(
+            kind,
+            self.screen,
+            self.picture.scale_factor(),
+            self.context.muted,
+        );
+        #[cfg(not(windows))]
         let media = gtk::MediaFile::new();
         if let Some(previous) = self.media.replace(Some(media.clone())) {
             previous.pause();
@@ -465,7 +475,7 @@ impl Viewer {
             window.set_title(Some(kind.title()));
         }
         file.bind(&media);
-        media.set_muted(self.context.muted);
+        self.controls.restore_volume(&media);
         media.play();
     }
 
