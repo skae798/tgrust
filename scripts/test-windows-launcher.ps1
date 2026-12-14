@@ -6,6 +6,26 @@ New-Item -ItemType Directory -Path $root | Out-Null
 try {
     $exe = Join-Path $root 'tgrust.exe'
     Copy-Item -LiteralPath (Join-Path $PackageDirectory 'tgrust-launcher.exe') -Destination $exe
+    # Compare what Explorer renders, including transparency.
+    $appIcon = [Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path (Join-Path $PackageDirectory 'bin\tgrust.exe')).Path)
+    $launcherIcon = [Drawing.Icon]::ExtractAssociatedIcon($exe)
+    $expected = $appIcon.ToBitmap()
+    $actual = $launcherIcon.ToBitmap()
+    try {
+        if ($actual.Size -ne $expected.Size) { throw 'Launcher icon size mismatch' }
+        for ($y = 0; $y -lt $actual.Height; $y++) {
+            for ($x = 0; $x -lt $actual.Width; $x++) {
+                if ($actual.GetPixel($x,$y).ToArgb() -ne $expected.GetPixel($x,$y).ToArgb()) {
+                    throw "Launcher icon differs from client at $x,$y"
+                }
+            }
+        }
+    } finally {
+        $actual.Dispose()
+        $expected.Dispose()
+        $launcherIcon.Dispose()
+        $appIcon.Dispose()
+    }
     $create = Start-Process -FilePath $exe -ArgumentList '--create-shortcut' -WindowStyle Hidden -Wait -PassThru
     $link = Join-Path $root 'tgrust.lnk'
     $shell = New-Object -ComObject Shell.Application

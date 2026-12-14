@@ -44,9 +44,16 @@ try {
     # The installed shortcut must never point inside versions\<id>.
     $scratch = Join-Path $OutputDirectory 'launcher-build'
     New-Item -ItemType Directory -Path $scratch | Out-Null
-    $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($executable)
-    $stream = [IO.File]::Create((Join-Path $scratch 'launcher.ico'))
-    try { $icon.Save($stream) } finally { $stream.Dispose(); $icon.Dispose() }
+    # Match build.rs: preserve the full 256px RGBA PNG. Saving a shell
+    # thumbnail via System.Drawing.Icon can quantize it to a 16-color palette.
+    $png = [IO.File]::ReadAllBytes((Join-Path $root 'data\icons\hicolor\256x256\apps\io.github.skae798.tgrust.png'))
+    $ico = [IO.BinaryWriter]::new([IO.File]::Create((Join-Path $scratch 'launcher.ico')))
+    try {
+        $ico.Write([byte[]](0,0,1,0,1,0, 0,0,0,0,1,0,32,0))
+        $ico.Write([uint32]$png.Length)
+        $ico.Write([uint32]22)
+        $ico.Write($png)
+    } finally { $ico.Dispose() }
     Push-Location $scratch
     try {
         '1 ICON "launcher.ico"' | Set-Content launcher.rc -Encoding ascii
