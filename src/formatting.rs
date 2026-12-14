@@ -1,4 +1,9 @@
 use adw::prelude::*;
+
+#[cfg(windows)]
+const CODE_FONT: &str = "Consolas, Cascadia Mono, monospace";
+#[cfg(not(windows))]
+const CODE_FONT: &str = "monospace";
 use gtk::{gdk, gio, glib, pango};
 
 use crate::model::{
@@ -32,7 +37,7 @@ pub fn setup_editor(editor: &gtk::TextView) {
             TextStyle::Italic => builder.style(pango::Style::Italic),
             TextStyle::Underline => builder.underline(pango::Underline::Single),
             TextStyle::Strike => builder.strikethrough(true),
-            TextStyle::Code => builder.family("monospace"),
+            TextStyle::Code => builder.family(CODE_FONT),
             TextStyle::Spoiler => builder.underline(pango::Underline::Low),
         }
         .build();
@@ -144,7 +149,7 @@ fn message_attributes(spans: &[TextSpan]) -> pango::AttrList {
             TextStyle::Italic => pango::AttrInt::new_style(pango::Style::Italic).into(),
             TextStyle::Underline => pango::AttrInt::new_underline(pango::Underline::Single).into(),
             TextStyle::Strike => pango::AttrInt::new_strikethrough(true).into(),
-            TextStyle::Code => pango::AttrString::new_family("monospace").into(),
+            TextStyle::Code => pango::AttrString::new_family(CODE_FONT).into(),
             TextStyle::Spoiler => continue,
         };
         attribute.set_start_index(span.range.start as u32);

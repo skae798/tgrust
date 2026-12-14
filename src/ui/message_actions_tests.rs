@@ -3,6 +3,62 @@ use super::menu_tests::find_button;
 use super::*;
 
 #[test]
+#[ignore = "requires an isolated graphical display"]
+fn portrait_preview_and_grouped_authors_fit_a_phone_width() {
+    gtk::test_synced(|| {
+        let (window, ui, root) = scene("io.github.skae798.tgrust.Portrait");
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        ui.show_chat(1, None);
+        settle(|| {
+            ui.message_bubble(84).is_some()
+                && !ui.history_refresh.get()
+                && !ui.root.is_transition_running()
+        });
+        let mut photo = ui.messages.borrow()[&84].clone();
+        photo.sender_peer = Some(12);
+        photo.sender = "Мария".into();
+        photo.self_authored = false;
+        photo.outgoing = false;
+        photo.media_dimensions = Some((560, 800));
+        photo.text = "Расписание на завтра, подробности в чате".into();
+        let mut next = photo.clone();
+        next.id += 1;
+        next.photo_preview = false;
+        next.thumbnail = None;
+        next.attachment = None;
+        next.text = "Начинаем в 10:00".into();
+        let key = ChatImage::attachment(1, 84, photo.thumbnail.unwrap());
+        ui.image_response_gate.replace(Some(HashMap::new()));
+        *ui.messages.borrow_mut() = [(84, photo), (85, next)].into();
+        ui.render_history(true);
+        let pixels = demo::preview_pixels()
+            .as_chunks::<{ 480 * 3 }>()
+            .0
+            .iter()
+            .flat_map(|row| row[180 * 3..390 * 3].iter().copied())
+            .collect::<Vec<_>>();
+        let texture = gtk::gdk::MemoryTexture::new(
+            210,
+            300,
+            gtk::gdk::MemoryFormat::R8g8b8,
+            &glib::Bytes::from_owned(pixels),
+            630,
+        );
+        for show in ui.image_response_gate.take().unwrap().remove(&key).unwrap() {
+            show(texture.upcast_ref());
+        }
+        let preview = named(&root, "attachment-84").unwrap();
+        settle(|| preview.is_mapped() && preview.width() > 0 && ui.history_scroll.get().is_none());
+        assert!(named(&root, "message-sender-84").is_some());
+        assert!(named(&root, "message-sender-85").is_none());
+        assert!(preview.width() <= 310 && preview.width() > 240);
+        assert!((preview.width() * 10 - preview.height() * 7).abs() < 30);
+        super::menu_tests::snapshot(&window, "portrait");
+        window.close();
+    });
+}
+
+#[test]
 fn saved_document_actions_reject_launchers_and_missing_files() {
     let dir = tempfile::tempdir().unwrap();
     for name in [
@@ -106,6 +162,30 @@ fn caption_actions_preserve_drafts_and_selection() {
         assert!(activate("/help"));
         assert_eq!(ui.composer_text(), "Черновик\nстрока");
         text.select_region(0, 0);
+        // Render just the caret to a transparent surface. A collapsed label
+        // selection must not leave a mark. The editor must still draw one.
+        #[allow(deprecated)]
+        fn draws_caret(widget: &impl IsA<gtk::Widget>) -> bool {
+            let snapshot = gtk::Snapshot::new();
+            let layout = widget.create_pango_layout(Some("Пример"));
+            snapshot.render_insertion_cursor(
+                &widget.style_context(),
+                4.,
+                4.,
+                &layout,
+                0,
+                gtk::pango::Direction::Ltr,
+            );
+            let Some(node) = snapshot.to_node() else {
+                return false;
+            };
+            let mut surface =
+                gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 64, 64).unwrap();
+            node.draw(&gtk::cairo::Context::new(&surface).unwrap());
+            surface.data().unwrap().iter().any(|v| *v != 0)
+        }
+        assert!(!draws_caret(&text));
+        assert!(draws_caret(&ui.input));
         assert!(activate("/help"));
         assert!(activate("/help"));
         assert_eq!(ui.composer_text(), "/help Черновик\nстрока");

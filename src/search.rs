@@ -67,6 +67,7 @@ pub fn open(
         names.append(&chat.title);
     }
     let scope = gtk::DropDown::new(Some(names), None::<gtk::Expression>);
+    scope.add_css_class("search-scope");
     scope.set_selected(u32::from(scoped && context.chat.is_some()));
     scope.set_visible(context.chat.is_some());
     scope.update_property(&[gtk::accessible::Property::Label("Область поиска")]);
@@ -75,6 +76,7 @@ pub fn open(
         .placeholder_text("Текст сообщения")
         .hexpand(true)
         .build();
+    search.add_css_class("chat-filter");
     let submit = gtk::Button::with_label("Найти");
     submit.add_css_class("suggested-action");
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -329,6 +331,7 @@ impl SearchDialog {
         for hit in page.hits {
             let button = gtk::Button::new();
             button.add_css_class("flat");
+            button.add_css_class("search-hit");
             let body = gtk::Box::new(gtk::Orientation::Vertical, 3);
             let title = gtk::Label::new(Some(&hit.chat.title));
             title.set_xalign(0.0);

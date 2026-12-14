@@ -1,4 +1,6 @@
 mod admin_log_copy;
+#[cfg(test)]
+mod appearance_tests;
 mod attachment_input;
 mod bot_contact;
 mod bot_controls;
@@ -19,10 +21,13 @@ mod live_history_tests;
 mod menu_tests;
 #[cfg(test)]
 mod message_actions_tests;
+#[cfg(windows)]
+mod notification_actions;
 #[cfg(test)]
 mod notification_tests;
 mod poll_answers;
 mod poll_attachments;
+mod reaction_menu;
 mod send_attempts;
 mod sender_moderation;
 mod update_delivery;
@@ -230,6 +235,11 @@ struct Ui {
     bot_reply_request: RefCell<Option<bot_controls::Owned>>,
     upload_bar: gtk::Box,
     upload_name: gtk::Label,
+    upload_meter: gtk::ProgressBar,
+    upload_error: gtk::Label,
+    upload_errors: RefCell<HashMap<Conversation, String>>,
+    upload_transfer: RefCell<Option<attachment_input::Transfer>>,
+    remove_upload: gtk::Button,
     upload_preview: gtk::Image,
     upload_preview_source: RefCell<Option<Arc<[u8]>>>,
     reply_bar: gtk::Box,
@@ -253,6 +263,8 @@ struct Ui {
     notification_chat: Cell<Option<Conversation>>,
     notified_messages: RefCell<HashMap<Conversation, i32>>,
     generation: Cell<u64>,
+    #[cfg(windows)]
+    badge_refresh: Cell<bool>,
     chat_refresh: Cell<bool>,
     chat_refresh_pending: Cell<bool>,
     moving_chats: RefCell<HashSet<i64>>,
@@ -465,6 +477,7 @@ fn build_window_sized(
     root.add_named(&split, Some("chats"));
 
     let sidebar = adw::ToolbarView::new();
+    sidebar.add_css_class("chat-sidebar");
     let side_header = adw::HeaderBar::new();
     let devices_button = crate::action_menu::button("Устройства", "computer-symbolic");
     let menu_body = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -489,6 +502,19 @@ fn build_window_sized(
     let proxy_button = crate::action_menu::button("Прокси", "network-wired-symbolic");
     menu_body.append(&proxy_button);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let appearance = crate::appearance::menu_button();
+    menu_body.append(&appearance);
+    #[cfg(windows)]
+    let alerts_button = {
+        let button = crate::action_menu::button(
+            "Уведомления и звук",
+            "preferences-system-notifications-symbolic",
+        );
+        menu_body.append(&button);
+        button
+    };
+    #[cfg(windows)]
+    let autostart = crate::windows_session::startup_button(&menu_body);
     let updates_button =
         crate::action_menu::button("Обновления клиента", "software-update-available-symbolic");
     updates_button.set_action_name(Some("app.updates"));
@@ -499,6 +525,11 @@ fn build_window_sized(
     menu_body.append(&logout);
     let menu_popup = crate::action_menu::popover(&menu_body);
     menu_popup.set_default_widget(Some(&my_profile));
+    appearance.connect_clicked(glib::clone!(
+        #[weak]
+        menu_popup,
+        move |_| menu_popup.popdown()
+    ));
     updates_button.connect_clicked(glib::clone!(
         #[weak]
         menu_popup,
@@ -542,14 +573,17 @@ fn build_window_sized(
         .margin_start(10)
         .margin_end(10)
         .build();
+    filter.add_css_class("chat-filter");
     side_body.append(&filter);
     let folder_picker = gtk::DropDown::from_strings(&["Все чаты"]);
+    folder_picker.add_css_class("chat-folders");
     folder_picker.set_margin_start(10);
     folder_picker.set_margin_end(10);
     folder_picker.set_visible(false);
     folder_picker.update_property(&[gtk::accessible::Property::Label("Папки чатов")]);
     side_body.append(&folder_picker);
     let list = gtk::ListBox::new();
+    list.add_css_class("chat-list");
     list.set_selection_mode(gtk::SelectionMode::Single);
     list.add_css_class("navigation-sidebar");
     let list_scroll = gtk::ScrolledWindow::builder()
@@ -568,6 +602,7 @@ fn build_window_sized(
     split.set_sidebar(Some(&adw::NavigationPage::new(&sidebar, "Чаты")));
 
     let pane = adw::ToolbarView::new();
+    pane.add_css_class("chat-pane");
     let pane_header = adw::HeaderBar::new();
     pane_header.add_css_class("conversation-header");
     let title = adw::WindowTitle::new("Чаты", "");
@@ -676,7 +711,7 @@ fn build_window_sized(
     latest.add_css_class("flat");
     latest.set_visible(false);
     conversation.append(&latest);
-    let history = gtk::Box::new(gtk::Orientation::Vertical, 9);
+    let history = gtk::Box::new(gtk::Orientation::Vertical, 4);
     history.set_valign(gtk::Align::End);
     history.add_css_class("conversation");
     let older = gtk::Button::with_label("Ранние сообщения");
@@ -689,11 +724,13 @@ fn build_window_sized(
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
     let history_overlay = gtk::Overlay::new();
+    history_overlay.add_css_class("chat-history");
     history_overlay.set_vexpand(true);
     history_overlay.set_child(Some(&scroll));
     let message_menu = gtk::Popover::new();
     crate::action_menu::navigation(&message_menu);
     message_menu.set_has_arrow(false);
+    message_menu.add_css_class("message-popover");
     history_overlay.add_overlay(&message_menu);
     conversation.append(&history_overlay);
 
@@ -731,7 +768,22 @@ fn build_window_sized(
     let remove_upload = icon_button("edit-clear-symbolic", "Убрать вложения");
     let upload_preview = gtk::Image::builder().pixel_size(40).visible(false).build();
     upload_bar.append(&upload_preview);
-    upload_bar.append(&upload_name);
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    details.set_hexpand(true);
+    details.set_valign(gtk::Align::Center);
+    details.append(&upload_name);
+    let upload_meter = gtk::ProgressBar::builder()
+        .visible(false)
+        .show_text(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    upload_meter.add_css_class("upload-meter");
+    details.append(&upload_meter);
+    let upload_error = label("Отправка не подтверждена", "error");
+    upload_error.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    upload_error.set_visible(false);
+    details.append(&upload_error);
+    upload_bar.append(&details);
     upload_bar.append(&remove_upload);
     let reply_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     reply_bar.add_css_class("composer");
@@ -773,6 +825,7 @@ fn build_window_sized(
     input_placeholder.set_accessible_role(gtk::AccessibleRole::Presentation);
     input_box.add_overlay(&input_placeholder);
     let send = icon_button("mail-send-symbolic", "Отправить");
+    send.add_css_class("composer-send");
     send.add_css_class("suggested-action");
     let bot_menu_button = gtk::MenuButton::builder()
         .icon_name("view-list-symbolic")
@@ -819,6 +872,7 @@ fn build_window_sized(
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
         .build();
+    bot_suggestions.add_css_class("bot-suggestions");
     bot_suggestions.set_widget_name("bot-command-suggestions");
     let bot_suggestion_scroll = gtk::ScrolledWindow::builder()
         .child(&bot_suggestions)
@@ -966,6 +1020,11 @@ fn build_window_sized(
         bot_reply_request: RefCell::new(None),
         upload_bar,
         upload_name,
+        upload_meter,
+        upload_error,
+        upload_errors: RefCell::default(),
+        upload_transfer: RefCell::default(),
+        remove_upload: remove_upload.clone(),
         upload_preview,
         upload_preview_source: RefCell::default(),
         reply_bar,
@@ -989,6 +1048,8 @@ fn build_window_sized(
         notification_chat: Cell::new(None),
         notified_messages: RefCell::new(HashMap::new()),
         generation: Cell::new(0),
+        #[cfg(windows)]
+        badge_refresh: Cell::new(false),
         chat_refresh: Cell::new(false),
         chat_refresh_pending: Cell::new(false),
         moving_chats: RefCell::new(HashSet::new()),
@@ -1059,6 +1120,65 @@ fn build_window_sized(
         loaded: Cell::new(false),
         has_older: Cell::new(false),
     });
+    // Changing the timestamp font can reflow every row above the viewport.
+    // Preserve any pending navigation or unread target from history loading.
+    #[cfg(windows)]
+    {
+        crate::windows_session::connect_startup(
+            &autostart,
+            &menu_popup,
+            demo,
+            glib::clone!(
+                #[weak]
+                ui,
+                move || ui.toast("Не удалось изменить автозапуск. Проверьте установку tgrust.")
+            ),
+        );
+        alerts_button.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            #[weak]
+            menu_popup,
+            #[weak]
+            window,
+            move |_| {
+                menu_popup.popdown();
+                ui.accounts.alerts.preferences(&window);
+            }
+        ));
+        window.connect_map(glib::clone!(
+            #[weak]
+            ui,
+            move |w| {
+                ui.accounts
+                    .alerts
+                    .update(&ui.account, w, &ui.chats.borrow());
+            }
+        ));
+        window.connect_css_classes_notify(glib::clone!(
+            #[weak]
+            ui,
+            move |w| {
+                ui.accounts
+                    .alerts
+                    .update(&ui.account, w, &ui.chats.borrow());
+            }
+        ));
+    }
+    appearance.connect_toggled(glib::clone!(
+        #[weak]
+        ui,
+        move |_| {
+            if ui.history_scroll.get().is_none() && ui.history.width() > 0 && ui.loaded.get() {
+                let position = if ui.history_at_bottom() {
+                    HistoryScroll::Bottom
+                } else {
+                    ui.history_position()
+                };
+                ui.set_history_position(position);
+            }
+        }
+    ));
     ui.install_bot_suggestion_navigation();
     ui.bot_reply_toggle.connect_toggled(glib::clone!(
         #[weak]
@@ -1601,9 +1721,11 @@ fn build_window_sized(
             if ui.logging_out.get() {
                 return glib::Propagation::Stop;
             }
+            #[cfg(windows)]
+            ui.accounts.alerts.remove(&ui.account);
             if let Some(app) = ui.window.upgrade().and_then(|window| window.application()) {
                 for id in ui.notified_messages.borrow().keys() {
-                    app.withdraw_notification(&ui.notification_id(*id));
+                    ui.withdraw_alert(&app, *id);
                 }
             }
             if let Some(viewer) = ui.media_viewer.upgrade() {
@@ -1652,6 +1774,12 @@ fn build_window_sized(
             glib::Propagation::Proceed
         }
     });
+    #[cfg(windows)]
+    if !demo && !cfg!(test) {
+        crate::windows_session::remember(&window, &ui.account);
+    } else {
+        crate::windows_session::frame(&window);
+    }
     window.present();
     if demo {
         ui.start_demo();
@@ -2112,7 +2240,7 @@ impl Ui {
             && (!self.split.is_collapsed() || self.split.shows_content())
     }
 
-    fn notify_message(&self, message: &IncomingMessage) {
+    fn notify_message(self: &Rc<Self>, message: &IncomingMessage) {
         let target = self.notification_target(message);
         let muted = |id| {
             self.muting_chats.borrow().contains(&id)
@@ -2130,11 +2258,8 @@ impl Ui {
         {
             return;
         }
-        let Some(app) = self
-            .window
-            .upgrade()
-            .and_then(|window| window.application())
-        else {
+        #[cfg(not(windows))]
+        let Some(app) = self.window.upgrade().and_then(|w| w.application()) else {
             return;
         };
         let title = format!(
@@ -2142,12 +2267,16 @@ impl Ui {
             message.title,
             self.accounts.display_name(&self.account)
         );
-        let notification = gtk::gio::Notification::new(&title);
-        notification.set_body(Some("Новое сообщение"));
-        notification.set_default_action_and_target_value(
-            "app.open-account-conversation",
-            Some(&(self.account.key(), target.chat, target.topic.unwrap_or(0)).to_variant()),
-        );
+        #[cfg(not(windows))]
+        let notification = {
+            let notification = gtk::gio::Notification::new(&title);
+            notification.set_body(Some("Новое сообщение"));
+            notification.set_default_action_and_target_value(
+                "app.open-account-conversation",
+                Some(&(self.account.key(), target.chat, target.topic.unwrap_or(0)).to_variant()),
+            );
+            notification
+        };
         let mut notified = self.notified_messages.borrow_mut();
         if notified
             .get(&target)
@@ -2156,6 +2285,33 @@ impl Ui {
             return;
         }
         notified.insert(target, message.message);
+        drop(notified);
+        #[cfg(windows)]
+        if let Some(window) = self.window.upgrade() {
+            let context = if message.content.sender == message.title {
+                self.accounts.display_name(&self.account)
+            } else {
+                title
+            };
+            if let Some(actions) = self.accounts.alerts.notify(
+                &window,
+                self.notification_id(target),
+                &context,
+                (target.chat, target.topic.unwrap_or(0)),
+                &message.content,
+            ) {
+                if let Some(photo) = message.content.avatar {
+                    self.load_avatar(&actions.avatar, ChatImage::Avatar(photo));
+                }
+                self.bind_notice(
+                    &actions,
+                    target,
+                    message.message,
+                    format!("{} · {}", message.content.sender, context),
+                );
+            }
+        }
+        #[cfg(not(windows))]
         app.send_notification(Some(&self.notification_id(target)), &notification);
     }
 
@@ -2181,6 +2337,13 @@ impl Ui {
             .map_or_else(|| base.clone(), |topic| format!("{base}-topic-{topic}"))
     }
 
+    fn withdraw_alert(&self, _app: &gtk::Application, target: Conversation) {
+        #[cfg(windows)]
+        self.accounts.alerts.withdraw(&self.notification_id(target));
+        #[cfg(not(windows))]
+        _app.withdraw_notification(&self.notification_id(target));
+    }
+
     fn withdraw_conversation_notification(&self, target: Conversation) {
         if self.notified_messages.borrow().contains_key(&target)
             && let Some(app) = self
@@ -2188,7 +2351,7 @@ impl Ui {
                 .upgrade()
                 .and_then(|window| window.application())
         {
-            app.withdraw_notification(&self.notification_id(target));
+            self.withdraw_alert(&app, target);
         }
     }
 
@@ -2204,7 +2367,7 @@ impl Ui {
                 .keys()
                 .filter(|target| target.chat == chat)
             {
-                app.withdraw_notification(&self.notification_id(target));
+                self.withdraw_alert(&app, target);
             }
         }
     }
@@ -2238,6 +2401,50 @@ impl Ui {
         }
     }
 
+    #[cfg(windows)]
+    fn refresh_badge_snapshot(self: &Rc<Self>) {
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        if self.chats.borrow().len() < Telegram::CHAT_LIMIT || self.badge_refresh.replace(true) {
+            return;
+        }
+        let source = Arc::downgrade(&client);
+        self.job(
+            async move { client.unread_snapshot().await },
+            move |ui, result| {
+                if !ui
+                    .client
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|active| source.ptr_eq(&Arc::downgrade(active)))
+                {
+                    ui.badge_refresh.set(false);
+                    return;
+                }
+                if let Ok(counts) = result
+                    && let Some(w) = ui.window.upgrade()
+                {
+                    ui.accounts.alerts.snapshot(&ui.account, counts);
+                    ui.accounts
+                        .alerts
+                        .update(&ui.account, &w, &ui.chats.borrow());
+                }
+                glib::timeout_add_local_once(
+                    Duration::from_secs(120),
+                    glib::clone!(
+                        #[weak]
+                        ui,
+                        move || {
+                            ui.badge_refresh.set(false);
+                            ui.refresh_badge_snapshot();
+                        }
+                    ),
+                );
+            },
+        );
+    }
+
     fn refresh_chats(self: &Rc<Self>) {
         let Some(client) = self.client.borrow().clone() else {
             return;
@@ -2259,9 +2466,16 @@ impl Ui {
                             ui.withdraw_chat_notification(chat.id);
                         }
                         ui.chats.replace(chats);
+                        #[cfg(windows)]
+                        ui.refresh_badge_snapshot();
                         if let Some(id) = ui.selection.get()
                             && let Some(chat) = ui.chat_view(id)
                         {
+                            if previous.as_ref().is_some_and(|old| {
+                                old.read_outbox_max_id != chat.read_outbox_max_id
+                            }) {
+                                ui.update_receipts(chat.read_outbox_max_id);
+                            }
                             let previous_slow_mode =
                                 previous.as_ref().is_some_and(|old| old.slow_mode_enabled);
                             if !chat.slow_mode_enabled && previous_slow_mode {
@@ -2339,6 +2553,12 @@ impl Ui {
     }
 
     fn render_chats(self: &Rc<Self>) {
+        #[cfg(windows)]
+        if let Some(w) = self.window.upgrade() {
+            self.accounts
+                .alerts
+                .update(&self.account, &w, &self.chats.borrow());
+        }
         self.update_archive_button();
         self.update_mute_button();
         let focused = self
@@ -2394,6 +2614,24 @@ impl Ui {
             let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             title.set_hexpand(true);
             title_line.append(&title);
+            if let Some(read) = chat.preview_receipt() {
+                let mark = label("", "receipt");
+                mark.set_widget_name(&format!("chat-receipt-{}", chat.id));
+                Self::set_receipt(&mark, read);
+                title_line.append(&mark);
+            }
+            if chat.last_activity > 0
+                && let Ok(stamp) = glib::DateTime::from_unix_local(chat.last_activity)
+                && let Ok(clock) = stamp.format("%H:%M")
+            {
+                let time = label(&clock, "message-time");
+                time.add_css_class("dim-label");
+                time.add_css_class("caption");
+                if let Ok(date) = stamp.format("%d.%m.%Y %H:%M") {
+                    time.set_tooltip_text(Some(&date));
+                }
+                title_line.append(&time);
+            }
             if folder
                 .as_ref()
                 .map_or(chat.pinned, |folder| folder.pinned.contains(&chat.id))
@@ -2446,6 +2684,7 @@ impl Ui {
             description.append(&preview_line);
             line.append(&description);
             if chat.is_unread() {
+                row.add_css_class("has-unread");
                 let value = if chat.unread > 0 {
                     chat.unread.to_string()
                 } else {
@@ -2616,6 +2855,7 @@ impl Ui {
         menu.append(&read);
         self.restore_chat_focus.set(false);
         self.menu_chat.set(Some(id));
+        menu.add_css_class("action-list");
         self.chat_menu.set_child(Some(&menu));
         self.chat_menu
             .set_pointing_to(Some(&gtk::gdk::Rectangle::new(
@@ -4605,6 +4845,8 @@ impl Ui {
                         });
                         view.preview_sender = last.map(|message| message.sender.clone());
                         view.preview_image = last.and_then(|message| message.preview_image(chat));
+                        view.preview_outgoing = last.is_some_and(|m| m.outgoing && m.self_authored);
+                        view.last_activity = last.map_or(0, |m| m.timestamp);
                         view.last_message_id = last.map_or(0, |message| message.id);
                     }
                     drop(histories);
@@ -4814,10 +5056,13 @@ impl Ui {
             if self.search_anchor.get().is_none() && self.loaded.get() {
                 let refreshed = self.history_refreshed.get().unwrap_or(now);
                 let view = HistoryView {
-                    position: self
-                        .history_scroll
-                        .get()
-                        .unwrap_or_else(|| self.history_position()),
+                    position: self.history_scroll.get().unwrap_or_else(|| {
+                        if !self.has_newer.get() && self.history_at_bottom() {
+                            HistoryScroll::Bottom
+                        } else {
+                            self.history_position()
+                        }
+                    }),
                     has_newer: self.has_newer.get(),
                     unread_boundary: self.unread_boundary.get(),
                     received_cursor: self.history_received_cursor.get(),
@@ -4910,7 +5155,21 @@ impl Ui {
         buffer.place_cursor(&buffer.end_iter());
         self.set_chat_writability(chat.can_write);
         let cached = if anchor.is_none() {
-            self.history_cache.borrow_mut().restore(target, now)
+            self.history_cache
+                .borrow_mut()
+                .restore(target, now)
+                .filter(|cached| {
+                    // A stale partial window can no longer locate the first unread message
+                    // after a different client has read beyond the loaded range.
+                    let last = cached.messages.last_key_value().map_or(0, |(&id, _)| id);
+                    let advanced = cached.view.has_newer && (unread == 0 || read_max >= last);
+                    let new_unread = matches!(cached.view.position, HistoryScroll::Bottom)
+                        && !cached.view.has_newer
+                        && unread > 0
+                        && (read_max >= last || chat.last_message_id > last)
+                        && target.topic.is_none();
+                    !advanced && !new_unread
+                })
         } else {
             None
         };
@@ -5337,8 +5596,11 @@ impl Ui {
             && before.is_none()
             && anchor.is_none()
             && self.loaded.get()
-            && (self.has_newer.get() || !self.history_at_bottom())
-        {
+            && (self.has_newer.get()
+                || self.history_scroll.get().map_or_else(
+                    || !self.history_at_bottom(),
+                    |position| !matches!(position, HistoryScroll::Bottom),
+                )) {
             match self
                 .history_scroll
                 .get()
@@ -5515,7 +5777,11 @@ impl Ui {
                         if !was_loaded && initial_unread.is_some() {
                             ui.unread_position_pending.set(true);
                         }
-                        let at_bottom = ui.history_at_bottom() && !was_partial;
+                        let at_bottom = !was_partial
+                            && ui.history_scroll.get().map_or_else(
+                                || ui.history_at_bottom(),
+                                |position| matches!(position, HistoryScroll::Bottom),
+                            );
                         let mut current = ui.messages.borrow_mut();
                         if let Some((_, through, older)) = partial {
                             // A window refresh also reconciles deletions; keep only sends
@@ -5622,6 +5888,35 @@ impl Ui {
         );
     }
 
+    fn set_receipt(label: &gtk::Label, read: bool) {
+        let title = if read {
+            "Прочитано"
+        } else {
+            "Отправлено"
+        };
+        label.set_text(if read { "✓✓" } else { "✓" });
+        label.set_tooltip_text(Some(title));
+        label.update_property(&[gtk::accessible::Property::Label(title)]);
+    }
+
+    fn update_receipts(&self, through: i32) {
+        let mut bubble = self.history.first_child();
+        while let Some(row) = bubble {
+            if let Some(mark) = row
+                .last_child()
+                .and_then(|footer| footer.last_child())
+                .and_downcast::<gtk::Label>()
+                && let Some(id) = mark
+                    .widget_name()
+                    .strip_prefix("receipt-")
+                    .and_then(|id| id.parse::<i32>().ok())
+            {
+                Self::set_receipt(&mark, id <= through);
+            }
+            bubble = row.next_sibling();
+        }
+    }
+
     fn render_history(self: &Rc<Self>, bottom: bool) {
         self.retain_bot_requests();
         self.sync_bot_reply_from_messages();
@@ -5705,7 +6000,9 @@ impl Ui {
             place(status.upcast_ref());
         }
         let mut unread_placed = false;
+        let receipt_chat = self.selection.get().and_then(|id| self.chat_view(id));
         let mut previous_day = None;
+        let mut previous: Option<&Message> = None;
         let mut remaining = messages.values().peekable();
         while let Some(message) = remaining.next() {
             let mut group = vec![message];
@@ -5719,8 +6016,20 @@ impl Ui {
                 .any(|item| self.search_anchor.get() == Some(item.id));
             let timestamp = glib::DateTime::from_unix_local(message.timestamp).ok();
             let day = timestamp.as_ref().and_then(|time| time.format("%x").ok());
+            let mut continuation = day.is_some()
+                && day == previous_day
+                && previous.is_some_and(|last| {
+                    last.sender_peer.is_some()
+                        && last.sender_peer == message.sender_peer
+                        && last.outgoing == message.outgoing
+                        && last.topic == message.topic
+                        && !last.forwarded
+                        && !message.forwarded
+                        && (0..=300).contains(&message.timestamp.saturating_sub(last.timestamp))
+                });
+            previous = group.last().copied();
             if day != previous_day {
-                let separator = label(day.as_deref().unwrap_or(""), "dim-label");
+                let separator = label(day.as_deref().unwrap_or(""), "history-date");
                 separator.set_halign(gtk::Align::Center);
                 place(separator.upcast_ref());
                 previous_day = day;
@@ -5737,6 +6046,7 @@ impl Ui {
                 divider.set_halign(gtk::Align::Center);
                 place(divider.upcast_ref());
                 unread_placed = true;
+                continuation = false;
                 if self.unread_position_pending.replace(false) {
                     self.history_scroll.set(Some(HistoryScroll::Message {
                         id: message.id,
@@ -5753,7 +6063,7 @@ impl Ui {
                 })
             });
             if let Some(row) = retained.remove(&message.id) {
-                if !reply_loaded {
+                if !reply_loaded && row.has_css_class("continuation") == continuation {
                     place(&row);
                     continue;
                 }
@@ -5770,62 +6080,73 @@ impl Ui {
             if message.outgoing {
                 bubble.add_css_class("outgoing");
             }
+            if message.attachment.is_none() && message.poll.is_none() && message.sticker.is_none() {
+                if message.outgoing {
+                    bubble.set_margin_start(20);
+                } else {
+                    bubble.set_margin_end(20);
+                }
+            }
             bubble.set_halign(if message.outgoing {
                 gtk::Align::End
             } else {
                 gtk::Align::Start
             });
-            let author = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let sender = message.displayed_sender(own_name.as_deref());
-            let avatar = adw::Avatar::new(24, Some(sender), true);
-            let photo = if message.self_authored {
-                self.own_avatar.get().unwrap_or(message.sender_avatar)
-            } else {
-                message.sender_avatar
-            };
-            if let Some(photo) = photo {
-                self.load_avatar(&avatar, ChatImage::Avatar(photo));
-            }
-            author.append(&avatar);
-            let name = label(sender, "message-name");
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            if let Some((sender, target)) = message
-                .sender_peer
-                .filter(|id| *id > 0)
-                .zip(self.conversation())
-            {
-                let button = gtk::Button::builder().child(&name).has_frame(false).build();
-                button.set_widget_name(&format!("message-sender-{}", message.id));
-                button.set_tooltip_text(Some("Открыть профиль отправителя"));
-                button.add_css_class("flat");
-                button.add_css_class("message-author-button");
-                let id = message.id;
-                button.connect_clicked(glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    move |_| {
-                        if ui.conversation() == Some(target)
-                            && ui
-                                .messages
-                                .borrow()
-                                .get(&id)
-                                .is_some_and(|message| message.sender_peer == Some(sender))
-                        {
-                            ui.open_profile_source(
-                                sender,
-                                Some(ProfileSource::MessageSender {
-                                    target,
-                                    message: id,
-                                }),
-                            );
+            if continuation {
+                bubble.add_css_class("continuation");
+            } else if !message.self_authored || !message.outgoing {
+                let author = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let sender = message.displayed_sender(own_name.as_deref());
+                let avatar = adw::Avatar::new(24, Some(sender), true);
+                let photo = if message.self_authored {
+                    self.own_avatar.get().unwrap_or(message.sender_avatar)
+                } else {
+                    message.sender_avatar
+                };
+                if let Some(photo) = photo {
+                    self.load_avatar(&avatar, ChatImage::Avatar(photo));
+                }
+                author.append(&avatar);
+                let name = label(sender, "message-name");
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                if let Some((sender, target)) = message
+                    .sender_peer
+                    .filter(|id| *id > 0)
+                    .zip(self.conversation())
+                {
+                    let button = gtk::Button::builder().child(&name).has_frame(false).build();
+                    button.set_widget_name(&format!("message-sender-{}", message.id));
+                    button.set_tooltip_text(Some("Открыть профиль отправителя"));
+                    button.add_css_class("flat");
+                    button.add_css_class("message-author-button");
+                    let id = message.id;
+                    button.connect_clicked(glib::clone!(
+                        #[weak(rename_to = ui)]
+                        self,
+                        move |_| {
+                            if ui.conversation() == Some(target)
+                                && ui
+                                    .messages
+                                    .borrow()
+                                    .get(&id)
+                                    .is_some_and(|message| message.sender_peer == Some(sender))
+                            {
+                                ui.open_profile_source(
+                                    sender,
+                                    Some(ProfileSource::MessageSender {
+                                        target,
+                                        message: id,
+                                    }),
+                                );
+                            }
                         }
-                    }
-                ));
-                author.append(&button);
-            } else {
-                author.append(&name);
+                    ));
+                    author.append(&button);
+                } else {
+                    author.append(&name);
+                }
+                bubble.append(&author);
             }
-            bubble.append(&author);
             if message.forwarded {
                 bubble.append(&label("Пересланное сообщение", "dim-label"));
             }
@@ -5924,9 +6245,11 @@ impl Ui {
             time.add_css_class("dim-label");
             let footer = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             footer.set_halign(gtk::Align::End);
-            let mut reaction_counts = BTreeMap::<&str, (i32, bool)>::new();
+            let mut reaction_counts = BTreeMap::<(&str, Option<i64>), (i32, bool)>::new();
             for reaction in group.iter().flat_map(|item| &item.reactions) {
-                let (count, chosen) = reaction_counts.entry(&reaction.emoji).or_default();
+                let (count, chosen) = reaction_counts
+                    .entry((&reaction.emoji, reaction.custom))
+                    .or_default();
                 *count += reaction.count;
                 *chosen |= reaction.chosen;
             }
@@ -5935,12 +6258,13 @@ impl Ui {
                     .selection_mode(gtk::SelectionMode::None)
                     .column_spacing(6)
                     .build();
-                for (emoji, (count, chosen)) in reaction_counts {
+                for ((emoji, _), (count, chosen)) in reaction_counts {
                     let text = format!("{emoji} {count}");
-                    reactions.insert(
-                        &label(&text, if chosen { "accent" } else { "dim-label" }),
-                        -1,
-                    );
+                    let chip = label(&text, "reaction-chip");
+                    if chosen {
+                        chip.add_css_class("chosen");
+                    }
+                    reactions.insert(&chip, -1);
                 }
                 bubble.append(&reactions);
             }
@@ -5948,6 +6272,19 @@ impl Ui {
                 self.connect_message_menu(&bubble, chat, message.id);
             }
             footer.append(&time);
+            if message.outgoing
+                && message.self_authored
+                && message.id > 0
+                && let Some(chat) = receipt_chat
+                    .as_ref()
+                    .filter(|c| !c.saved_messages && !c.broadcast && !c.forum)
+            {
+                let last = group.last().unwrap().id;
+                let mark = label("", "receipt");
+                mark.set_widget_name(&format!("receipt-{last}"));
+                Self::set_receipt(&mark, last <= chat.read_outbox_max_id);
+                footer.append(&mark);
+            }
             bubble.append(&footer);
             place(bubble.upcast_ref());
             if selected && self.scroll_to_search_result.replace(false) {
@@ -5990,34 +6327,45 @@ impl Ui {
         }
         let adjustment = self.scroll.vadjustment();
         let generation = self.generation.get();
-        after_layout(
-            &self.history,
-            glib::clone!(
-                #[weak(rename_to = ui)]
-                self,
-                move || {
-                    if ui.generation.get() == generation {
-                        ui.prepend_scroll.set(None);
-                        if let Some(position) = ui.history_scroll.get() {
-                            ui.restore_history_position(position);
-                        }
-                        ui.history_scroll.set(None);
-                        if let Some(viewport) = ui.history.parent().and_downcast::<gtk::Viewport>()
-                        {
-                            viewport.set_scroll_to_focus(true);
-                            // GTK can consume an allocation queued by the adjustment during the
-                            // current layout. Apply the final offset even if the value is unchanged.
-                            viewport.queue_allocate();
-                        }
-                        if adjustment.upper() - adjustment.page_size() <= adjustment.lower() {
-                            ui.older_history_pending.set(true);
-                        }
-                        ui.continue_history();
-                        ui.schedule_visible_read();
+        let frame = Cell::new(0);
+        self.history.add_tick_callback(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |_, _| {
+                if ui.generation.get() != generation {
+                    return glib::ControlFlow::Break;
+                }
+                frame.set(frame.get() + 1);
+                if frame.get() == 1 {
+                    return glib::ControlFlow::Continue;
+                }
+                ui.prepend_scroll.set(None);
+                if let Some(position) = ui.history_scroll.get() {
+                    ui.restore_history_position(position);
+                    // On Wayland the initial configure can reflow rows during
+                    // this frame's layout, after the tick. Keep the anchor
+                    // pending through that layout before enabling read tracking.
+                    if frame.get() == 2 && matches!(position, HistoryScroll::Message { .. }) {
+                        return glib::ControlFlow::Continue;
                     }
                 }
-            ),
-        );
+                ui.history_scroll.set(None);
+                if let Some(viewport) = ui.history.parent().and_downcast::<gtk::Viewport>() {
+                    viewport.set_scroll_to_focus(true);
+                    // GTK can consume an allocation queued by the adjustment during the
+                    // current layout. Apply the final offset even if the value is unchanged.
+                    viewport.queue_allocate();
+                }
+                if adjustment.upper() - adjustment.page_size() <= adjustment.lower() {
+                    ui.older_history_pending.set(true);
+                }
+                ui.continue_history();
+                ui.schedule_visible_read();
+                glib::ControlFlow::Break
+            }
+        ));
     }
 
     fn message_bubble(&self, id: i32) -> Option<gtk::Widget> {
@@ -6206,7 +6554,8 @@ impl Ui {
                 );
             }
             row.append(&icon);
-            let filename = label(&name, "heading");
+            let filename = label(&name, "document-name");
+            filename.set_xalign(0.0);
             filename.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             filename.set_max_width_chars(30);
             filename.set_hexpand(true);
@@ -6318,6 +6667,10 @@ impl Ui {
         let button = gtk::Button::builder().child(&preview_area).build();
         button.add_css_class("flat");
         button.add_css_class("attachment-preview");
+        if !in_album {
+            button.set_halign(gtk::Align::Start);
+            button.set_overflow(gtk::Overflow::Hidden);
+        }
         button.set_vexpand(false);
         button.set_valign(gtk::Align::Start);
         button.update_property(&[gtk::accessible::Property::Label(
@@ -6442,6 +6795,24 @@ impl Ui {
                         for show in targets {
                             show(&texture);
                         }
+                        // Bound decoded preview memory separately from small avatars.
+                        if matches!(image, ChatImage::Attachment { .. }) {
+                            let mut pixels = texture.width() * texture.height();
+                            cache.retain(|key, entry| {
+                                if let (
+                                    ChatImage::Attachment { .. },
+                                    ImageCacheEntry::Ready(other),
+                                ) = (key, entry)
+                                {
+                                    let size = other.width() * other.height();
+                                    if pixels + size > 24 * 1024 * 1024 {
+                                        return false;
+                                    }
+                                    pixels += size;
+                                }
+                                true
+                            });
+                        }
                         cache.insert(image, ImageCacheEntry::Ready(texture));
                     } else {
                         cache.insert(
@@ -6545,10 +6916,12 @@ impl Ui {
             return;
         };
         self.menu_message.set(Some(id));
-        let initial = menu.first_child().and_downcast::<gtk::Button>();
+        // Keep Enter on a regular action, even when the emoji grid comes first.
+        let initial = std::iter::successors(menu.first_child(), |child| child.next_sibling())
+            .find_map(|child| child.downcast::<gtk::Button>().ok());
         self.message_menu.set_default_widget(initial.as_ref());
-        self.message_menu
-            .set_child(Some(&crate::action_menu::scroll_content(&menu)));
+        let content = self.message_actions_with_reactions(chat, &message, &menu);
+        self.message_menu.set_child(Some(&content));
         self.message_menu
             .set_pointing_to(Some(&gtk::gdk::Rectangle::new(
                 point.x() as i32,
@@ -6572,6 +6945,7 @@ impl Ui {
         copy: Option<(String, bool)>,
     ) -> Option<gtk::Box> {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        menu.add_css_class("message-actions");
         let id = message.id;
         let target = self.conversation();
         if let Some(target) = target
@@ -6654,62 +7028,6 @@ impl Ui {
                     move || ui.set_message_pinned(chat, id, pinned)
                 ),
             );
-            let reactions = gtk::Grid::builder()
-                .column_spacing(4)
-                .row_spacing(4)
-                .column_homogeneous(true)
-                .row_homogeneous(true)
-                .build();
-            for (index, emoji) in COMMON_REACTIONS
-                .iter()
-                .copied()
-                .chain(
-                    message
-                        .reactions
-                        .iter()
-                        .map(|reaction| reaction.emoji.as_str())
-                        .filter(|emoji| !COMMON_REACTIONS.contains(emoji)),
-                )
-                .enumerate()
-            {
-                let chosen = message
-                    .reactions
-                    .iter()
-                    .any(|item| item.emoji == emoji && item.chosen);
-                let title = if chosen {
-                    format!("Убрать реакцию {emoji}")
-                } else {
-                    format!("Поставить реакцию {emoji}")
-                };
-                let button = gtk::ToggleButton::builder()
-                    .label(emoji)
-                    .active(chosen)
-                    .tooltip_text(&title)
-                    .css_classes(["flat"])
-                    .build();
-                button.update_property(&[gtk::accessible::Property::Label(&title)]);
-                button.connect_clicked(glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    #[strong(rename_to = emoji)]
-                    emoji.to_owned(),
-                    move |button| {
-                        if let Some(popover) = button
-                            .ancestor(gtk::Popover::static_type())
-                            .and_downcast::<gtk::Popover>()
-                        {
-                            popover.popdown();
-                        }
-                        ui.toggle_reaction(chat, id, emoji.clone());
-                    }
-                ));
-                reactions.attach(&button, (index % 6) as i32, (index / 6) as i32, 1, 1);
-            }
-            let reaction_menu = gtk::Expander::builder()
-                .label("Реакция")
-                .child(&reactions)
-                .build();
-            menu.append(&reaction_menu);
         }
         if message.can_forward && !message.ephemeral {
             add_menu_button(
@@ -6916,6 +7234,13 @@ impl Ui {
             .is_some_and(|target| self.upload_preparations.borrow().contains_key(&target));
         self.upload_bar.set_visible(pending.is_some() || preparing);
         self.update_attachment_summary(pending.filter(|_| !preparing).map(Vec::as_slice));
+        self.update_upload_progress();
+        let errors = self.upload_errors.borrow();
+        let issue = self.conversation().and_then(|target| errors.get(&target));
+        self.upload_error
+            .set_visible(issue.is_some() && !preparing && pending.is_some());
+        self.upload_error
+            .set_tooltip_text(issue.map(String::as_str));
         let replies = self.replies.borrow();
         let reply = self.conversation().and_then(|target| replies.get(&target));
         self.reply_bar.set_visible(reply.is_some());
@@ -7146,6 +7471,7 @@ impl Ui {
             ui.upload_preparations.borrow_mut().remove(&target);
             match result {
                 Ok(uploads) => {
+                    ui.upload_errors.borrow_mut().remove(&target);
                     ui.uploads.borrow_mut().insert(target, uploads);
                 }
                 Err(error) => ui.toast(&format!("Не удалось подготовить вложения. {error}")),
@@ -7155,6 +7481,7 @@ impl Ui {
     }
 
     fn remove_uploads(&self, target: Conversation) {
+        self.upload_errors.borrow_mut().remove(&target);
         self.uploads.borrow_mut().remove(&target);
         self.upload_preparations.borrow_mut().remove(&target);
         self.send_attempts.borrow_mut().forget(target);
@@ -7672,6 +7999,7 @@ impl Ui {
         } else {
             "Голосовать"
         });
+        button.add_css_class("poll-vote");
         button.set_widget_name(&format!("poll-vote-{id}"));
         button.set_halign(gtk::Align::Start);
         button.set_sensitive(!self.poll_actions.borrow().contains(&(chat, id)));
@@ -8090,16 +8418,18 @@ impl Ui {
         if client.is_none() && !self.is_demo.get() {
             return;
         }
-        self.send_message_with(move |request| async move {
+        self.send_message_with(move |request, progress| async move {
             client
                 .context("Нет подключения к Telegram")?
-                .send(request)
+                .send_with_progress(request, progress)
                 .await
         });
     }
 
-    fn send_message_with<F>(self: &Rc<Self>, send: impl FnOnce(crate::model::OutgoingMessage) -> F)
-    where
+    fn send_message_with<F>(
+        self: &Rc<Self>,
+        send: impl FnOnce(crate::model::OutgoingMessage, Option<watch::Sender<u64>>) -> F,
+    ) where
         F: Future<Output = Result<Vec<Message>>> + Send + 'static,
     {
         if !self.send.is_sensitive() {
@@ -8207,10 +8537,9 @@ impl Ui {
             return;
         }
         self.sending.set(true);
+        self.upload_errors.borrow_mut().remove(&target);
+        let progress = self.start_upload_progress(target, &uploads);
         self.update_send_button();
-        if !uploads.is_empty() {
-            self.toast("Отправляем вложения…");
-        }
         let random_ids =
             self.send_attempts
                 .borrow_mut()
@@ -8224,7 +8553,8 @@ impl Ui {
             reply_to,
             random_ids: random_ids.clone(),
         };
-        self.job(send(request), move |ui, result| {
+        self.job(send(request, progress), move |ui, result| {
+            ui.upload_transfer.take();
             ui.sending.set(false);
             match result {
                 Ok(mut messages) => {
@@ -8271,7 +8601,12 @@ impl Ui {
                     }
                 }
                 Err(error) => {
-                    if let Some(wait) = ui.note_slow_mode_error(chat, &error) {
+                    let wait = ui.note_slow_mode_error(chat, &error);
+                    if !uploads.is_empty() && ui.uploads.borrow().get(&target) == Some(&uploads) {
+                        ui.upload_errors
+                            .borrow_mut()
+                            .insert(target, wait.unwrap_or_else(|| error.to_string()));
+                    } else if let Some(wait) = wait {
                         if ui.selection.get() != Some(chat) {
                             ui.toast(&wait);
                         }
@@ -8413,6 +8748,7 @@ impl Ui {
                 .unwrap_or_else(|| "Вложение".into());
             chat.last_activity = last.timestamp;
             chat.last_message_id = last.id;
+            chat.preview_outgoing = last.outgoing && last.self_authored;
             chat.preview_sender = chat.group.then(|| {
                 last.displayed_sender(self.own_name.borrow().as_deref())
                     .to_owned()
@@ -8718,6 +9054,9 @@ impl Ui {
                 chat.preview = last
                     .map(|message| message.preview_text().into_owned())
                     .unwrap_or_default();
+                chat.last_activity = last.map_or(0, |m| m.timestamp);
+                chat.last_message_id = last.map_or(0, |m| m.id);
+                chat.preview_outgoing = last.is_some_and(|m| m.outgoing && m.self_authored);
                 chat.preview_sender = last.filter(|_| chat.group).map(|message| {
                     message
                         .displayed_sender(self.own_name.borrow().as_deref())
@@ -8776,7 +9115,7 @@ impl Ui {
         self.render_history(false);
     }
 
-    fn toggle_reaction(self: &Rc<Self>, chat: i64, id: i32, emoji: String) {
+    fn toggle_reaction(self: &Rc<Self>, chat: i64, id: i32, choice: crate::model::ReactionChoice) {
         if self.is_demo.get() {
             let mut history = self.demo_messages.borrow_mut();
             let Some(message) = history
@@ -8788,14 +9127,15 @@ impl Ui {
             if let Some(reaction) = message
                 .reactions
                 .iter_mut()
-                .find(|item| item.emoji == emoji)
+                .find(|item| choice.matches(item))
             {
                 reaction.chosen = !reaction.chosen;
                 reaction.count += if reaction.chosen { 1 } else { -1 };
                 message.reactions.retain(|item| item.count > 0);
             } else {
                 message.reactions.push(Reaction {
-                    emoji,
+                    emoji: choice.emoji,
+                    custom: choice.custom,
                     count: 1,
                     chosen: true,
                 });
@@ -8810,7 +9150,7 @@ impl Ui {
             return;
         }
         self.job(
-            async move { client.toggle_reaction(chat, id, emoji).await },
+            async move { client.toggle_reaction(chat, id, choice).await },
             move |ui, result| {
                 ui.reacting.borrow_mut().remove(&(chat, id));
                 match result {
@@ -9229,6 +9569,7 @@ impl Ui {
             cfg!(windows),
         );
         let content = gtk::Overlay::new();
+        content.add_css_class("media-stage");
         content.add_overlay(&picture);
         toolbar.set_content(Some(&content));
         viewer.set_default_size(width.max(header_width), height + header_height);
@@ -9324,7 +9665,7 @@ impl Ui {
         ));
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        label.set_max_width_chars(64);
+        label.set_max_width_chars(52);
     }
 
     fn message_action(self: &Rc<Self>, token: &str) {
@@ -9483,7 +9824,10 @@ fn reply_quote() -> (gtk::Box, gtk::Label, gtk::Label) {
 fn scaled_thumbnail(texture: &gtk::gdk::Texture) -> Option<gtk::gdk::Texture> {
     let width = f64::from(texture.width());
     let height = f64::from(texture.height());
-    let scale = (264.0 / width).min(220.0 / height);
+    let scale = 800.0 / width.max(height);
+    if scale >= 1.0 {
+        return Some(texture.clone());
+    }
     let width = (width * scale).round().max(1.0) as i32;
     let height = (height * scale).round().max(1.0) as i32;
     let mut download = gtk::gdk::TextureDownloader::new(texture);
@@ -10473,7 +10817,7 @@ mod tests {
             let accepted = RefCell::new(HashMap::new());
             let attempts = RefCell::new(Vec::new());
             for attempt in 0..2 {
-                ui.send_message_with(|request| {
+                ui.send_message_with(|request, _| {
                     assert_eq!(request.target, Conversation::from(1));
                     assert!(request.uploads.is_empty());
                     assert_eq!(request.text.text, "Синтетическое сообщение");
@@ -10518,7 +10862,7 @@ mod tests {
             // Its late result must preserve a draft typed while it was in flight.
             ui.input.buffer().set_text("Синтетическое сообщение");
             let (acknowledge, acknowledgement) = oneshot::channel();
-            ui.send_message_with(|request| {
+            ui.send_message_with(|request, _| {
                 assert_ne!(request.random_ids[0], attempts.borrow()[0]);
                 assert_ne!(request.random_ids[0], 0);
                 async move { acknowledgement.await.context("Synthetic sender dropped") }
@@ -10590,7 +10934,7 @@ mod tests {
                 ui.update_send_button();
                 accepted.borrow_mut().clear();
                 for attempt in 0..2 {
-                    ui.send_message_with(|request| {
+                    ui.send_message_with(|request, _| {
                         assert!(request.uploads == files);
                         assert_eq!(request.random_ids.len(), count);
                         for &key in &request.random_ids {
@@ -10623,6 +10967,7 @@ mod tests {
                     }
                     assert!(!ui.sending.get());
                     if attempt == 0 {
+                        assert!(ui.upload_error.is_visible() && !ui.upload_meter.is_visible());
                         assert!(ui.uploads.borrow()[&1.into()] == files);
                         assert_eq!(
                             editor_text(&ui.input.buffer()).text,
@@ -10646,7 +10991,7 @@ mod tests {
             ui.input.buffer().set_text("Ещё одна подпись");
             ui.update_send_button();
             let (acknowledge, acknowledgement) = oneshot::channel();
-            ui.send_message_with(|request| {
+            ui.send_message_with(|request, _| {
                 assert_eq!(request.target, 1.into());
                 assert_eq!(request.uploads.len(), 1);
                 async move { acknowledgement.await.context("Synthetic sender dropped") }

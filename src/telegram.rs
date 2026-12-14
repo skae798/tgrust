@@ -13,6 +13,7 @@ mod history_window;
 mod message_actions;
 pub(crate) mod playback_chunk;
 mod poll_voters;
+mod reaction_menu;
 mod reply_previews;
 mod sender_moderation;
 pub(crate) use desktop_notifications::NotificationFilter;
@@ -145,6 +146,7 @@ pub struct Telegram {
     profile: RwLock<Option<Arc<Peer>>>,
     profile_edit: Mutex<()>,
     contacts_cache: Mutex<Option<ContactSnapshot>>,
+    reaction_menu: Mutex<reaction_menu::Cache>,
     contacts_revision: AtomicU64,
     dialog_settings: Mutex<()>,
     privacy_settings: Mutex<()>,
@@ -239,6 +241,7 @@ impl Telegram {
                 profile: RwLock::new(None),
                 profile_edit: Mutex::new(()),
                 contacts_cache: Mutex::new(None),
+                reaction_menu: Mutex::default(),
                 contacts_revision: AtomicU64::new(0),
                 dialog_settings: Mutex::new(()),
                 privacy_settings: Mutex::new(()),
@@ -525,7 +528,7 @@ impl Telegram {
                         let _ = self.join_request_changes.send(chat);
                     }
                     if let Update::NewMessage(message) = &update
-                        && let Some(notification) = notification_for(message, started)
+                        && let Some(notification) = notification_for(&self, message, started)
                     {
                         let _ = incoming.try_send(notification);
                     }
@@ -548,6 +551,8 @@ impl Telegram {
                     ) || matches!(
                         update.raw(),
                         enums::Update::ReadHistoryInbox(_)
+                            | enums::Update::ReadHistoryOutbox(_)
+                            | enums::Update::ReadChannelOutbox(_)
                             | enums::Update::ReadChannelInbox(_)
                             | enums::Update::PinnedMessages(_)
                             | enums::Update::PinnedChannelMessages(_)
@@ -782,6 +787,58 @@ impl Telegram {
             .send_modify(|status| status.events_revision = status.events_revision.wrapping_add(1));
     }
 
+    pub const CHAT_LIMIT: usize = 150;
+
+    async fn effective_mute_until(
+        &self,
+        kind: ChatKind,
+        settings: &types::PeerNotifySettings,
+        notify_defaults: &mut HashMap<ChatKind, i32>,
+    ) -> Result<i32> {
+        Ok(match settings.mute_until {
+            Some(until) => until,
+            None => {
+                let category = notification_category(kind);
+                if let Some(until) = notify_defaults.get(&category) {
+                    *until
+                } else {
+                    let until = self.default_mute_until(category).await?;
+                    notify_defaults.insert(category, until);
+                    until
+                }
+            }
+        })
+    }
+
+    // A full pass is only needed for accounts larger than the sidebar page.
+    // Retain counts alone, without building previews or downloading media.
+    #[cfg(windows)]
+    pub async fn unread_snapshot(&self) -> Result<HashMap<i64, u32>> {
+        let mut dialogs = self.client.iter_dialogs();
+        let mut counts = HashMap::new();
+        let mut defaults = HashMap::new();
+        let now = SystemTime::now();
+        while let Some(dialog) = dialogs.next().await? {
+            let enums::Dialog::Dialog(raw) = &dialog.raw else {
+                continue;
+            };
+            if raw.unread_count <= 0 {
+                continue;
+            }
+            let Some(id) = dialog.peer_id().bot_api_dialog_id() else {
+                continue;
+            };
+            let enums::PeerNotifySettings::Settings(settings) = &raw.notify_settings;
+            let until = self
+                .effective_mute_until(chat_kind(dialog.peer()), settings, &mut defaults)
+                .await?;
+            if !is_muted(until, now) {
+                counts.insert(id, raw.unread_count as u32);
+            }
+        }
+        Ok(counts)
+    }
+
     pub async fn chats(&self) -> Result<Vec<Chat>> {
         let profile = self.profile().await;
         let profile = profile.as_deref();
@@ -789,7 +846,7 @@ impl Telegram {
         let mut chats = Vec::new();
         let mut peers = HashMap::new();
         let mut notify_defaults = HashMap::new();
-        let mut dialogs = self.client.iter_dialogs().limit(150);
+        let mut dialogs = self.client.iter_dialogs().limit(Self::CHAT_LIMIT);
         while let Some(dialog) = dialogs.next().await? {
             let Some(id) = dialog.peer_id().bot_api_dialog_id() else {
                 continue;
@@ -810,19 +867,9 @@ impl Telegram {
             let kind = chat_kind(peer);
             self.remember_chat_author(peer);
             let enums::PeerNotifySettings::Settings(settings) = &raw.notify_settings;
-            let mute_until = match settings.mute_until {
-                Some(until) => until,
-                None => {
-                    let category = notification_category(kind);
-                    if let Some(until) = notify_defaults.get(&category) {
-                        *until
-                    } else {
-                        let until = self.default_mute_until(category).await?;
-                        notify_defaults.insert(category, until);
-                        until
-                    }
-                }
-            };
+            let mute_until = self
+                .effective_mute_until(kind, settings, &mut notify_defaults)
+                .await?;
             chats.push(Chat {
                 id,
                 pinned: raw.pinned,
@@ -834,6 +881,13 @@ impl Telegram {
                         redact_spoilers(&text, &message_styles(message)).into_owned()
                     })
                     .unwrap_or_default(),
+                preview_outgoing: last.is_some_and(|m| {
+                    m.id() == raw.top_message
+                        && m.outgoing()
+                        && m.action().is_none()
+                        && message_chat_author(m).is_none()
+                        && authored_by_account(m, None, profile)
+                }),
                 preview_sender: if group {
                     last.filter(|message| message.action().is_none())
                         .and_then(|message| {
@@ -853,6 +907,7 @@ impl Telegram {
                 forum: forum_topics::is_forum(peer),
                 unread: raw.unread_count.max(0),
                 read_inbox_max_id: raw.read_inbox_max_id.max(0),
+                read_outbox_max_id: raw.read_outbox_max_id.max(0),
                 unread_mark: raw.unread_mark,
                 last_message_id: raw.top_message.max(0),
                 broadcast: matches!(peer, Peer::Channel(_)),
@@ -1881,6 +1936,14 @@ impl Telegram {
     }
 
     async fn default_mute_until(&self, kind: ChatKind) -> Result<i32> {
+        Ok(self
+            .default_notifications(kind)
+            .await?
+            .mute_until
+            .unwrap_or_default())
+    }
+
+    async fn default_notifications(&self, kind: ChatKind) -> Result<types::PeerNotifySettings> {
         let peer = match notification_category(kind) {
             ChatKind::Group => enums::InputNotifyPeer::InputNotifyChats,
             ChatKind::Broadcast => enums::InputNotifyPeer::InputNotifyBroadcasts,
@@ -1890,7 +1953,7 @@ impl Telegram {
             .client
             .invoke(&grammers_client::tl::functions::account::GetNotifySettings { peer })
             .await?;
-        Ok(settings.mute_until.unwrap_or_default())
+        Ok(settings)
     }
 
     pub async fn set_muted(&self, chat: i64, muted: bool) -> Result<()> {
@@ -2262,6 +2325,7 @@ impl Telegram {
                     }
                     .to_owned(),
                     preview: String::new(),
+                    preview_outgoing: false,
                     preview_sender: None,
                     preview_image: None,
                     group: matches!(peer, Peer::Group(_) | Peer::Community(_)),
@@ -2269,6 +2333,7 @@ impl Telegram {
                     forum: forum_topics::is_forum(peer),
                     unread: 0,
                     read_inbox_max_id: 0,
+                    read_outbox_max_id: 0,
                     unread_mark: false,
                     last_message_id: 0,
                     broadcast: matches!(peer, Peer::Channel(_)),
@@ -2641,7 +2706,41 @@ impl Telegram {
         }
     }
 
+    #[cfg(windows)]
+    pub async fn quick_reply(
+        &self,
+        request: crate::model::OutgoingMessage,
+    ) -> Result<Vec<Message>> {
+        let target = request.target;
+        let id = request.reply_to.context("Нет исходного сообщения")?;
+        let peer = self.peer(target.chat).await?;
+        let original = self
+            .message_by_id(peer, id)
+            .await?
+            .context("Сообщение больше недоступно")?;
+        ensure!(
+            original.id() == id && original.peer_id() == peer.id,
+            "Сообщение из другого чата"
+        );
+        if let Some(topic) = target.topic {
+            ensure!(
+                forum_topics::message_topic(&original.raw).unwrap_or(crate::model::GENERAL_TOPIC)
+                    == topic,
+                "Тема сообщения изменилась"
+            );
+        }
+        self.send(request).await
+    }
+
     pub async fn send(&self, request: crate::model::OutgoingMessage) -> Result<Vec<Message>> {
+        self.send_with_progress(request, None).await
+    }
+
+    pub async fn send_with_progress(
+        &self,
+        request: crate::model::OutgoingMessage,
+        progress: Option<watch::Sender<u64>>,
+    ) -> Result<Vec<Message>> {
         let crate::model::OutgoingMessage {
             target,
             text,
@@ -2675,7 +2774,7 @@ impl Telegram {
             let mut album = Vec::with_capacity(uploads.len());
             for (index, upload) in uploads.into_iter().enumerate() {
                 let kind = upload.kind;
-                let uploaded = self.upload_file(upload).await?;
+                let uploaded = self.upload_file(upload, progress.as_ref()).await?;
                 let mut media = InputMedia::new().random_id(random_ids[index]);
                 if index == 0 {
                     media = media
@@ -2707,7 +2806,7 @@ impl Telegram {
             .random_id(random_ids[0]);
         if let Some(upload) = uploads.into_iter().next() {
             let kind = upload.kind;
-            let uploaded = self.upload_file(upload).await?;
+            let uploaded = self.upload_file(upload, progress.as_ref()).await?;
             message = match kind {
                 UploadKind::File => message.file(uploaded),
                 UploadKind::Photo => message.photo(uploaded),
@@ -2895,7 +2994,7 @@ impl Telegram {
         };
         match media {
             crate::model::PollAttachment::Video(video) => {
-                let uploaded = self.upload_file(video.upload().clone()).await?;
+                let uploaded = self.upload_file(video.upload().clone(), None).await?;
                 let thumb = if let Some(preview) = video.preview() {
                     let size = preview.len();
                     let mut preview = preview;
@@ -2951,14 +3050,22 @@ impl Telegram {
         }
     }
 
-    async fn upload_file(&self, upload: Upload) -> Result<Uploaded> {
+    async fn upload_file(
+        &self,
+        upload: Upload,
+        progress: Option<&watch::Sender<u64>>,
+    ) -> Result<Uploaded> {
         use tokio::io::AsyncReadExt;
 
         let size = upload.size();
         let mut stream = upload.stream().await?.take(size as u64);
         let uploaded = self
             .client
-            .upload_stream(&mut stream, size, upload.name)
+            .upload_stream_with_progress(&mut stream, size, upload.name, &|part| {
+                if let Some(tx) = progress {
+                    tx.send_modify(|total| *total += part as u64);
+                }
+            })
             .await
             .context("Не удалось загрузить файл в Telegram")?;
         ensure!(
@@ -3360,7 +3467,7 @@ impl Telegram {
         &self,
         chat: i64,
         id: i32,
-        emoji: String,
+        choice: crate::model::ReactionChoice,
     ) -> Result<Vec<Reaction>> {
         let peer = self.peer(chat).await?;
         let message = self
@@ -3379,7 +3486,14 @@ impl Telegram {
             })
             .collect::<Vec<_>>();
         chosen.sort_by_key(|(order, _)| *order);
-        let selected = enums::Reaction::Emoji(types::ReactionEmoji { emoticon: emoji });
+        let selected = match choice.custom {
+            Some(document_id) => {
+                enums::Reaction::CustomEmoji(types::ReactionCustomEmoji { document_id })
+            }
+            None => enums::Reaction::Emoji(types::ReactionEmoji {
+                emoticon: choice.emoji,
+            }),
+        };
         if let Some(index) = chosen
             .iter()
             .position(|(_, reaction)| *reaction == selected)
@@ -4217,18 +4331,20 @@ fn folder_view(folder: enums::DialogFilter, self_id: Option<PeerId>) -> Option<C
 fn pick_thumbnail(sizes: Vec<PhotoSize>) -> Option<PhotoSize> {
     sizes
         .into_iter()
-        .filter(|thumb| {
-            let (width, height) = match thumb {
+        .filter_map(|thumb| {
+            let (width, height) = match &thumb {
                 PhotoSize::Size(size) => (size.width, size.height),
                 PhotoSize::Progressive(size) => (size.width, size.height),
                 PhotoSize::Cached(size) => (size.width, size.height),
-                _ => return false,
+                _ => return None,
             };
-            (1..=480).contains(&width)
-                && (1..=480).contains(&height)
-                && (1..=512 * 1024).contains(&thumb.size())
+            ((1..=800).contains(&width)
+                && (1..=800).contains(&height)
+                && (1..=512 * 1024).contains(&thumb.size()))
+            .then_some(((i64::from(width) * i64::from(height), thumb.size()), thumb))
         })
-        .max_by_key(PhotoSize::size)
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, thumb)| thumb)
 }
 
 fn expired_file_reference(error: &InvocationError) -> bool {
@@ -4362,14 +4478,7 @@ fn message_view(
             .filter(|id| id.kind() == PeerKind::User)
             .and_then(PeerId::bot_api_dialog_id),
         sender_avatar: author.and_then(|author| author.avatar),
-        self_authored: chat_author.is_none()
-            && (matches!(message.sender(), Some(Peer::User(user)) if user.is_self())
-                || message.sender_id().is_some_and(|id| {
-                    id == PeerId::self_user()
-                        || Some(id) == self_id
-                        || profile.is_some_and(|own| own.id() == id)
-                })
-                || (outgoing && !message.post() && message.sender_id().is_none())),
+        self_authored: chat_author.is_none() && authored_by_account(message, self_id, profile),
         timestamp: message.date().as_second(),
         text: if attachment.is_some() || poll.is_some() || sticker.is_some() {
             message.text().to_owned()
@@ -4729,11 +4838,14 @@ fn project_reactions(counts: &[enums::ReactionCount]) -> Vec<Reaction> {
     counts
         .iter()
         .filter_map(|enums::ReactionCount::Count(reaction)| {
-            let enums::Reaction::Emoji(emoji) = &reaction.reaction else {
-                return None;
+            let (emoji, custom) = match &reaction.reaction {
+                enums::Reaction::Emoji(value) => (value.emoticon.clone(), None),
+                enums::Reaction::CustomEmoji(value) => ("✦".to_owned(), Some(value.document_id)),
+                _ => return None,
             };
             Some(Reaction {
-                emoji: emoji.emoticon.clone(),
+                emoji,
+                custom,
                 count: reaction.count,
                 chosen: reaction.chosen_order.is_some(),
             })
@@ -4939,6 +5051,20 @@ fn thumbnail(media: &Media) -> Option<AttachmentThumbnail> {
 
 fn quote_preview(text: &str, entities: &[enums::MessageEntity]) -> String {
     redact_spoilers(text, &incoming_styles(text, entities)).into_owned()
+}
+
+fn authored_by_account(
+    message: &TelegramMessage,
+    self_id: Option<PeerId>,
+    profile: Option<&Peer>,
+) -> bool {
+    matches!(message.sender(), Some(Peer::User(user)) if user.is_self())
+        || message.sender_id().is_some_and(|id| {
+            id == PeerId::self_user()
+                || Some(id) == self_id
+                || profile.is_some_and(|own| own.id() == id)
+        })
+        || (message.outgoing() && !message.post() && message.sender_id().is_none())
 }
 
 fn message_styles(message: &TelegramMessage) -> Vec<TextSpan> {
@@ -7000,7 +7126,7 @@ mod tests {
                 date: 0,
                 sizes: vec![
                     size("s", 120, 20_000),
-                    size("m", 320, 60_000),
+                    size("m", 320, 110_000),
                     size("x", 800, 90_000),
                     size("y", 400, 600_000),
                 ],
@@ -7010,7 +7136,7 @@ mod tests {
             .into(),
         );
         let selected = pick_thumbnail(photo.thumbs()).unwrap();
-        assert_eq!(selected.photo_type(), "m");
+        assert_eq!(selected.photo_type(), "x");
         assert_eq!(media_dimensions(&Media::Photo(photo)), Some((800, 800)));
     }
 

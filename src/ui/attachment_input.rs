@@ -298,3 +298,74 @@ impl Ui {
         self.upload_preview.set_visible(preview.is_some());
     }
 }
+
+pub(super) struct Transfer {
+    target: Conversation,
+    total: u64,
+    ends: Vec<u64>,
+    accepted: watch::Receiver<u64>,
+}
+
+impl Ui {
+    pub(super) fn start_upload_progress(
+        self: &Rc<Self>,
+        target: Conversation,
+        uploads: &[Upload],
+    ) -> Option<watch::Sender<u64>> {
+        if uploads.is_empty() {
+            return None;
+        }
+        let mut total = 0;
+        let ends = uploads
+            .iter()
+            .map(|item| {
+                total += item.size() as u64;
+                total
+            })
+            .collect();
+        let (tx, mut rx) = watch::channel(0);
+        self.upload_transfer.replace(Some(Transfer {
+            target,
+            total,
+            ends,
+            accepted: rx.clone(),
+        }));
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            while rx.changed().await.is_ok() {
+                let Some(ui) = weak.upgrade() else { break };
+                // Always render the current transfer. An older callback may run after retry.
+                ui.update_upload_progress();
+            }
+        });
+        Some(tx)
+    }
+
+    pub(super) fn update_upload_progress(&self) {
+        let current = self.upload_transfer.borrow();
+        let active = current
+            .as_ref()
+            .filter(|progress| Some(progress.target) == self.conversation());
+        self.remove_upload.set_sensitive(active.is_none());
+        self.upload_meter.set_visible(active.is_some());
+        let Some(transfer) = active else { return };
+        let bytes = (*transfer.accepted.borrow()).min(transfer.total);
+        let total = transfer.total.max(1);
+        let count = transfer.ends.len();
+        let text = if bytes == total {
+            "Ждём подтверждения…".to_owned()
+        } else {
+            let percent = bytes * 100 / total;
+            if count == 1 {
+                format!("Отправка · {percent}%")
+            } else {
+                let index = transfer.ends.partition_point(|end| *end <= bytes) + 1;
+                format!("Файл {index} из {count} · {percent}%")
+            }
+        };
+        self.upload_meter.set_fraction(bytes as f64 / total as f64);
+        self.upload_meter.set_text(Some(&text));
+        self.upload_meter
+            .set_tooltip_text(Some(&format!("Принято Telegram: {bytes} из {total} байт")));
+    }
+}

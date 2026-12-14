@@ -424,6 +424,7 @@ impl Ui {
                 return;
             };
             let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            content.add_css_class("action-list");
             let popover = crate::action_menu::popover(&content);
             let mut initial = None;
             match result {

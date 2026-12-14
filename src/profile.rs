@@ -198,6 +198,7 @@ impl ProfileDialog {
             self.body.remove(&child);
         }
         let identity = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        identity.add_css_class("profile-identity");
         self.body.append(&identity);
         let avatar = adw::Avatar::new(72, Some(&profile.title), true);
         avatar.set_halign(gtk::Align::Center);

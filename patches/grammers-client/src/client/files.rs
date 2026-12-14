@@ -393,6 +393,19 @@ impl Client {
         size: usize,
         name: String,
     ) -> Result<Uploaded, io::Error> {
+        self.upload_stream_with_progress(stream, size, name, &|_| {})
+            .await
+    }
+
+    /// Reports the byte count of each part only after Telegram accepts it.
+    /// Big-file workers may finish out of order.
+    pub async fn upload_stream_with_progress<S: AsyncRead + Unpin>(
+        &self,
+        stream: &mut S,
+        size: usize,
+        name: String,
+        accepted: &(impl Fn(usize) + Sync),
+    ) -> Result<Uploaded, io::Error> {
         let file_id = generate_random_id();
         let name = if name.is_empty() {
             "a".to_string()
@@ -412,6 +425,7 @@ impl Client {
                 let parts = Arc::clone(&parts);
                 let task = async move {
                     while let Some((part, bytes)) = parts.next_part().await? {
+                        let len = bytes.len();
                         let ok = handle
                             .invoke(&tl::functions::upload::SaveBigFilePart {
                                 file_id,
@@ -425,6 +439,7 @@ impl Client {
                         if !ok {
                             return Err(io::Error::other("server failed to store uploaded data"));
                         }
+                        accepted(len);
                     }
                     Ok(())
                 };
@@ -446,6 +461,7 @@ impl Client {
         } else {
             let mut md5 = md5::Context::new();
             while let Some((part, bytes)) = parts.next_part().await? {
+                let len = bytes.len();
                 md5.consume(&bytes);
                 let ok = self
                     .invoke(&tl::functions::upload::SaveFilePart {
@@ -459,6 +475,7 @@ impl Client {
                 if !ok {
                     return Err(io::Error::other("server failed to store uploaded data"));
                 }
+                accepted(len);
             }
             Ok(Uploaded::from_raw(
                 tl::types::InputFile {

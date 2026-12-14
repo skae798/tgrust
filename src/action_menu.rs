@@ -24,6 +24,7 @@ pub fn set_button(button: &gtk::Button, label: &str, icon: &str) {
 }
 
 pub fn scroll_content(content: &gtk::Box) -> gtk::ScrolledWindow {
+    content.add_css_class("action-list");
     content.set_margin_start(4);
     content.set_margin_end(4);
     content.set_margin_top(4);

@@ -858,3 +858,72 @@ fn delayed_thumbnail_without_dimensions_keeps_the_fallback_frame_stable() {
 fn delayed_thumbnail_while_an_older_page_is_held_keeps_every_painted_frame_stable() {
     check_delayed_thumbnail_anchor(900, Some((260, 520)), (260, 520), false, true);
 }
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn latest_return_sees_new_message_and_receipts_update_in_place() {
+    gtk::test_synced(|| {
+        let (window, ui) = scene("io.github.skae798.tgrust.LatestReturn", 0);
+        assert!(ui.history_at_bottom());
+        ui.show_chat(2, None);
+        settle("other chat", || ui.history_scroll.get().is_none());
+        {
+            let mut history = ui.demo_messages.borrow_mut();
+            let messages = history.get_mut(&1).unwrap();
+            let next = Message {
+                id: 241,
+                ..messages.last().unwrap().clone()
+            };
+            let last = messages.last_mut().unwrap();
+            last.outgoing = true;
+            last.self_authored = true;
+            messages.push(next);
+            let mut chats = ui.chats.borrow_mut();
+            let chat = chats.iter_mut().find(|c| c.id == 1).unwrap();
+            chat.unread = 1;
+            chat.read_inbox_max_id = 240;
+            chat.last_message_id = 241;
+        }
+        ui.show_chat(1, None);
+        settle("new message", || {
+            ui.history_scroll.get().is_none() && ui.message_bubble(241).is_some()
+        });
+        assert!(ui.history_at_bottom());
+        let mark = ui
+            .message_bubble(240)
+            .unwrap()
+            .last_child()
+            .unwrap()
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(mark.text(), "✓");
+        ui.update_receipts(240);
+        assert_eq!(mark.text(), "✓✓");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn read_elsewhere_discards_stale_partial_history() {
+    gtk::test_synced(|| {
+        let (window, ui) = scene("io.github.skae798.tgrust.ReadElsewhere", 160);
+        assert!(ui.has_newer.get());
+        ui.show_chat(2, None);
+        settle("other chat", || ui.history_scroll.get().is_none());
+        {
+            let mut chats = ui.chats.borrow_mut();
+            let chat = chats.iter_mut().find(|c| c.id == 1).unwrap();
+            chat.unread = 0;
+            chat.read_inbox_max_id = 240;
+        }
+        ui.show_chat(1, None);
+        settle("latest", || {
+            ui.history_scroll.get().is_none() && ui.message_bubble(240).is_some()
+        });
+        assert!(ui.history_at_bottom());
+        window.close();
+    });
+}

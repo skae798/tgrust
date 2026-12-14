@@ -197,7 +197,7 @@ fn check_session_directory(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
+pub(crate) fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
     let info = match fs::symlink_metadata(path) {
         Ok(info) => info,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -225,7 +225,7 @@ fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
     Ok(Some(key_file))
 }
 
-fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<()> {
+pub(crate) fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<()> {
     let directory = path.parent().context("Нет каталога настроек")?;
     check_session_directory(directory)?;
     let data = key_file.to_data();
@@ -235,6 +235,108 @@ fn write_private_settings(path: &Path, key_file: &gtk::glib::KeyFile) -> Result<
     file.write_all(data.as_bytes())?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertSettings {
+    pub enabled: bool,
+    pub volume: u8,
+    pub preview: bool,
+    pub corner: u32,
+}
+
+#[cfg(windows)]
+pub fn load_alerts() -> AlertSettings {
+    read_alerts(&gtk::glib::user_config_dir().join("tgrust/notifications.conf"))
+}
+
+#[cfg(windows)]
+fn read_alerts(path: &Path) -> AlertSettings {
+    let settings = read_private_settings(path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    AlertSettings {
+        enabled: settings.boolean("Alerts", "Enabled").unwrap_or(true),
+        volume: settings
+            .integer("Alerts", "Volume")
+            .unwrap_or(45)
+            .clamp(0, 100) as u8,
+        preview: settings.boolean("Alerts", "Preview").unwrap_or(true),
+        corner: settings
+            .integer("Alerts", "Corner")
+            .ok()
+            .filter(|v| (0..4).contains(v))
+            .unwrap_or(3) as u32,
+    }
+}
+
+#[cfg(windows)]
+pub fn save_alerts(value: AlertSettings) -> Result<()> {
+    write_alerts(&gtk::glib::user_config_dir().join("tgrust"), value)
+}
+
+#[cfg(windows)]
+fn write_alerts(
+    dir: &Path,
+    AlertSettings {
+        enabled,
+        volume,
+        preview,
+        corner,
+    }: AlertSettings,
+) -> Result<()> {
+    crate::platform::private_directory(dir)?;
+    let settings = gtk::glib::KeyFile::new();
+    settings.set_boolean("Alerts", "Enabled", enabled);
+    settings.set_boolean("Alerts", "Preview", preview);
+    settings.set_integer("Alerts", "Volume", volume.into());
+    settings.set_integer("Alerts", "Corner", corner as i32);
+    write_private_settings(&dir.join("notifications.conf"), &settings)
+}
+
+#[cfg(windows)]
+#[test]
+fn alert_corner_round_trip_preserves_volume_and_preview() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config");
+    let path = dir.join("notifications.conf");
+    assert_eq!(read_alerts(&path).corner, 3);
+    for corner in 0..4 {
+        let value = AlertSettings {
+            enabled: true,
+            volume: 23,
+            preview: false,
+            corner,
+        };
+        write_alerts(&dir, value).unwrap();
+        assert_eq!(read_alerts(&path), value);
+    }
+}
+
+fn appearance_path(directory: &Path, demo: bool) -> PathBuf {
+    directory.join(if demo {
+        "demo-appearance.conf"
+    } else {
+        "appearance.conf"
+    })
+}
+
+pub fn load_pult(directory: &Path, demo: bool) -> bool {
+    let path = appearance_path(directory, demo);
+    read_private_settings(&path)
+        .ok()
+        .flatten()
+        .and_then(|settings| settings.boolean("Appearance", "Pult").ok())
+        .unwrap_or(false)
+}
+
+pub fn save_pult(directory: &Path, demo: bool, enabled: bool) -> Result<()> {
+    crate::platform::private_directory(directory)?;
+    let settings = gtk::glib::KeyFile::new();
+    settings.set_boolean("Appearance", "Pult", enabled);
+    write_private_settings(&appearance_path(directory, demo), &settings)
 }
 
 pub fn account_identity(

@@ -1,3 +1,15 @@
+window.frame-only {
+  box-shadow: none;
+  border-radius: 14px;
+  outline: 1px solid alpha(var(--window-fg-color), 0.16);
+  outline-offset: -1px;
+}
+
+window.frame-only.maximized, window.frame-only.fullscreen {
+  border-radius: 0;
+  outline: none;
+}
+
 .tgrust-window {
   font-size: 1.16em;
   /* Win32 Pango may miss syllabics and mathematical alphabets in bold names. */
@@ -27,18 +39,19 @@
 }
 
 .conversation {
-  padding: 10px 18px 18px;
+  padding: 8px 10px 12px;
 }
 
 .message-bubble {
-  padding: 11px 14px;
+  padding: 7px 14px;
   box-shadow: 0 1px 2px alpha(var(--view-fg-color), 0.09);
-  border-radius: 15px;
+  border-radius: 16px 16px 16px 4px;
   background: var(--card-bg-color);
   color: var(--card-fg-color);
 }
 
 .message-bubble.outgoing {
+  border-radius: 16px 16px 4px 16px;
   background: alpha(var(--accent-bg-color), 0.16);
   color: var(--view-fg-color);
 }
@@ -52,8 +65,8 @@
 
 .message-name {
   color: var(--accent-color);
-  font-weight: 700;
-  font-size: 0.85em;
+  font-weight: 600;
+  font-size: 0.98em;
 }
 
 .message-time {
@@ -129,13 +142,44 @@ scale.waveform-position slider {
 }
 
 .conversation-header .title { font-weight: 700; }
-.message-body { line-height: 1.25; }
+/* Selectable labels retain focus and selection, but are never editors. */
+window label {
+  caret-color: transparent;
+  -gtk-secondary-caret-color: transparent;
+}
+
+.message-body { font-size: 1.05em; line-height: 1.12; }
+.history-date, .reaction-chip {
+  background: alpha(var(--accent-bg-color), 0.12);
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.history-date { margin: 6px 0; font-size: 0.92em; }
+.reaction-chip.chosen, button.quick-reaction:checked {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.message-actions > button { font-weight: 500; font-size: 1.06em; }
+button.quick-reaction {
+  font-family: "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-size: 19px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 2px;
+  border-radius: 999px;
+}
+button.quick-reaction:focus-visible, button.attachment-preview:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
 .document-card {
   padding: 10px;
   border-radius: 10px;
   background: alpha(currentColor, 0.065);
 }
 .document-card image { color: var(--accent-color); }
+.document-name { font-size: 1.03em; font-weight: 600; }
 .document-card:hover, .chat-title-button:hover {
   background: alpha(var(--accent-bg-color), 0.16);
 }
@@ -167,3 +211,34 @@ scale.waveform-position slider {
   min-height: 0;
   min-width: 0;
 }
+
+popover.message-popover > contents {
+  padding: 5px;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+}
+.action-sheet, .reaction-island {
+  padding: 5px;
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  border-radius: 16px;
+  box-shadow: 0 1px 5px alpha(black, 0.22);
+}
+.reaction-island { border-radius: 28px; transition: border-radius 140ms ease; }
+.reaction-island.expanded { border-radius: 18px; }
+button.reaction-expand, .reaction-island button.quick-reaction {
+  min-width: 32px;
+  min-height: 34px;
+  padding: 1px;
+  border-radius: 999px;
+}
+button.reaction-expand { background: alpha(currentColor, 0.09); }
+button.reaction-expand:hover, .reaction-island button.quick-reaction:hover {
+  background: alpha(var(--accent-bg-color), 0.24);
+  transform: scale(1.08);
+}
+button.custom-reaction { box-shadow: inset 0 -2px var(--accent-color); }
+
+.alert-banner {background: var(--window-bg-color); color: var(--window-fg-color); padding: 8px; box-shadow: inset 4px 0 var(--accent-bg-color);}
+.receipt {font-family: "Segoe UI Symbol", sans-serif; font-weight: bold;}

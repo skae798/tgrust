@@ -10,7 +10,7 @@ fn settle(mut ready: impl FnMut() -> bool) {
     assert!(ready(), "Menu did not settle");
 }
 
-fn widgets(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
+pub(super) fn widgets(root: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
     fn visit(widget: &gtk::Widget, result: &mut Vec<gtk::Widget>) {
         result.push(widget.clone());
         let mut child = widget.first_child();
@@ -42,7 +42,7 @@ fn button(root: &impl IsA<gtk::Widget>, label: &str) -> gtk::Button {
     find_button(root, label).unwrap_or_else(|| panic!("Missing action: {label}"))
 }
 
-fn menu(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::MenuButton> {
+pub(super) fn menu(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::MenuButton> {
     widgets(root)
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::MenuButton>().ok())
@@ -625,6 +625,7 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
         message.id = 10000;
         message.text = "Синтетическое сообщение для меню".into();
         message.reactions = vec![Reaction {
+            custom: None,
             emoji: "👀".into(),
             count: 1,
             chosen: false,
@@ -642,6 +643,10 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
             settle(|| ui.message_menu.is_mapped() && ui.message_menu.width() > 0);
         };
         open();
+        assert_eq!(
+            gtk::prelude::RootExt::focus(&window),
+            Some(button(&ui.message_menu, "Копировать текст").upcast())
+        );
         assert!(ui.message_menu.width() <= window.width());
         let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window));
         for image in widgets(&ui.message_menu)
@@ -659,23 +664,12 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
             gtk::prelude::RootExt::focus(&window),
             Some(delete.clone().upcast())
         );
-        for _ in 0..3 {
-            press(&ui.message_menu, gtk::gdk::Key::Up);
-        }
-        let reactions = widgets(&ui.message_menu)
-            .into_iter()
-            .find_map(|widget| widget.downcast::<gtk::Expander>().ok())
-            .unwrap();
-        assert_eq!(
-            gtk::prelude::RootExt::focus(&window),
-            Some(reactions.clone().upcast())
-        );
         snapshot(&ui.message_menu, "message-menu");
-        assert!(reactions.activate());
-        settle(|| {
-            reactions.is_expanded() && reactions.child().is_some_and(|child| child.is_mapped())
-        });
-        press(&ui.message_menu, gtk::gdk::Key::Down);
+        let expand = button(&ui.message_menu, "Все реакции");
+        assert!(!button(&ui.message_menu, "👀").is_mapped());
+        assert!(expand.activate());
+        settle(|| button(&ui.message_menu, "👀").is_mapped());
+        press(&ui.message_menu, gtk::gdk::Key::Home);
         let thumb = button(&ui.message_menu, "👍");
         assert_eq!(
             gtk::prelude::RootExt::focus(&window),
@@ -698,21 +692,26 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
             Some(eyes.clone().upcast())
         );
         press(&ui.message_menu, gtk::gdk::Key::Left);
-        let last = button(&ui.message_menu, "😢");
+        let last = button(&ui.message_menu, "Свернуть реакции");
         assert_eq!(
             gtk::prelude::RootExt::focus(&window),
             Some(last.clone().upcast())
         );
-        press(&ui.message_menu, gtk::gdk::Key::Down);
+        press(&ui.message_menu, gtk::gdk::Key::Right);
         assert_eq!(
             gtk::prelude::RootExt::focus(&window),
             Some(eyes.clone().upcast())
         );
+        assert!(last.activate());
+        settle(|| !eyes.is_mapped());
+        assert!(last.grab_focus());
         press(&ui.message_menu, gtk::gdk::Key::Right);
         assert_eq!(
             gtk::prelude::RootExt::focus(&window),
-            Some(button(&ui.message_menu, "Переслать").upcast())
+            Some(button(&ui.message_menu, "Копировать текст").upcast())
         );
+        assert!(last.activate());
+        settle(|| eyes.is_mapped());
         assert!(thumb.grab_focus());
         assert!(ui.message_menu.height() <= 400);
         let steady = Instant::now() + Duration::from_millis(350);
@@ -722,9 +721,14 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
         }
         assert!(
             ui.message_menu.is_mapped(),
-            "Expanded reaction menu disappeared before a choice"
+            "Reaction menu disappeared before a choice"
         );
+        assert!(ui.message_menu.width() <= window.width());
+        assert!(ui.message_menu.height() <= 400);
         snapshot(&ui.message_menu, "message-reactions");
+        let bottom = button(&ui.message_menu, "🏅");
+        assert!(bottom.grab_focus());
+        assert!(thumb.grab_focus());
         assert!(thumb.activate());
         settle(|| {
             ui.messages.borrow()[&10000]
@@ -734,17 +738,6 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
         });
         settle(|| !ui.message_menu.is_mapped());
         open();
-        let selected_reactions = widgets(&ui.message_menu)
-            .into_iter()
-            .find_map(|widget| widget.downcast::<gtk::Expander>().ok())
-            .unwrap();
-        assert!(selected_reactions.activate());
-        settle(|| {
-            selected_reactions.is_expanded()
-                && selected_reactions
-                    .child()
-                    .is_some_and(|child| child.is_mapped())
-        });
         assert!(
             button(&ui.message_menu, "👍")
                 .downcast::<gtk::ToggleButton>()

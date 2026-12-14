@@ -22,6 +22,7 @@ pub struct PlaybackControls {
 impl PlaybackControls {
     pub fn new() -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        widget.add_css_class("playback-controls");
         widget.set_margin_top(4);
         widget.set_margin_bottom(4);
         let play = gtk::Button::from_icon_name("media-playback-start-symbolic");

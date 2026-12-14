@@ -28,10 +28,13 @@ fn merge_partial_reactions(old: &[Reaction], mut incoming: Vec<Reaction>) -> Vec
     for reaction in &mut incoming {
         reaction.chosen = old
             .iter()
-            .any(|old| old.emoji == reaction.emoji && old.chosen);
+            .any(|old| old.custom == reaction.custom && old.emoji == reaction.emoji && old.chosen);
     }
     for chosen in old.iter().filter(|old| old.chosen) {
-        if !incoming.iter().any(|new| new.emoji == chosen.emoji) {
+        if !incoming
+            .iter()
+            .any(|new| new.custom == chosen.custom && new.emoji == chosen.emoji)
+        {
             incoming.push(chosen.clone());
         }
     }
@@ -409,6 +412,7 @@ mod tests {
     fn minimal_reactions_preserve_the_local_choice_and_full_results_can_remove_it() {
         let mut original = message(10);
         original.reactions = vec![Reaction {
+            custom: None,
             emoji: "👍".into(),
             count: 2,
             chosen: true,
@@ -418,6 +422,7 @@ mod tests {
             chat: 1,
             message: 10,
             reactions: vec![Reaction {
+                custom: None,
                 emoji: "👍".into(),
                 count: 3,
                 chosen: false,
