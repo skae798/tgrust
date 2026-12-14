@@ -41,6 +41,7 @@ mod new_chat;
 mod own_profile;
 mod platform;
 mod playback_controls;
+mod playback_volume;
 mod poll_dialog;
 mod poll_media;
 mod poll_photo;
@@ -175,6 +176,7 @@ fn application(demo: bool) -> adw::Application {
             );
         }
     });
+    app.connect_shutdown(move |_| playback_volume::levels(demo).flush());
     appearance::register(&app, demo);
     update_dialog::register(&app, demo);
     let accounts = accounts::Accounts::new(&app, demo);

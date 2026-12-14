@@ -705,3 +705,141 @@ fn round_video_stream_keeps_gtk_responsive_on_first_play() {
         );
     });
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated Win32 display and FFmpeg with libx264"]
+fn large_portrait_stream_scales_and_seeks() {
+    large_video(false);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated Win32 display and FFmpeg with libx264"]
+fn large_silent_file_scales_and_seeks() {
+    large_video(true);
+}
+
+#[cfg(windows)]
+fn large_video(local: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("portrait.mp4");
+    let mut generator = std::process::Command::new("ffmpeg.exe");
+    generator
+        .current_dir(dir.path())
+        .args("-v error -f lavfi -i testsrc=size=1440x2560:rate=60".split_whitespace());
+    if !local {
+        generator.args("-f lavfi -i anullsrc=r=48000:cl=stereo -c:a aac".split_whitespace());
+    }
+    assert!(generator.args("-t 5 -pix_fmt yuv420p -c:v libx264 -threads 4 -preset ultrafast -movflags faststart portrait.mp4".split_whitespace()).status().unwrap().success());
+    let bytes = bytes::Bytes::from(std::fs::read(&path).unwrap());
+    gtk::test_synced(move || {
+        adw::init().unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.skae798.tgrust.LargePortrait")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let parent = adw::ApplicationWindow::builder().application(&app).build();
+        parent.present();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let size = bytes.len() as u64;
+        let media = PlayableMedia::Video {
+            width: 1440,
+            height: 2560,
+            duration: Some(5),
+            size,
+        };
+        let viewer = open(
+            &parent,
+            PlaybackContext {
+                runtime: runtime.handle().clone(),
+                media,
+                muted: false,
+                load: Box::new(move |_, _| {
+                    let payload = bytes.clone();
+                    let path = path.clone();
+                    Box::pin(async move {
+                        if local {
+                            return Ok(PlaybackSource::File(crate::model::PlaybackFile {
+                                file: std::fs::File::open(path)?,
+                                media,
+                            }));
+                        }
+                        let stream = crate::media_stream::StreamSource::new(
+                            size,
+                            media,
+                            move |index, block| {
+                                let start = index as usize * block as usize;
+                                let data = payload
+                                    .slice(start..(start + block as usize).min(payload.len()));
+                                Box::pin(async move {
+                                    tokio::time::sleep(Duration::from_millis(60)).await;
+                                    Ok(data)
+                                })
+                            },
+                        )?;
+                        Ok(PlaybackSource::Stream(media, stream))
+                    })
+                }),
+            },
+            None,
+        );
+        let _close = CloseWindows(viewer.clone(), parent);
+        let picture = picture(&viewer).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(26);
+        let times = Rc::new(RefCell::new(Vec::new()));
+        let events = times.clone();
+        let wp = gtk::WidgetPaintable::new(Some(&picture));
+        wp.connect_invalidate_contents(move |_| events.borrow_mut().push(Instant::now()));
+        let mut longest = Duration::ZERO;
+        let mut seen = false;
+        while Instant::now() < deadline {
+            let tick = Instant::now();
+            glib::MainContext::default().iteration(false);
+            longest = longest.max(tick.elapsed());
+            if let Some(player) = picture.paintable().and_downcast::<gtk::MediaFile>() {
+                assert!(player.error().is_none());
+                if player.timestamp() > 500_000 && !seen {
+                    seen = true;
+                    times.borrow_mut().clear();
+                    longest = Duration::ZERO;
+                }
+                if player.timestamp() >= 3_400_000 || player.is_ended() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let player = picture
+            .paintable()
+            .and_downcast::<gtk::MediaFile>()
+            .unwrap();
+        assert!(seen && player.timestamp() >= 3_400_000);
+        assert_eq!(player.has_audio(), !local);
+        assert!(player.has_video() && player.is_seekable());
+        assert!(player.intrinsic_height() <= 1920);
+        assert!((player.intrinsic_aspect_ratio() - 9. / 16.).abs() < 0.005);
+        let count = times.borrow().len();
+        eprintln!("Rendered {count} updates in ~3s, longest GTK dispatch {longest:?}");
+        assert!(count >= 60 && longest < Duration::from_millis(500));
+        player.pause();
+        player.seek(1_000_000);
+        settle("paused seek", || {
+            !player.is_seeking() && player.timestamp().abs_diff(1_000_000) < 200_000
+        });
+        player.play();
+        settle("resume", || player.timestamp() > 1_600_000);
+        player.seek(4_400_000);
+        settle("end", || player.is_ended());
+        player.seek(0);
+        player.play();
+        settle("replay", || {
+            !player.is_ended() && (100_000..1_500_000).contains(&player.timestamp())
+        });
+    });
+}

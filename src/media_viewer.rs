@@ -13,6 +13,8 @@ use crate::model::{PlayableMedia, PlaybackProgress, PlaybackSource};
 
 #[cfg(test)]
 mod playback_tests;
+#[cfg(windows)]
+mod scaled;
 
 type PlaybackFuture = Pin<Box<dyn Future<Output = Result<PlaybackSource>> + Send>>;
 
@@ -102,8 +104,18 @@ pub fn open(
     context: PlaybackContext,
     save: Option<SaveAttachment>,
 ) -> adw::Window {
+    open_with_header(parent, context, save, None, |_, _| {})
+}
+pub fn open_with_header(
+    parent: &adw::ApplicationWindow,
+    context: PlaybackContext,
+    save: Option<SaveAttachment>,
+    reuse: Option<adw::Window>,
+    decorate: impl FnOnce(&adw::Window, &adw::HeaderBar),
+) -> adw::Window {
     let screen = monitor_size(parent);
-    let window = viewer_window(parent, context.media.title());
+    let window = reuse.unwrap_or_else(|| viewer_window(parent, context.media.title()));
+    window.set_title(Some(context.media.title()));
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::builder()
         .show_title(false)
@@ -178,7 +190,7 @@ pub fn open(
     audio.update_property(&[gtk::accessible::Property::Label("Воспроизведение аудио")]);
     visual.add_named(&audio, Some("audio"));
     stack.add_named(&visual, Some("player"));
-    let controls = crate::playback_controls::PlaybackControls::new();
+    let controls = crate::playback_controls::PlaybackControls::new(context.muted);
     controls.set_margin_start(8);
     controls.set_margin_end(8);
     controls.set_visible(false);
@@ -186,6 +198,7 @@ pub fn open(
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
     window.set_content(Some(&toasts));
+    decorate(&window, &header);
     let state = Rc::new(Viewer {
         context,
         window: window.downgrade(),
@@ -276,13 +289,14 @@ pub fn open(
             glib::Propagation::Proceed
         }
     ));
-    window.add_controller(keys);
-    constrain_to_workspace(&window, screen);
+    toasts.add_controller(keys);
+    if !window.is_realized() {
+        constrain_to_workspace(&window, screen);
+    }
     state.load(false);
-    window.connect_close_request(move |_| {
-        state.stop();
-        glib::Propagation::Proceed
-    });
+    // The content owns this player. Replacing it in the same gallery window
+    // must cancel the previous stream and remove its keyboard handlers.
+    toasts.connect_unrealize(move |_| state.stop());
     window.present();
     window
 }
@@ -432,6 +446,14 @@ impl Viewer {
             }
         };
         self.controls.set_media_stream(None);
+        #[cfg(windows)]
+        let media = scaled::create(
+            kind,
+            self.screen,
+            self.picture.scale_factor(),
+            self.context.muted,
+        );
+        #[cfg(not(windows))]
         let media = gtk::MediaFile::new();
         if let Some(previous) = self.media.replace(Some(media.clone())) {
             previous.pause();
@@ -453,7 +475,7 @@ impl Viewer {
             window.set_title(Some(kind.title()));
         }
         file.bind(&media);
-        media.set_muted(self.context.muted);
+        self.controls.restore_volume(&media);
         media.play();
     }
 

@@ -17,10 +17,15 @@ pub struct PlaybackControls {
     volume_button: gtk::MenuButton,
     stream: RefCell<Option<gtk::MediaFile>>,
     updating: Cell<bool>,
+    levels: Rc<crate::playback_volume::Levels>,
+    silent: bool,
 }
 
 impl PlaybackControls {
-    pub fn new() -> Rc<Self> {
+    pub fn new(silent: bool) -> Rc<Self> {
+        Self::with_levels(silent, crate::playback_volume::levels(silent))
+    }
+    fn with_levels(silent: bool, levels: Rc<crate::playback_volume::Levels>) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         widget.add_css_class("playback-controls");
         widget.set_margin_top(4);
@@ -63,6 +68,8 @@ impl PlaybackControls {
             volume_button,
             stream: RefCell::new(None),
             updating: Cell::new(false),
+            levels,
+            silent,
         });
         controls.play.connect_clicked(glib::clone!(
             #[weak]
@@ -98,14 +105,20 @@ impl PlaybackControls {
                 let stream = controls.stream.borrow().clone();
                 if let Some(stream) = stream {
                     let volume = volume.value();
-                    let _notifications = stream.freeze_notify();
-                    stream.set_volume(volume);
-                    stream.set_muted(volume == 0.0);
+                    controls.levels.set_video(volume);
+                    controls.restore_volume(&stream);
                 }
             }
         ));
         controls.update();
         controls
+    }
+
+    pub fn restore_volume(&self, stream: &gtk::MediaFile) {
+        let volume = self.levels.video();
+        let _notifications = stream.freeze_notify();
+        stream.set_volume(volume);
+        stream.set_muted(self.silent || volume == 0.);
     }
 
     pub fn toggle(&self) {
@@ -170,7 +183,7 @@ impl PlaybackControls {
             self.position
                 .set_sensitive(stream.is_seekable() && duration > 0);
             self.volume_button.set_sensitive(stream.has_audio());
-            let volume = if stream.is_muted() {
+            let volume = if stream.is_muted() && !self.silent {
                 0.0
             } else {
                 stream.volume()
@@ -209,5 +222,56 @@ pub(crate) fn time_label(microseconds: i64) -> String {
         )
     } else {
         format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playback_volume::Levels;
+
+    #[test]
+    #[ignore = "requires isolated GTK and GStreamer"]
+    fn video_volume_survives_switch_mute_and_immediate_shutdown() {
+        gtk::test_synced(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config/playback.conf");
+            let levels = Rc::new(Levels::load(path.clone()));
+            levels.set_audio(0.29);
+            let controls = PlaybackControls::with_levels(false, levels.clone());
+            // GtkGstMediaFile creates its GstPlay when the source is bound.
+            // A bare MediaFile cannot receive volume changes on GTK 4.24.
+            let media = || {
+                let bytes = glib::Bytes::from_static(include_bytes!("../data/demo-audio.wav"));
+                let input = gtk::gio::MemoryInputStream::from_bytes(&bytes);
+                gtk::MediaFile::for_input_stream(&input)
+            };
+            let first = media();
+            controls.restore_volume(&first);
+            controls.set_media_stream(Some(&first));
+            controls.volume.set_value(0.65);
+            let second = media();
+            controls.restore_volume(&second);
+            assert_eq!(second.volume(), 0.65);
+            assert!(!second.is_muted());
+            controls.set_media_stream(Some(&second));
+            controls.volume.set_value(0.);
+            assert!(second.is_muted());
+            levels.flush();
+            let restored = Rc::new(Levels::load(path.clone()));
+            assert_eq!(restored.audio(), 0.29);
+            let controls = PlaybackControls::with_levels(false, restored.clone());
+            let third = media();
+            controls.restore_volume(&third);
+            assert!(third.is_muted());
+            controls.set_media_stream(Some(&third));
+            controls.volume.set_value(0.4);
+            assert!(!third.is_muted());
+            assert_eq!(third.volume(), 0.4);
+            // Backend state changes must never replace a user preference.
+            third.set_muted(true);
+            restored.flush();
+            assert_eq!(Levels::load(path).video(), 0.4);
+        });
     }
 }

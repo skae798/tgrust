@@ -25,6 +25,7 @@ mod message_actions_tests;
 mod notification_actions;
 #[cfg(test)]
 mod notification_tests;
+mod player;
 mod poll_answers;
 mod poll_attachments;
 mod reaction_menu;
@@ -233,6 +234,7 @@ struct Ui {
     bot_reply_source: RefCell<Option<(Conversation, Message)>>,
     bot_reply_visibility: RefCell<HashMap<Conversation, (i32, crate::model::BotMarkup, bool)>>,
     bot_reply_request: RefCell<Option<bot_controls::Owned>>,
+    panel: player::Panel,
     upload_bar: gtk::Box,
     upload_name: gtk::Label,
     upload_meter: gtk::ProgressBar,
@@ -865,6 +867,8 @@ fn build_window_sized(
         .visible(false)
         .build();
     conversation.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let panel = player::Panel::new(demo);
+    conversation.append(&panel.root);
     conversation.append(&reply_bar);
     conversation.append(&upload_bar);
     conversation.append(&slow_mode_label);
@@ -1018,6 +1022,7 @@ fn build_window_sized(
         bot_reply_source: RefCell::new(None),
         bot_reply_visibility: RefCell::new(HashMap::new()),
         bot_reply_request: RefCell::new(None),
+        panel,
         upload_bar,
         upload_name,
         upload_meter,
@@ -1120,6 +1125,7 @@ fn build_window_sized(
         loaded: Cell::new(false),
         has_older: Cell::new(false),
     });
+    ui.connect_panel();
     // Changing the timestamp font can reflow every row above the viewport.
     // Preserve any pending navigation or unread target from history loading.
     #[cfg(windows)]
@@ -1274,7 +1280,7 @@ fn build_window_sized(
         ui,
         move |split| {
             if split.is_collapsed() && !split.shows_content() {
-                ui.inline_audio.take();
+                ui.stop_audio();
             }
         }
     ));
@@ -1749,7 +1755,7 @@ fn build_window_sized(
             ui.bot_contact_prepare.take();
             ui.cancel_bot_password();
             ui.bot_contact_attempts.borrow_mut().clear();
-            ui.inline_audio.take();
+            ui.stop_audio();
             ui.upload_preparations.borrow_mut().clear();
             ui.uploads.borrow_mut().clear();
             ui.cancel_poll_deadline();
@@ -4977,7 +4983,7 @@ impl Ui {
         }
         if previous != Some(target) || anchor.is_some() {
             self.cancel_bot_password();
-            self.inline_audio.take();
+            self.stop_audio();
             if let Some(dialog) = self
                 .sender_moderation_dialog
                 .upgrade()
@@ -5954,12 +5960,13 @@ impl Ui {
         };
         self.set_history_position(position);
         if self.inline_audio.borrow().as_ref().is_some_and(|audio| {
-            self.messages
-                .borrow()
-                .get(&audio.id)
-                .is_none_or(|message| message.ephemeral || message.playback != Some(audio.media))
+            self.messages.borrow().get(&audio.id).is_none_or(|message| {
+                message.ephemeral
+                    || message.playback != Some(audio.media)
+                    || !self.media_visible(message)
+            })
         }) {
-            self.inline_audio.take();
+            self.stop_audio();
         }
         let prepending = self.prepend_scroll.get().is_some();
         let mut retained = BTreeMap::new();
@@ -6312,6 +6319,7 @@ impl Ui {
                 }));
             }
         }
+        self.refresh_audio_order();
         self.unread_position_pending.set(false);
         self.latest
             .set_visible(self.has_newer.get() || self.search_anchor.get().is_some());
@@ -9425,20 +9433,40 @@ impl Ui {
     }
 
     fn begin_media_preview(&self) -> u64 {
-        let request = self.media_generation.get().wrapping_add(1);
-        self.media_generation.set(request);
-        if let Some(previous) = self.media_viewer.upgrade() {
-            previous.close();
-        }
-        request
+        self.preview_generation(false)
     }
 
     fn open_playback(self: &Rc<Self>, chat: i64, id: i32, media: PlayableMedia) {
+        self.play_in(chat, id, media, None);
+    }
+
+    fn preview_generation(&self, reuse: bool) -> u64 {
+        if !reuse && let Some(previous) = self.media_viewer.upgrade() {
+            previous.close();
+        }
+        let next = self.media_generation.get().wrapping_add(1);
+        self.media_generation.set(next);
+        next
+    }
+
+    fn play_in(
+        self: &Rc<Self>,
+        chat: i64,
+        id: i32,
+        media: PlayableMedia,
+        reuse: Option<adw::Window>,
+    ) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
         if matches!(media, PlayableMedia::Audio | PlayableMedia::Voice) {
-            if self.selection.get() != Some(chat) {
+            if self.selection.get() != Some(chat)
+                || !self
+                    .messages
+                    .borrow()
+                    .get(&id)
+                    .is_some_and(|m| m.playback == Some(media) && self.audio_available(m))
+            {
                 return;
             }
             let active = self
@@ -9449,15 +9477,20 @@ impl Ui {
                 .map(|audio| audio.player.clone());
             if let Some(player) = active {
                 if player.is_loading() {
-                    self.inline_audio.take();
+                    self.stop_audio();
                 } else {
                     player.toggle();
                 }
                 return;
             }
         }
-        self.inline_audio.take();
-        self.begin_media_preview();
+        if matches!(media, PlayableMedia::Video { .. }) {
+            self.stop_audio();
+            self.preview_generation(reuse.is_some());
+        } else if self.inline_audio.take().is_none() {
+            // Moving through the queue must not close a photo opened during playback.
+            self.begin_media_preview();
+        }
         let demo = self.is_demo.get();
         let selected_video = self
             .demo_poll_attachment(chat, id)
@@ -9497,37 +9530,55 @@ impl Ui {
             let Some(card) = self.audio_cards.borrow().get(&id).cloned() else {
                 return;
             };
-            let player = crate::audio::InlinePlayer::open(context, card, self.toasts.clone());
-            self.inline_audio.replace(Some(InlineAudio {
-                chat,
-                id,
-                media,
-                player,
-            }));
+            self.start_audio(context, card, chat, id, media);
         } else {
-            let viewer = crate::media_viewer::open(
+            let viewer = crate::media_viewer::open_with_header(
                 &window,
                 context,
                 Some(self.viewer_save(chat, id, "Видео")),
+                reuse,
+                |window, header| self.gallery(window, header, chat, id),
             );
             self.media_viewer.set(Some(&viewer));
         }
     }
 
     fn open_photo_preview(self: &Rc<Self>, chat: i64, id: i32) {
-        let request = self.begin_media_preview();
+        self.photo_in(chat, id, None);
+    }
+
+    fn photo_in(self: &Rc<Self>, chat: i64, id: i32, reuse: Option<adw::Window>) {
+        let request = self.preview_generation(reuse.is_some());
         let save = self.viewer_save(chat, id, "Фотография.png");
         if self.is_demo.get() {
             let selected = self.demo_poll_photo(chat, id);
             if let Some(photo) = selected {
                 match gtk::gdk::Texture::from_bytes(&glib::Bytes::from(photo.bytes())) {
-                    Ok(texture) => self.present_photo(&texture, save),
+                    Ok(texture) => self.present_photo(&texture, save, Some((chat, id)), reuse),
                     Err(error) => self.toast(&format!("Не удалось показать фото. {error}")),
                 }
             } else {
-                self.present_photo(self.demo_image.get_or_init(demo_texture).upcast_ref(), save);
+                self.present_photo(
+                    self.demo_image.get_or_init(demo_texture).upcast_ref(),
+                    save,
+                    Some((chat, id)),
+                    reuse,
+                );
             }
         } else if let Some(client) = self.client.borrow().clone() {
+            if let Some(viewer) = &reuse {
+                let toolbar = adw::ToolbarView::new();
+                toolbar.add_top_bar(&adw::HeaderBar::new());
+                let spinner = gtk::Spinner::builder()
+                    .spinning(true)
+                    .halign(gtk::Align::Center)
+                    .valign(gtk::Align::Center)
+                    .build();
+                toolbar.set_content(Some(&spinner));
+                viewer.set_content(Some(&toolbar));
+                viewer.set_title(Some("Загрузка фотографии…"));
+            }
+            let target = self.conversation();
             let progress = adw::Toast::new("Загрузка фотографии…");
             self.toasts.add_toast(progress.clone());
             self.job(
@@ -9537,13 +9588,27 @@ impl Ui {
                     if ui.media_generation.get() != request {
                         return;
                     }
+                    if let Some(viewer) = &reuse {
+                        if !viewer.is_visible() {
+                            return;
+                        }
+                        if ui.conversation() != target || !ui.gallery_ids().contains(&id) {
+                            viewer.close();
+                            return;
+                        }
+                    }
                     let texture = result.and_then(|bytes| {
                         gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
                             .map_err(anyhow::Error::from)
                     });
                     match texture {
-                        Ok(texture) => ui.present_photo(&texture, save),
-                        Err(error) => ui.toast(&format!("Не удалось открыть фотографию. {error}")),
+                        Ok(texture) => ui.present_photo(&texture, save, Some((chat, id)), reuse),
+                        Err(error) => {
+                            if let Some(viewer) = reuse {
+                                viewer.close();
+                            }
+                            ui.toast(&format!("Не удалось открыть фотографию. {error}"));
+                        }
                     }
                 },
             );
@@ -9551,15 +9616,19 @@ impl Ui {
     }
 
     fn present_photo(
-        &self,
+        self: &Rc<Self>,
         texture: &gtk::gdk::Texture,
         save: crate::media_viewer::SaveAttachment,
+        item: Option<(i64, i32)>,
+        reuse: Option<adw::Window>,
     ) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
         let screen = crate::media_viewer::monitor_size(&window);
-        let viewer = crate::media_viewer::viewer_window(&window, "Фотография");
+        let viewer =
+            reuse.unwrap_or_else(|| crate::media_viewer::viewer_window(&window, "Фотография"));
+        viewer.set_title(Some("Фотография"));
         self.media_viewer.set(Some(&viewer));
         let toolbar = adw::ToolbarView::new();
         let toasts = adw::ToastOverlay::new();
@@ -9591,6 +9660,9 @@ impl Ui {
         toolbar.add_top_bar(&header);
         toasts.set_child(Some(&toolbar));
         viewer.set_content(Some(&toasts));
+        if let Some((chat, id)) = item {
+            self.gallery(&viewer, &header, chat, id);
+        }
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Contain)
             .can_shrink(true)
@@ -9613,7 +9685,11 @@ impl Ui {
         toolbar.set_content(Some(&content));
         viewer.set_default_size(width.max(header_width), height + header_height);
 
-        crate::media_viewer::constrain_to_workspace(&viewer, screen);
+        if !viewer.is_realized() {
+            crate::media_viewer::constrain_to_workspace(&viewer, screen);
+        }
+        #[cfg(windows)]
+        viewer.set_size_request(width.max(header_width), height + header_height);
         let close = gtk::EventControllerKey::new();
         close.set_propagation_phase(gtk::PropagationPhase::Capture);
         close.connect_key_pressed(glib::clone!(
@@ -9630,7 +9706,7 @@ impl Ui {
                 }
             }
         ));
-        viewer.add_controller(close);
+        toasts.add_controller(close);
         viewer.present();
     }
 
