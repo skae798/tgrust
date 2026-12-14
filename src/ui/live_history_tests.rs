@@ -292,6 +292,21 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
         ui.refresh_received_history();
         assert!(ui.history_scroll.get().is_some());
         let start = adjustment.value();
+        let clock = ui.history.frame_clock().unwrap();
+        let positions = Rc::new(RefCell::new(Vec::new()));
+        let handler = clock.connect_after_paint({
+            let positions = positions.clone();
+            let weak = Rc::downgrade(&ui);
+            move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    let y = ui
+                        .message_bubble(id)
+                        .and_then(|row| row.compute_bounds(&ui.scroll))
+                        .map(|bounds| bounds.y());
+                    positions.borrow_mut().push(y);
+                }
+            }
+        });
         // The reader keeps scrolling while the pushed message is being laid out.
         adjustment.set_value(start + 430.0);
         settle("live paint", || ui.history_scroll.get().is_none());
@@ -300,11 +315,22 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
             "Live paint moved the viewport by {}",
             adjustment.value() - start - 430.0
         );
+        let split = positions.borrow().len();
+        assert!(split > 0);
         release.send(()).unwrap();
         settle("metadata response", || !ui.history_refresh.get());
         assert!(ui.history_scroll.get().is_some());
         adjustment.set_value(adjustment.value() - 210.0);
         settle("metadata paint", || ui.history_scroll.get().is_none());
+        clock.disconnect(handler);
+        let positions = positions.borrow();
+        assert!(positions.len() > split);
+        let final_y = positions.last().unwrap().unwrap();
+        assert!(
+            positions.iter().all(|y| y
+                .is_some_and(|y| (y - final_y).abs() <= 1.0 || (y - final_y + 210.0).abs() <= 1.0)),
+            "unexpected jump: {positions:?}"
+        );
         let y = ui
             .message_bubble(id)
             .unwrap()

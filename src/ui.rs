@@ -1678,7 +1678,9 @@ fn build_window_sized(
             if let Some(target) = ui.conversation()
                 && ui.chat_in_foreground(target.chat)
             {
-                ui.withdraw_conversation_notification(target);
+                if ui.follow_live_history() {
+                    ui.withdraw_conversation_notification(target);
+                }
                 ui.schedule_visible_read();
             }
         }
@@ -2181,7 +2183,9 @@ impl Ui {
         glib::MainContext::default().spawn_local(async move {
             while let Some(message) = desktop_messages.recv().await {
                 let Some(ui) = weak.upgrade() else { break };
-                if !ui.conversation_in_foreground(ui.notification_target(&message)) {
+                if !ui.conversation_in_foreground(ui.notification_target(&message))
+                    || !ui.follow_live_history()
+                {
                     ui.notify_message(&message);
                 }
             }
@@ -2462,8 +2466,15 @@ impl Ui {
                 match result {
                     Ok(chats) => {
                         let previous = ui.selection.get().and_then(|id| ui.chat_view(id));
-                        for chat in chats.iter().filter(|chat| chat.unread == 0 || chat.muted) {
-                            ui.withdraw_chat_notification(chat.id);
+                        // A dialogs RPC can predate a live notification. A stale
+                        // zero count alone cannot acknowledge a newer message.
+                        for (&target, &message) in ui.notified_messages.borrow().iter() {
+                            if let Some(chat) = chats.iter().find(|c| c.id == target.chat)
+                                && (target.topic.is_none() && chat.muted
+                                    || chat.unread == 0 && chat.last_message_id >= message)
+                            {
+                                ui.withdraw_conversation_notification(target);
+                            }
                         }
                         ui.chats.replace(chats);
                         #[cfg(windows)]
