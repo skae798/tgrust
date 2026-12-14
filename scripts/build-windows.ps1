@@ -170,6 +170,12 @@ set "GSETTINGS_SCHEMA_DIR=%~dp0share\glib-2.0\schemas"
 set "GST_PLUGIN_PATH_1_0=%~dp0lib\gstreamer-1.0"
 set "GST_PLUGIN_SYSTEM_PATH_1_0=%~dp0lib\gstreamer-1.0"
 set "GST_PLUGIN_SCANNER=%~dp0libexec\gstreamer-1.0\gst-plugin-scanner.exe"
+set "GST_PLUGIN_SCANNER_1_0=%GST_PLUGIN_SCANNER%"
+if defined XDG_CACHE_HOME (
+    set "GST_REGISTRY_1_0=%XDG_CACHE_HOME%\tgrust\gst-portable-x86_64.bin"
+) else (
+    set "GST_REGISTRY_1_0=%LOCALAPPDATA%\tgrust\gst-portable-x86_64.bin"
+)
 set "GIO_MODULE_DIR=%~dp0lib\gio\modules"
 start "" "%~dp0bin\tgrust.exe" %*
 '@ | Set-Content -LiteralPath (Join-Path $OutputDirectory 'tgrust.cmd') -Encoding ascii

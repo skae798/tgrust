@@ -204,10 +204,14 @@ impl AudioCard {
                 time_label(duration)
             }
         });
-        let subtitle = match (&self.performer, time) {
-            (Some(performer), Some(time)) => format!("{performer} · {time}"),
-            (Some(performer), None) => performer.clone(),
-            (None, time) => time.unwrap_or_else(|| " ".to_owned()),
+        let subtitle = if let Some(message) = loading {
+            message.to_owned()
+        } else {
+            match (&self.performer, time) {
+                (Some(performer), Some(time)) => format!("{performer} · {time}"),
+                (Some(performer), None) => performer.clone(),
+                (None, time) => time.unwrap_or_else(|| " ".to_owned()),
+            }
         };
         if self.subtitle.text() != subtitle {
             self.subtitle.set_text(&subtitle);
@@ -346,19 +350,27 @@ impl InlinePlayer {
         let task = self
             .context
             .runtime
-            .spawn((self.context.load)(progress, whole));
+            .spawn(self.context.request(progress, whole));
         self.task.replace(Some(task.abort_handle()));
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             while updates.changed().await.is_ok() {
                 let Some(player) = weak.upgrade() else { break };
                 let progress = *updates.borrow_and_update();
-                if progress.total > 0 && player.task.borrow().is_some() {
-                    let percent = progress.received.saturating_mul(100) / progress.total;
+                if player.task.borrow().is_none() {
+                    break;
+                }
+                if let Some(percent) = progress
+                    .received
+                    .saturating_mul(100)
+                    .checked_div(progress.total)
+                {
                     player.loading(&format!(
                         "Загрузка аудио… {}%. Нажмите для отмены",
                         percent.min(100)
                     ));
+                } else {
+                    player.loading("Подготовка медиаплеера… Нажмите для отмены");
                 }
             }
         });
@@ -473,6 +485,86 @@ impl Drop for InlinePlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires isolated Win32 desktop and gst-launch-1.0"]
+    fn long_voice_does_not_block_the_ui_on_first_play() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        // Generate in another process so this test exercises cold initialization.
+        assert!(std::process::Command::new("gst-launch-1.0.exe")
+            .env("GST_REGISTRY",dir.path().join("generator.bin"))
+            .current_dir(dir.path())
+            .args("-q audiotestsrc wave=silence num-buffers=440 samplesperbuffer=4800 ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! opusenc ! oggmux ! filesink location=voice.ogg".split_whitespace())
+            .status().unwrap().success());
+        let bytes = std::fs::read(dir.path().join("voice.ogg")).unwrap();
+        gtk::test_synced(move || {
+            adw::init().unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let media = PlayableMedia::Voice;
+            let context = PlaybackContext {
+                runtime: runtime.handle().clone(),
+                media,
+                muted: true,
+                load: Box::new(move |_, _| {
+                    let bytes = bytes.clone();
+                    Box::pin(async move {
+                        let mut output = crate::storage::PlaybackDownload::new(bytes.len() as u64)?;
+                        output.write(&bytes).await?;
+                        Ok(PlaybackSource::File(output.finish(media).await?))
+                    })
+                }),
+            };
+            let (card, row, _) = AudioCard::new(media, &AudioInfo::default(), None, false);
+            let toasts = adw::ToastOverlay::new();
+            toasts.set_child(Some(&row));
+            let window = gtk::Window::builder().child(&toasts).build();
+            window.present();
+            let started = Instant::now();
+            let player = InlinePlayer::open(context, card, toasts);
+            let mut longest = Duration::ZERO;
+            loop {
+                let tick = Instant::now();
+                glib::MainContext::default().iteration(false);
+                longest = longest.max(tick.elapsed());
+                assert!(!player.failed.get(), "voice playback failed");
+                if player
+                    .stream
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|s| s.timestamp() > 1_000_000 && s.duration() >= 43_900_000)
+                {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(70),
+                    "voice did not start"
+                );
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            eprintln!("Playback started; longest GTK dispatch {longest:?}");
+            player.seek(0.95);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !player.stream.borrow().as_ref().unwrap().is_ended() {
+                let tick = Instant::now();
+                glib::MainContext::default().iteration(false);
+                longest = longest.max(tick.elapsed());
+                assert!(Instant::now() < deadline, "voice did not finish");
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            drop(player);
+            window.close();
+            assert!(
+                longest < Duration::from_millis(500),
+                "GTK blocked for {longest:?}"
+            );
+        });
+    }
 
     #[test]
     fn waveform_decodes_cross_byte_samples_and_bounds_large_inputs() {

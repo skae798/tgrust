@@ -29,6 +29,8 @@ mod join_requests;
 mod links;
 #[cfg(windows)]
 mod local_stream;
+#[cfg(windows)]
+mod media_backend;
 mod media_collage;
 mod media_preview_frame;
 mod media_stream;
@@ -156,6 +158,8 @@ fn main() -> ExitCode {
 fn application(demo: bool) -> adw::Application {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
+        #[cfg(all(windows, not(test)))]
+        media_backend::start();
         gtk::Window::set_default_icon_name(APP_ID);
         if let Some(display) = gtk::gdk::Display::default() {
             let provider = gtk::CssProvider::new();

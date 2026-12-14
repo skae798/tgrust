@@ -619,3 +619,89 @@ fn viewer_stream_first_play_frames_survive_bursty_fragment_latency() {
 fn viewer_file_first_play_frames_are_smooth() {
     viewer_frames(false, false, false, Duration::ZERO, true);
 }
+
+/// A separate encoder process leaves the GTK process with a cold registry.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated Win32 display and FFmpeg with libx264"]
+fn round_video_stream_keeps_gtk_responsive_on_first_play() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(std::process::Command::new("ffmpeg.exe")
+        .current_dir(dir.path())
+        .args("-v error -f lavfi -i testsrc2=size=480x480:rate=24 -f lavfi -i anullsrc=r=48000:cl=mono -t 47 -c:v libx264 -threads 2 -preset ultrafast -b:v 1200k -c:a aac -movflags faststart round.mp4".split_whitespace())
+        .status().unwrap().success());
+    let bytes = bytes::Bytes::from(std::fs::read(dir.path().join("round.mp4")).unwrap());
+    gtk::test_synced(move || {
+        adw::init().unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.skae798.tgrust.ColdRoundVideo")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let parent = adw::ApplicationWindow::builder().application(&app).build();
+        parent.present();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let size = bytes.len() as u64;
+        let media = PlayableMedia::Video {
+            width: 480,
+            height: 480,
+            duration: Some(47),
+            size,
+        };
+        let viewer = open(
+            &parent,
+            PlaybackContext {
+                runtime: runtime.handle().clone(),
+                media,
+                muted: true,
+                load: Box::new(move |_, _| {
+                    let payload = bytes.clone();
+                    Box::pin(async move {
+                        let stream = crate::media_stream::StreamSource::new(
+                            size,
+                            media,
+                            move |index, block| {
+                                let start = index as usize * block as usize;
+                                let data = payload
+                                    .slice(start..(start + block as usize).min(payload.len()));
+                                Box::pin(async move {
+                                    tokio::time::sleep(Duration::from_millis(60)).await;
+                                    Ok(data)
+                                })
+                            },
+                        )?;
+                        Ok(PlaybackSource::Stream(media, stream))
+                    })
+                }),
+            },
+            None,
+        );
+        let _close = CloseWindows(viewer.clone(), parent);
+        let picture = picture(&viewer).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(70);
+        let mut longest = Duration::ZERO;
+        loop {
+            let before = Instant::now();
+            glib::MainContext::default().iteration(false);
+            longest = longest.max(before.elapsed());
+            if let Some(player) = picture.paintable().and_downcast::<gtk::MediaFile>() {
+                assert!(player.error().is_none(), "{:?}", player.error());
+                if player.timestamp() > 2_000_000 && picture.is_mapped() {
+                    assert!(player.has_video() && player.has_audio());
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "round video did not start");
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        eprintln!("Round video started; longest GTK dispatch {longest:?}");
+        assert!(
+            longest < Duration::from_millis(500),
+            "GTK blocked for {longest:?}"
+        );
+    });
+}

@@ -23,6 +23,30 @@ pub struct PlaybackContext {
     pub load: Box<dyn Fn(watch::Sender<PlaybackProgress>, bool) -> PlaybackFuture>,
 }
 
+impl PlaybackContext {
+    pub(crate) fn request(
+        &self,
+        progress: watch::Sender<PlaybackProgress>,
+        whole: bool,
+    ) -> PlaybackFuture {
+        #[cfg(not(windows))]
+        {
+            (self.load)(progress, whole)
+        }
+        #[cfg(windows)]
+        {
+            crate::media_backend::start();
+            let request = (self.load)(progress.clone(), whole);
+            Box::pin(async move {
+                let source = request.await?;
+                progress.send_replace(PlaybackProgress::default());
+                crate::media_backend::ready().await?;
+                Ok(source)
+            })
+        }
+    }
+}
+
 struct Viewer {
     context: PlaybackContext,
     window: glib::WeakRef<adw::Window>,
@@ -326,7 +350,7 @@ impl Viewer {
         self.resize();
         let (progress, mut updates) = watch::channel(PlaybackProgress::default());
         self.geometry.set(None);
-        let request = (self.context.load)(progress, whole);
+        let request = self.context.request(progress, whole);
         let task = self.context.runtime.spawn(async move {
             let source = request.await?;
             let geometry = if let PlaybackSource::File(file) = &source
@@ -359,6 +383,8 @@ impl Viewer {
                         glib::format_size(progress.total)
                     ));
                 } else {
+                    #[cfg(windows)]
+                    state.status.set_text("Подготовка медиаплеера…");
                     state.progress.pulse();
                 }
             }
