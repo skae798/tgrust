@@ -27,6 +27,7 @@ tgrust follows your system theme by default. From the chat list, choose **F10 â†
 
 ## In a chat
 
+- Opening a chat or topic marks its reactions as read. Click a reaction to add or remove yours. Right-click it to see who reacted when Telegram allows it.
 - Click a hashtag to search the chat, code to copy it, or a bot command to insert it into the composer.
 - Drop or paste a file into the conversation. Upload progress appears above the composer.
 - Play music or a voice message to show the player above the composer. Adjust volume, use the three-band equalizer, repeat a track or shuffle the loaded history of the current chat or topic. The app remembers separate audio and video volumes across restarts.

@@ -23,7 +23,7 @@ const CACHED_MESSAGES: usize = 400;
 const CACHE_RETENTION: Duration = Duration::from_hours(6);
 const CACHE_FRESHNESS: Duration = Duration::from_mins(15);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Chat {
     pub id: i64,
     pub pinned: bool,
@@ -2400,7 +2400,7 @@ impl PlaybackSource {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Message {
     pub id: i32,
     pub topic: Option<i32>,
@@ -3029,12 +3029,26 @@ impl PollDraft {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Reaction {
+    pub can_list: bool,
     pub emoji: String,
     pub custom: Option<i64>,
     pub count: i32,
     pub chosen: bool,
+}
+
+pub struct ReactionAuthor {
+    pub peer: Option<i64>,
+    pub name: String,
+    pub avatar: Option<Avatar>,
+    pub choice: ReactionChoice,
+    pub date: i64,
+}
+
+pub struct ReactionPage {
+    pub authors: Vec<ReactionAuthor>,
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3213,6 +3227,7 @@ pub enum ReceivedChange {
         messages: Vec<i32>,
     },
     Reactions {
+        unread: bool,
         chat: i64,
         message: i32,
         reactions: Vec<Reaction>,
@@ -3286,6 +3301,35 @@ pub struct HistoryView {
     pub received_cursor: u64,
     pub received_gap: bool,
     pub needs_reconcile: bool,
+}
+
+impl HistoryView {
+    /// Leave room for the reading position before the cache trims the oldest
+    /// rows. Keep one page of context above it and never split a trailing album.
+    pub fn limit_newer(&mut self, messages: &mut BTreeMap<i32, Message>) {
+        let HistoryScroll::Message { id, .. } = self.position else {
+            return;
+        };
+        if messages.len() <= CACHED_MESSAGES {
+            return;
+        }
+        let Some((&cut, _)) = messages
+            .range(id..)
+            .nth(CACHED_MESSAGES - HISTORY_PAGE_SIZE)
+        else {
+            return;
+        };
+        let dropped = messages.split_off(&cut);
+        if let Some(album) = dropped.first_key_value().and_then(|(_, item)| item.album) {
+            while messages
+                .last_key_value()
+                .is_some_and(|(_, item)| item.album == Some(album))
+            {
+                messages.pop_last();
+            }
+        }
+        self.has_newer = true;
+    }
 }
 
 #[derive(Default)]
@@ -4421,6 +4465,32 @@ mod tests {
         assert!(forum_topic_title(&format!("{limit}я")).is_err());
         assert!(forum_topic_title("а\nб").is_err());
         assert!(forum_topic_title(" ").is_err());
+    }
+
+    #[test]
+    fn deep_history_cache_keeps_the_reader_and_whole_albums() {
+        let now = Instant::now();
+        let mut cache = HistoryCache::default();
+        let mut messages = history(&(1..=1100).collect::<Vec<_>>());
+        let anchor = 250;
+        let cut = anchor + (CACHED_MESSAGES - HISTORY_PAGE_SIZE) as i32;
+        for id in [cut - 1, cut] {
+            messages.get_mut(&id).unwrap().album = Some(42);
+        }
+        let mut view = HistoryView {
+            position: HistoryScroll::Message {
+                id: anchor,
+                offset: -23.0,
+            },
+            ..Default::default()
+        };
+        view.limit_newer(&mut messages);
+        cache.store(1, messages, false, HistoryRevision::default(), now, now);
+        let cached = cache.restore(1, now).unwrap();
+        assert!(view.has_newer && cached.has_older);
+        assert!(cached.messages.contains_key(&anchor));
+        assert_eq!(cached.messages.len(), CACHED_MESSAGES);
+        assert_eq!(cached.messages.last_key_value().unwrap().0, &(cut - 2));
     }
 
     #[test]

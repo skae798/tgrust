@@ -625,6 +625,7 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
         message.id = 10000;
         message.text = "Синтетическое сообщение для меню".into();
         message.reactions = vec![Reaction {
+            can_list: true,
             custom: None,
             emoji: "👀".into(),
             count: 1,
@@ -772,6 +773,78 @@ fn message_menu_icons_reactions_and_safe_actions_work_in_a_narrow_window() {
         settle(|| confirmation.root().is_none());
         assert!(ui.messages.borrow().contains_key(&10000));
         assert_eq!(editor_text(&ui.input.buffer()).text, "Новый черновик");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn reaction_people_filter_toggle_and_chat_switch() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene_with_count_at_width(
+            "io.github.skae798.tgrust.ReactionPeople",
+            0,
+            240,
+            360,
+        );
+        let mut item = ui.messages.borrow()[&240].clone();
+        item.id = 241;
+        item.reactions = vec![
+            Reaction {
+                emoji: "👍".into(),
+                custom: None,
+                count: 3,
+                chosen: false,
+                can_list: true,
+            },
+            Reaction {
+                emoji: "❤️".into(),
+                custom: None,
+                count: 2,
+                chosen: false,
+                can_list: true,
+            },
+        ];
+        ui.add_demo_messages(1.into(), vec![item.clone()]);
+        settle(|| ui.history_scroll.get().is_none());
+        let target = ui.conversation().unwrap();
+        ui.reaction_read_pending.set(true);
+        ui.acknowledge_reactions(2.into());
+        assert!(ui.reaction_read_pending.get());
+        ui.acknowledge_reactions(target);
+        assert!(!ui.reaction_read_pending.get());
+        let chip = button(&ui.message_bubble(241).unwrap(), "👍 3");
+        chip.emit_clicked();
+        assert!(ui.messages.borrow()[&241].reactions[0].chosen);
+        let chip = button(&ui.message_bubble(241).unwrap(), "👍 4");
+        chip.emit_clicked();
+        assert!(!ui.messages.borrow()[&241].reactions[0].chosen);
+        let menu = ui.message_menu_content(1, &item, None).unwrap();
+        button(&menu, "Кто отреагировал").emit_clicked();
+        let dialog = ui.reaction_dialog.upgrade().unwrap();
+        let rows = || {
+            widgets(&dialog)
+                .iter()
+                .filter(|w| w.is::<adw::ActionRow>())
+                .count()
+        };
+        settle(|| rows() == 5 && dialog.is_mapped());
+        let filter = widgets(&dialog)
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::DropDown>().ok())
+            .unwrap();
+        filter.set_selected(1);
+        filter.set_selected(2);
+        settle(|| rows() == 2);
+        assert!(dialog.width() <= window.width());
+        ui.show_chat(2, None);
+        settle(|| !dialog.is_mapped());
+        chip.emit_clicked();
+        assert_eq!(ui.selection.get(), Some(2));
+        for reaction in &mut item.reactions {
+            reaction.can_list = false;
+        }
+        assert!(!ui.can_show_reactors(target, &item));
         window.close();
     });
 }

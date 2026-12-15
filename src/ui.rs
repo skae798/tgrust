@@ -29,6 +29,7 @@ mod player;
 mod poll_answers;
 mod poll_attachments;
 mod reaction_menu;
+mod reaction_people;
 mod send_attempts;
 mod sender_moderation;
 mod update_delivery;
@@ -195,11 +196,15 @@ struct Ui {
     scroll: gtk::ScrolledWindow,
     older: gtk::Button,
     history_scroll: Cell<Option<HistoryScroll>>,
+    scroll_epoch: Cell<u64>,
     prepend_scroll: Cell<Option<(f64, f64)>>,
     has_newer: Cell<bool>,
     force_latest: Cell<bool>,
     unread_boundary: Cell<Option<i32>>,
     unread_position_pending: Cell<bool>,
+    reaction_read_pending: Cell<bool>,
+    reaction_read_busy: Cell<bool>,
+    reaction_dialog: glib::WeakRef<adw::Dialog>,
     read_timer: RefCell<Option<glib::SourceId>>,
     read_receipts: RefCell<HashMap<Conversation, (u64, i32)>>,
     latest: gtk::Button,
@@ -983,11 +988,15 @@ fn build_window_sized(
         scroll,
         older,
         history_scroll: Cell::new(None),
+        scroll_epoch: Cell::new(0),
         prepend_scroll: Cell::new(None),
         has_newer: Cell::new(false),
         force_latest: Cell::new(false),
         unread_boundary: Cell::new(None),
         unread_position_pending: Cell::new(false),
+        reaction_read_pending: Cell::new(false),
+        reaction_read_busy: Cell::new(false),
+        reaction_dialog: glib::WeakRef::new(),
         read_timer: RefCell::new(None),
         read_receipts: RefCell::new(HashMap::new()),
         latest,
@@ -1503,6 +1512,14 @@ fn build_window_sized(
         glib::Propagation::Proceed,
         move |_, _, dy| {
             if dy < 0.0 {
+                // An upward wheel gesture takes precedence over following a
+                // live append. Capture before GTK applies the wheel delta.
+                if ui.loaded.get()
+                    && matches!(ui.history_scroll.get(), Some(HistoryScroll::Bottom))
+                    && let position @ HistoryScroll::Message { .. } = ui.history_position()
+                {
+                    ui.schedule_history_position(position, true, false);
+                }
                 ui.load_older_near_top();
             }
             glib::Propagation::Proceed
@@ -2152,7 +2169,31 @@ impl Ui {
             }
         });
         let stop = self.stop.clone();
-        let (incoming, mut messages) = tokio::sync::mpsc::channel(32);
+        let (allowed, mut desktop_messages) = tokio::sync::mpsc::channel(32);
+        // Preserve order within each chat without letting one slow mute
+        // lookup stall notifications for all other chats.
+        let incoming = std::array::from_fn(|_| {
+            let (sender, mut messages) = tokio::sync::mpsc::channel(32);
+            let allowed = allowed.clone();
+            let notification_client = client.clone();
+            self.runtime.spawn(async move {
+                let mut filter = crate::telegram::NotificationFilter::default();
+                while let Some(message) = messages.recv().await {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        notification_client.desktop_notification(&mut filter, message),
+                    )
+                    .await;
+                    if let Ok(Ok(Some(message))) = result
+                        && allowed.send(message).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            sender
+        });
+        drop(allowed);
         let (finish, finished) = oneshot::channel();
         self.listener_finished.replace(Some(finished));
         let listener = client.clone();
@@ -2168,23 +2209,6 @@ impl Ui {
                 }
             },
         );
-        let (allowed, mut desktop_messages) = tokio::sync::mpsc::channel(32);
-        let notification_client = client.clone();
-        self.runtime.spawn(async move {
-            let mut filter = crate::telegram::NotificationFilter::default();
-            while let Some(message) = messages.recv().await {
-                let result = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    notification_client.desktop_notification(&mut filter, message),
-                )
-                .await;
-                if let Ok(Ok(Some(message))) = result
-                    && allowed.send(message).await.is_err()
-                {
-                    break;
-                }
-            }
-        });
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             while let Some(message) = desktop_messages.recv().await {
@@ -2464,13 +2488,21 @@ impl Ui {
             return;
         }
         let revision = self.chat_settings_revision.get();
+        let cursor = self.received_cursor.get();
         self.job(async move { client.chats().await }, move |ui, result| {
             ui.chat_refresh.set(false);
             if revision != ui.chat_settings_revision.get() {
                 ui.chat_refresh_pending.set(true);
             } else {
                 match result {
-                    Ok(chats) => {
+                    Ok(mut chats) => {
+                        // A dialogs request may finish after a newer live preview.
+                        if let Some(batch) = ui.received_since(0, cursor) {
+                            ui.project_dialog_updates(&mut chats, &batch);
+                        } else if ui.received_cursor.get() != cursor {
+                            ui.refresh_chats();
+                            return;
+                        }
                         let previous = ui.selection.get().and_then(|id| ui.chat_view(id));
                         // A dialogs RPC can predate a live notification. A stale
                         // zero count alone cannot acknowledge a newer message.
@@ -2482,7 +2514,7 @@ impl Ui {
                                 ui.withdraw_conversation_notification(target);
                             }
                         }
-                        ui.chats.replace(chats);
+                        let old_chats = ui.chats.replace(chats);
                         #[cfg(windows)]
                         ui.refresh_badge_snapshot();
                         if let Some(id) = ui.selection.get()
@@ -2508,7 +2540,7 @@ impl Ui {
                                 }
                             }
                         }
-                        ui.render_chats();
+                        ui.render_chat_changes(Some(&old_chats));
                         if let Some(target) = ui.notification_chat.take() {
                             if ui.chat_view(target.chat).is_some() {
                                 ui.open_notified_conversation(target);
@@ -2570,6 +2602,10 @@ impl Ui {
     }
 
     fn render_chats(self: &Rc<Self>) {
+        self.render_chat_changes(None);
+    }
+
+    fn render_chat_changes(self: &Rc<Self>, prior: Option<&[Chat]>) {
         #[cfg(windows)]
         if let Some(w) = self.window.upgrade() {
             self.accounts
@@ -2585,9 +2621,6 @@ impl Ui {
             .and_then(|widget| widget.ancestor(gtk::ListBoxRow::static_type()))
             .filter(|row| row.parent().is_some_and(|parent| parent == self.list))
             .and_then(|row| row.widget_name().parse().ok());
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
         let query = self.filter.text().trim().to_lowercase();
         let archive = self.archive.is_active();
         let folder = (!archive).then(|| self.selected_folder()).flatten();
@@ -2602,7 +2635,45 @@ impl Ui {
             })
             .collect::<Vec<_>>();
         order_chats(&mut visible, folder.as_ref());
-        for chat in visible {
+        let old: HashMap<_, _> = prior
+            .unwrap_or_default()
+            .iter()
+            .map(|chat| (chat.id, chat))
+            .collect();
+        let keep: std::collections::HashSet<_> = visible
+            .iter()
+            .filter(|chat| old.get(&chat.id).copied() == Some(**chat))
+            .map(|chat| chat.id)
+            .collect();
+        let mut child = self.list.first_child();
+        while let Some(row) = child {
+            child = row.next_sibling();
+            if !row
+                .widget_name()
+                .parse::<i64>()
+                .is_ok_and(|id| keep.contains(&id))
+            {
+                self.list.remove(&row);
+            }
+        }
+        for (index, chat) in visible.into_iter().enumerate() {
+            if let Some(row) = self.list.row_at_index(index as i32)
+                && row.widget_name().as_str() == chat.id.to_string()
+            {
+                continue;
+            }
+            if keep.contains(&chat.id)
+                && let Some(row) = (index as i32 + 1..)
+                    .map_while(|i| self.list.row_at_index(i))
+                    .find(|row| row.widget_name().as_str() == chat.id.to_string())
+            {
+                self.list.remove(&row);
+                self.list.insert(&row, index as i32);
+                if self.selection.get() == Some(chat.id) {
+                    self.list.select_row(Some(&row));
+                }
+                continue;
+            }
             let row = gtk::ListBoxRow::new();
             row.set_widget_name(&chat.id.to_string());
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -2718,7 +2789,7 @@ impl Ui {
             }
             row.set_child(Some(&line));
             self.connect_chat_menu(&row, chat.id);
-            self.list.append(&row);
+            self.list.insert(&row, index as i32);
             if self.selection.get() == Some(chat.id) {
                 self.list.select_row(Some(&row));
             }
@@ -3138,6 +3209,7 @@ impl Ui {
             &self.own_profile_dialog,
             &self.poll_dialog,
             &self.poll_voters_dialog,
+            &self.reaction_dialog,
             &self.stickers_dialog,
             &self.contacts_dialog,
             &self.create_chat_dialog,
@@ -5046,6 +5118,9 @@ impl Ui {
             self.selected_topic.replace(topic);
             self.set_chat_writability(chat.can_write);
             if visible {
+                if reveal {
+                    self.reaction_read_pending.set(true);
+                }
                 if self.received_render_pending.replace(false) {
                     self.render_history(false);
                 }
@@ -5072,7 +5147,7 @@ impl Ui {
                 .insert(previous, editor_text(&self.input.buffer()));
             if self.search_anchor.get().is_none() && self.loaded.get() {
                 let refreshed = self.history_refreshed.get().unwrap_or(now);
-                let view = HistoryView {
+                let mut view = HistoryView {
                     position: self.history_scroll.get().unwrap_or_else(|| {
                         if !self.has_newer.get() && self.history_at_bottom() {
                             HistoryScroll::Bottom
@@ -5086,9 +5161,11 @@ impl Ui {
                     received_gap: self.received_gap.get(),
                     needs_reconcile: self.history_refreshed.get().is_none(),
                 };
+                let mut messages = self.messages.take();
+                view.limit_newer(&mut messages);
                 self.history_cache.borrow_mut().store(
                     previous,
-                    self.messages.take(),
+                    messages,
                     self.has_older.get(),
                     if self.has_received_source() {
                         self.history_metadata_revision.get()
@@ -5106,6 +5183,11 @@ impl Ui {
         {
             dialog.force_close();
         }
+        if let Some(dialog) = self.reaction_dialog.upgrade() {
+            dialog.force_close();
+        }
+        self.reaction_read_pending.set(!overview);
+        self.reaction_read_busy.set(false);
         self.cancel_visible_read();
         let unread = topic.as_ref().map_or(chat.unread, |topic| topic.unread);
         let read_max = topic
@@ -5171,6 +5253,7 @@ impl Ui {
         }
         buffer.place_cursor(&buffer.end_iter());
         self.set_chat_writability(chat.can_write);
+        let mut replay_boundary = None;
         let cached = if anchor.is_none() {
             self.history_cache
                 .borrow_mut()
@@ -5179,12 +5262,23 @@ impl Ui {
                     // A stale partial window can no longer locate the first unread message
                     // after a different client has read beyond the loaded range.
                     let last = cached.messages.last_key_value().map_or(0, |(&id, _)| id);
-                    let advanced = cached.view.has_newer && (unread == 0 || read_max >= last);
+                    let advanced = cached.view.has_newer
+                        && cached.view.unread_boundary.is_some()
+                        && (unread == 0 || read_max >= last);
                     let new_unread = matches!(cached.view.position, HistoryScroll::Bottom)
                         && !cached.view.has_newer
                         && unread > 0
                         && (read_max >= last || chat.last_message_id > last)
                         && target.topic.is_none();
+                    if new_unread
+                        && !cached.view.received_gap
+                        && read_max <= last
+                        && let Some(batch) = self.received_since(id, cached.view.received_cursor)
+                        && batch.covers_unread(id, last, chat.last_message_id, unread)
+                    {
+                        replay_boundary = Some(last);
+                        return true;
+                    }
                     !advanced && !new_unread
                 })
         } else {
@@ -5203,8 +5297,9 @@ impl Ui {
             self.has_older.set(cached.has_older);
             self.messages.replace(cached.messages);
             self.has_newer.set(cached.view.has_newer);
-            self.unread_boundary.set(cached.view.unread_boundary);
-            self.unread_position_pending.set(false);
+            self.unread_boundary
+                .set(replay_boundary.or(cached.view.unread_boundary));
+            self.unread_position_pending.set(replay_boundary.is_some());
             self.loaded.set(true);
             if self.has_received_source() {
                 if let Some(batch) = self.received_since(id, self.history_received_cursor.get()) {
@@ -5214,7 +5309,9 @@ impl Ui {
                 }
             }
             self.render_history(false);
-            self.history_scroll.set(Some(cached.view.position));
+            if replay_boundary.is_none() {
+                self.navigate_history(cached.view.position, false);
+            }
             if self.is_demo.get() && chat.forum {
                 self.render_chats();
             }
@@ -5459,7 +5556,7 @@ impl Ui {
 
     fn history_at_bottom(&self) -> bool {
         let adjustment = self.scroll.vadjustment();
-        adjustment.upper() - adjustment.page_size() - adjustment.value() < 36.0
+        adjustment.upper() - adjustment.page_size() - adjustment.value() <= 1.0
     }
 
     fn restore_history_position(&self, position: HistoryScroll) {
@@ -5537,10 +5634,11 @@ impl Ui {
         if self.loaded.get() && self.has_received_source() {
             let was_bottom = self.follow_live_history();
             if let Some(batch) = self.received_since(id, self.history_received_cursor.get()) {
+                let prior = (!batch.updates.is_empty()).then(|| self.messages.borrow().clone());
                 let applied = self.apply_received_to_current(&batch);
                 if applied.changed {
                     if !self.split.is_collapsed() || self.split.shows_content() {
-                        self.render_history(was_bottom);
+                        self.render_history_update(was_bottom, prior.as_ref());
                     } else {
                         self.received_render_pending.set(true);
                     }
@@ -5806,7 +5904,34 @@ impl Ui {
                                 || ui.history_at_bottom(),
                                 |position| matches!(position, HistoryScroll::Bottom),
                             );
+                        // A reader can move farther back or follow a reply
+                        // while the latest page is in flight. Refresh again
+                        // from that anchor instead of discarding its rows.
+                        if !force_latest
+                            && was_loaded
+                            && !at_bottom
+                            && before.is_none()
+                            && partial.is_none()
+                            && anchor.is_none()
+                            && has_older
+                            && let HistoryScroll::Message { id: reading, .. } = ui
+                                .history_scroll
+                                .get()
+                                .unwrap_or_else(|| ui.history_position())
+                            && messages.first().is_some_and(|first| {
+                                reading < first.id
+                                    && (!keep_older
+                                        || requested_through.is_none_or(|id| id < first.id))
+                            })
+                            && visible.is_none_or(|requested| reading < requested)
+                        {
+                            ui.latest_history_pending.set(true);
+                            ui.continue_history();
+                            return;
+                        }
                         let mut current = ui.messages.borrow_mut();
+                        let prior = (was_loaded && !force_latest && before.is_none())
+                            .then(|| current.clone());
                         if let Some((_, through, older)) = partial {
                             // A window refresh also reconciles deletions; keep only sends
                             // that completed after this request's snapshot.
@@ -5878,12 +6003,13 @@ impl Ui {
                             ui.history_metadata_revision.set(revision);
                         }
                         drop(current);
-                        ui.render_history(
+                        ui.render_history_update(
                             force_latest
                                 || (anchor.is_none()
                                     && before.is_none()
                                     && initial_unread.is_none()
                                     && (!was_loaded || at_bottom)),
+                            prior.as_ref(),
                         );
                     }
                     Err(error) => {
@@ -5942,6 +6068,14 @@ impl Ui {
     }
 
     fn render_history(self: &Rc<Self>, bottom: bool) {
+        self.render_history_update(bottom, None);
+    }
+
+    fn render_history_update(
+        self: &Rc<Self>,
+        bottom: bool,
+        prior: Option<&BTreeMap<i32, Message>>,
+    ) {
         self.retain_bot_requests();
         self.sync_bot_reply_from_messages();
         if bottom && self.has_newer.get() && self.loaded.get() {
@@ -5969,37 +6103,56 @@ impl Ui {
             self.stop_audio();
         }
         let prepending = self.prepend_scroll.get().is_some();
+        // A live append only needs the previous sender and date. Do not even
+        // detach the separators or rebuild media in the unchanged prefix.
+        let tail = prior.and_then(|old| {
+            let (_, last) = old.last_key_value()?;
+            let messages = self.messages.borrow();
+            (self.older.parent().is_some() == self.has_older.get()
+                && !self.unread_position_pending.get()
+                && !self.scroll_to_search_result.get()
+                && !self.received_render_pending.get()
+                && last.album.is_none()
+                && messages.iter().take(old.len()).eq(old.iter()))
+            .then_some(last)
+        });
         let mut retained = BTreeMap::new();
-        let mut child = self.history.first_child();
+        let mut child = self.history.first_child().filter(|_| tail.is_none());
         while let Some(widget) = child {
             child = widget.next_sibling();
             let id = widget
                 .widget_name()
                 .strip_prefix("message-")
                 .and_then(|id| id.parse::<i32>().ok());
-            if prepending && let Some(id) = id {
+            if (prepending || prior.is_some())
+                && let Some(id) = id
+            {
                 retained.insert(id, widget);
-            } else if !prepending
+            } else if (!prepending && prior.is_none())
                 || widget != self.older.clone().upcast::<gtk::Widget>()
                 || !self.has_older.get()
             {
                 self.history.remove(&widget);
             }
         }
-        if !prepending {
-            self.audio_cards.borrow_mut().clear();
+        if tail.is_none() {
+            self.audio_cards
+                .borrow_mut()
+                .retain(|id, _| retained.contains_key(id));
         }
         let first_retained = retained.first_key_value().map(|(&id, _)| id);
-        let mut previous = None::<gtk::Widget>;
+        let mut previous = self.history.last_child().filter(|_| tail.is_some());
         let mut place = |widget: &gtk::Widget| {
             if widget.parent().is_some() {
-                self.history.reorder_child_after(widget, previous.as_ref());
+                if widget.prev_sibling() != previous {
+                    self.history.reorder_child_after(widget, previous.as_ref());
+                }
             } else {
                 self.history.insert_child_after(widget, previous.as_ref());
             }
             previous = Some(widget.clone());
         };
-        if self.has_older.get() {
+        if tail.is_none() && self.has_older.get() {
             place(self.older.upcast_ref());
         }
         let messages = self.messages.borrow();
@@ -6024,11 +6177,27 @@ impl Ui {
             status.set_halign(gtk::Align::Center);
             place(status.upcast_ref());
         }
-        let mut unread_placed = false;
+        let mut unread_placed = tail.is_some()
+            && self.unread_boundary.get().is_some_and(|boundary| {
+                prior.is_some_and(|old| {
+                    old.values()
+                        .rev()
+                        .take_while(|m| m.id > boundary)
+                        .any(|m| !m.outgoing)
+                })
+            });
         let receipt_chat = self.selection.get().and_then(|id| self.chat_view(id));
-        let mut previous_day = None;
-        let mut previous: Option<&Message> = None;
-        let mut remaining = messages.values().peekable();
+        let mut previous_day = tail
+            .and_then(|m| glib::DateTime::from_unix_local(m.timestamp).ok())
+            .and_then(|time| time.format("%x").ok());
+        let mut previous = tail;
+        let start = tail.map_or(std::ops::Bound::Unbounded, |last| {
+            std::ops::Bound::Excluded(last.id)
+        });
+        let mut remaining = messages
+            .range((start, std::ops::Bound::Unbounded))
+            .map(|(_, item)| item)
+            .peekable();
         while let Some(message) = remaining.next() {
             let mut group = vec![message];
             if let Some(album) = message.album {
@@ -6039,6 +6208,15 @@ impl Ui {
             let selected = group
                 .iter()
                 .any(|item| self.search_anchor.get() == Some(item.id));
+            if selected && self.scroll_to_search_result.replace(false) {
+                self.navigate_history(
+                    HistoryScroll::Message {
+                        id: message.id,
+                        offset: 0.0,
+                    },
+                    true,
+                );
+            }
             let timestamp = glib::DateTime::from_unix_local(message.timestamp).ok();
             let day = timestamp.as_ref().and_then(|time| time.format("%x").ok());
             let mut continuation = day.is_some()
@@ -6073,10 +6251,13 @@ impl Ui {
                 unread_placed = true;
                 continuation = false;
                 if self.unread_position_pending.replace(false) {
-                    self.history_scroll.set(Some(HistoryScroll::Message {
-                        id: message.id,
-                        offset: 40.0,
-                    }));
+                    self.navigate_history(
+                        HistoryScroll::Message {
+                            id: message.id,
+                            offset: 40.0,
+                        },
+                        false,
+                    );
                 }
             }
             // Older-page merging never edits existing models. Retain their rows,
@@ -6088,10 +6269,25 @@ impl Ui {
                 })
             });
             if let Some(row) = retained.remove(&message.id) {
-                if !reply_loaded && row.has_css_class("continuation") == continuation {
+                // A reply renders its source too. Rebuild albums as a unit,
+                // since a removed member may no longer occur in this group.
+                let unchanged = prior.is_none_or(|old| {
+                    message.album.is_none()
+                        && message.poll.is_none()
+                        && old.get(&message.id) == Some(message)
+                        && message
+                            .reply_to
+                            .is_none_or(|id| old.get(&id) == messages.get(&id))
+                });
+                if unchanged
+                    && !reply_loaded
+                    && row.has_css_class("continuation") == continuation
+                    && row.has_css_class("search-result") == selected
+                {
                     place(&row);
                     continue;
                 }
+                self.audio_cards.borrow_mut().remove(&message.id);
                 self.history.remove(&row);
             }
             let bubble = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -6270,26 +6466,19 @@ impl Ui {
             time.add_css_class("dim-label");
             let footer = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             footer.set_halign(gtk::Align::End);
-            let mut reaction_counts = BTreeMap::<(&str, Option<i64>), (i32, bool)>::new();
-            for reaction in group.iter().flat_map(|item| &item.reactions) {
-                let (count, chosen) = reaction_counts
-                    .entry((&reaction.emoji, reaction.custom))
-                    .or_default();
-                *count += reaction.count;
-                *chosen |= reaction.chosen;
-            }
-            if !reaction_counts.is_empty() {
+            if let Some(target) = self.conversation()
+                && group.iter().any(|item| !item.reactions.is_empty())
+            {
                 let reactions = gtk::FlowBox::builder()
                     .selection_mode(gtk::SelectionMode::None)
-                    .column_spacing(6)
+                    .min_children_per_line(1)
+                    .column_spacing(4)
                     .build();
-                for ((emoji, _), (count, chosen)) in reaction_counts {
-                    let text = format!("{emoji} {count}");
-                    let chip = label(&text, "reaction-chip");
-                    if chosen {
-                        chip.add_css_class("chosen");
+                for item in &group {
+                    for reaction in &item.reactions {
+                        let chip = self.reaction_chip(target, item, reaction);
+                        reactions.insert(&chip, -1);
                     }
-                    reactions.insert(&chip, -1);
                 }
                 bubble.append(&reactions);
             }
@@ -6312,12 +6501,6 @@ impl Ui {
             }
             bubble.append(&footer);
             place(bubble.upcast_ref());
-            if selected && self.scroll_to_search_result.replace(false) {
-                self.history_scroll.set(Some(HistoryScroll::Message {
-                    id: message.id,
-                    offset: self.scroll.vadjustment().page_size() / 3.0,
-                }));
-            }
         }
         self.refresh_audio_order();
         self.unread_position_pending.set(false);
@@ -6345,9 +6528,28 @@ impl Ui {
     }
 
     fn set_history_position(self: &Rc<Self>, position: HistoryScroll) {
-        if self.history_scroll.replace(Some(position)).is_some() {
+        if self.history_scroll.get().is_some() {
+            self.history_scroll.set(Some(position));
             return;
         }
+        self.schedule_history_position(position, true, false);
+    }
+
+    // An explicit destination supersedes any restore, even in the same chat.
+    fn navigate_history(self: &Rc<Self>, position: HistoryScroll, center: bool) {
+        self.prepend_scroll.set(None);
+        self.schedule_history_position(position, false, center);
+    }
+
+    fn schedule_history_position(
+        self: &Rc<Self>,
+        position: HistoryScroll,
+        track_motion: bool,
+        center: bool,
+    ) {
+        let epoch = self.scroll_epoch.get().wrapping_add(1);
+        self.scroll_epoch.set(epoch);
+        self.history_scroll.set(Some(position));
         if let Some(viewport) = self.history.parent().and_downcast::<gtk::Viewport>() {
             viewport.set_scroll_to_focus(false);
         }
@@ -6357,20 +6559,23 @@ impl Ui {
         // the viewport by the height of the inserted page before the first
         // paint, and initial/search navigation supplies its own destination.
         let last_value = Cell::new(
-            (matches!(position, HistoryScroll::Message { .. })
+            (track_motion
+                && matches!(position, HistoryScroll::Message { .. })
                 && self.prepend_scroll.get().is_none()
                 && !self.unread_position_pending.get()
                 && !self.scroll_to_search_result.get())
             .then(|| adjustment.value()),
         );
         let frame = Cell::new(0);
+        let animation = Cell::new(None::<(i64, f64)>);
+        let animate = center && self.history.settings().is_gtk_enable_animations();
         self.history.add_tick_callback(glib::clone!(
             #[weak(rename_to = ui)]
             self,
             #[upgrade_or]
             glib::ControlFlow::Break,
-            move |_, _| {
-                if ui.generation.get() != generation {
+            move |_, clock| {
+                if ui.generation.get() != generation || ui.scroll_epoch.get() != epoch {
                     return glib::ControlFlow::Break;
                 }
                 frame.set(frame.get() + 1);
@@ -6379,6 +6584,44 @@ impl Ui {
                 }
                 ui.prepend_scroll.set(None);
                 if let Some(mut position) = ui.history_scroll.get() {
+                    if center
+                        && (frame.get() == 2 || animation.get().is_some())
+                        && let HistoryScroll::Message { id, ref mut offset } = position
+                        && let Some(bounds) = ui
+                            .message_bubble(id)
+                            .and_then(|row| row.compute_bounds(&ui.history))
+                    {
+                        // Keep the destination attached to the message, even
+                        // if media above it changes size during the transition.
+                        *offset =
+                            ((adjustment.page_size() - f64::from(bounds.height())) / 2.0).max(0.0);
+                        let page = adjustment.page_size();
+                        let limit = (adjustment.upper() - page).max(adjustment.lower());
+                        let target =
+                            (f64::from(bounds.y()) - *offset).clamp(adjustment.lower(), limit);
+                        ui.history_scroll.set(Some(position));
+                        if animate && page > 0.0 {
+                            let now = clock.frame_time();
+                            let (start, distance) = animation.get().unwrap_or_else(|| {
+                                (now, (adjustment.value() - target).clamp(-page, page))
+                            });
+                            let progress = ((now - start) as f64 / 180_000.0).clamp(0.0, 1.0);
+                            let moved = last_value.get().is_some_and(|value| {
+                                (adjustment.value() - value.clamp(adjustment.lower(), limit)).abs()
+                                    > 0.5
+                            });
+                            if moved {
+                                // A manual scroll interrupts the animation at the current row.
+                                position = ui.history_position();
+                                last_value.set(None);
+                            } else if progress < 1.0 && distance.abs() > 1.0 {
+                                animation.set(Some((start, distance)));
+                                adjustment.set_value(target + distance * (1.0 - progress).powi(3));
+                                last_value.set(Some(adjustment.value()));
+                                return glib::ControlFlow::Continue;
+                            }
+                        }
+                    }
                     // A wheel, scrollbar or kinetic scroll can move the view
                     // between ticks. Carry that distance into both restores.
                     if let HistoryScroll::Message { ref mut offset, .. } = position
@@ -6454,20 +6697,17 @@ impl Ui {
         let Some(bubble) = self.message_bubble(id) else {
             return;
         };
-        if let Some(bounds) = bubble.compute_bounds(&self.history) {
-            let adjustment = self.scroll.vadjustment();
-            adjustment.set_value(f64::from(bounds.y()) - adjustment.page_size() / 3.0);
-            bubble.grab_focus();
-            bubble.add_css_class("reply-target");
-            glib::timeout_add_local_once(
-                Duration::from_millis(850),
-                glib::clone!(
-                    #[weak]
-                    bubble,
-                    move || bubble.remove_css_class("reply-target")
-                ),
-            );
-        }
+        self.navigate_history(HistoryScroll::Message { id, offset: 0.0 }, true);
+        bubble.grab_focus();
+        bubble.add_css_class("reply-target");
+        glib::timeout_add_local_once(
+            Duration::from_millis(850),
+            glib::clone!(
+                #[weak]
+                bubble,
+                move || bubble.remove_css_class("reply-target")
+            ),
+        );
     }
 
     fn attachment_widget(
@@ -6877,9 +7117,23 @@ impl Ui {
         let click = gtk::GestureClick::new();
         click.set_button(gtk::gdk::BUTTON_SECONDARY);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        click.connect_pressed(|gesture, _, _, _| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-        });
+        click.connect_pressed(glib::clone!(
+            #[weak]
+            bubble,
+            move |gesture, _, x, y| {
+                let chip = bubble
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|widget| {
+                        std::iter::successors(Some(widget), |w| w.parent())
+                            .any(|w| w.has_css_class("reaction-people-enabled"))
+                    });
+                gesture.set_state(if chip {
+                    gtk::EventSequenceState::Denied
+                } else {
+                    gtk::EventSequenceState::Claimed
+                });
+            }
+        ));
         click.connect_released(glib::clone!(
             #[weak(rename_to = ui)]
             self,
@@ -7028,6 +7282,20 @@ impl Ui {
                             window.clipboard().set_text(&text);
                         }
                     }
+                ),
+            );
+        }
+        if let Some(target) = target
+            && self.can_show_reactors(target, message)
+        {
+            add_menu_button(
+                &menu,
+                "Кто отреагировал",
+                "system-users-symbolic",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.show_reactors(target, id, None)
                 ),
             );
         }
@@ -9181,6 +9449,7 @@ impl Ui {
                 message.reactions.retain(|item| item.count > 0);
             } else {
                 message.reactions.push(Reaction {
+                    can_list: true,
                     emoji: choice.emoji,
                     custom: choice.custom,
                     count: 1,

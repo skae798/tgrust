@@ -690,3 +690,37 @@ fn test_common_and_channel_difference_do_not_duplicate_message() {
 
     assert_eq!(updates.len(), 1);
 }
+
+#[test]
+fn live_packets_bypass_unrelated_channels_without_skipping_pts() {
+    reset_time();
+    let mut boxes = MessageBoxes::load(UpdatesState {
+        pts: 12,
+        qts: 34,
+        date: 56,
+        seq: 78,
+        channels: (1..=150).map(|id| ChannelState { id, pts: 21 }).collect(),
+    });
+    let direct = updates(57, 79, 13);
+    assert!(!boxes.prioritize_live_packet(&direct));
+    boxes.try_end_get_diff(super::Key::Common);
+    boxes.try_end_get_diff(super::Key::Secondary);
+    assert!(boxes.prioritize_live_packet(&direct));
+    assert_eq!(boxes.process_updates(direct), updates_ok(57, 79, 13));
+    let late = channel_updates(150, 58, 80, 22);
+    assert!(!boxes.prioritize_live_packet(&late));
+    assert_eq!(
+        boxes.get_channel_difference(),
+        Some(get_channel_difference(150, 21))
+    );
+    boxes.try_end_get_diff(super::Key::Channel(150));
+    assert!(boxes.prioritize_live_packet(&late));
+    assert_eq!(boxes.process_updates(late).unwrap().0.len(), 1);
+    assert!(
+        boxes
+            .process_updates(channel_updates(150, 58, 80, 22))
+            .unwrap()
+            .0
+            .is_empty()
+    );
+}

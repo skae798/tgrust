@@ -248,3 +248,7 @@ button.custom-reaction { box-shadow: inset 0 -2px var(--accent-color); }
 .audio-panel button { min-width: 26px; min-height: 26px; padding: 3px; }
 .audio-panel button:checked { background: alpha(var(--accent-bg-color), 0.22); box-shadow: inset 0 -2px var(--accent-color); }
 .audio-panel .numeric { font-feature-settings: "tnum"; }
+
+button.reaction-chip { min-height: 24px; min-width: 32px; }
+button.reaction-chip:hover { box-shadow: inset 0 0 0 1px currentColor; }
+button.reaction-chip:focus-visible { outline: 2px solid var(--accent-color); }

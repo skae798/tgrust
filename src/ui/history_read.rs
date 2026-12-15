@@ -111,7 +111,15 @@ impl Ui {
         let Some(target) = self.conversation() else {
             return;
         };
-        let Some(max_id) = self.visible_history_max(self.chat_in_foreground(target.chat)) else {
+        let active = self.conversation_in_foreground(target);
+        if active
+            && self.scroll.is_mapped()
+            && self.loaded.get()
+            && self.history_scroll.get().is_none()
+        {
+            self.acknowledge_reactions(target);
+        }
+        let Some(max_id) = self.visible_history_max(active) else {
             return;
         };
         if self
@@ -235,7 +243,7 @@ impl Ui {
         self.has_newer.set(false);
         self.search_anchor.set(None);
         self.scroll_to_search_result.set(false);
-        self.set_history_position(HistoryScroll::Bottom);
+        self.navigate_history(HistoryScroll::Bottom, false);
         self.load_history(None);
     }
 
@@ -307,13 +315,14 @@ impl Ui {
                 match result {
                     Ok((messages, more)) => {
                         ui.has_newer.set(more && !messages.is_empty());
+                        let prior = ui.messages.borrow().clone();
                         ui.messages.borrow_mut().extend(
                             messages
                                 .into_iter()
                                 .filter(|message| message.id > after)
                                 .map(|message| (message.id, message)),
                         );
-                        ui.render_history(false);
+                        ui.render_history_update(false, Some(&prior));
                     }
                     Err(error) => {
                         ui.toast(&format!("Не удалось подгрузить новые сообщения. {error}"))

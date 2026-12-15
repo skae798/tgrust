@@ -927,3 +927,74 @@ fn read_elsewhere_discards_stale_partial_history() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn reply_navigation_supersedes_pending_restore_and_chat_switch() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            scene_with_count_at_width("io.github.skae798.tgrust.ReplyRestore", 0, 240, 360);
+        let adjustment = ui.scroll.vadjustment();
+        let target = 220;
+        let check = || {
+            settle("reply navigation", || ui.history_scroll.get().is_none());
+            let bounds = ui
+                .message_bubble(target)
+                .unwrap()
+                .compute_bounds(&ui.history)
+                .unwrap();
+            let y = f64::from(bounds.y()) - adjustment.value();
+            assert!(
+                (y - (adjustment.page_size() - f64::from(bounds.height())) / 2.0).abs() <= 1.0,
+                "reply at {y}"
+            );
+        };
+        ui.render_history(true);
+        ui.open_reply(1, 230);
+        ui.open_reply(1, target);
+        check();
+        ui.show_chat(2, None);
+        ui.show_chat(1, None);
+        ui.open_reply(1, target);
+        check();
+        ui.show_chat(2, None);
+        settle("other chat", || ui.history_scroll.get().is_none());
+        ui.show_chat(1, None);
+        check();
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn deep_history_reopens_at_the_same_pixel_and_can_page_both_ways() {
+    gtk::test_synced(|| {
+        let (window, ui) = scene_with_count("io.github.skae798.tgrust.DeepCache", 0, 800);
+        let messages = ui.demo_messages.borrow()[&1].clone();
+        ui.messages
+            .borrow_mut()
+            .extend(messages.into_iter().map(|m| (m.id, m)));
+        ui.has_older.set(false);
+        ui.render_history(true);
+        ui.open_reply(1, 220);
+        settle("deep anchor", || ui.history_scroll.get().is_none());
+        let HistoryScroll::Message { id, offset } = ui.history_position() else {
+            panic!()
+        };
+        ui.show_chat(2, None);
+        settle("chat switch", || ui.history_scroll.get().is_none());
+        ui.show_chat(1, None);
+        settle("deep cache", || ui.history_scroll.get().is_none());
+        assert!(ui.has_older.get() && ui.has_newer.get());
+        let HistoryScroll::Message {
+            id: restored,
+            offset: y,
+        } = ui.history_position()
+        else {
+            panic!()
+        };
+        assert_eq!(id, restored);
+        assert!((offset - y).abs() <= 1.0);
+        window.close();
+    });
+}

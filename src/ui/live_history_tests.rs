@@ -106,6 +106,13 @@ fn already_received_bot_reply_is_visible_while_history_rpc_is_held() {
             }
         });
         message.text = "Вымышленный ответ бота".into();
+        {
+            let mut chats = ui.chats.borrow_mut();
+            let chat = chats.iter_mut().find(|chat| chat.id == 1).unwrap();
+            chat.last_message_id = 120;
+            chat.read_inbox_max_id = 120;
+        }
+        let mut stale = ui.chats.borrow().clone();
         let cursor = publish(&state, 1, message, true);
         let started = Instant::now();
         changes.send_modify(|status| status.events_revision = cursor);
@@ -121,6 +128,15 @@ fn already_received_bot_reply_is_visible_while_history_rpc_is_held() {
         stop.send(true).unwrap();
         ui.runtime.block_on(task).unwrap();
         let rpc_held = ui.history_refresh.get();
+        let preview = ui.chat_view(1).unwrap();
+        assert_eq!(preview.last_message_id, 121);
+        assert_eq!(preview.preview, "Вымышленный ответ бота");
+        let batch = ui.received_since(0, 0).unwrap();
+        ui.project_dialog_updates(&mut stale, &batch);
+        ui.project_dialog_updates(&mut stale, &batch);
+        let dialog = stale.iter().find(|chat| chat.id == 1).unwrap();
+        assert_eq!(dialog.unread, 1);
+        assert_eq!(dialog.preview, preview.preview);
         let still_owned = release.send(()).is_ok();
         settle("stale snapshot replay and hydration", || {
             !ui.history_refresh.get() && ui.history_refreshed.get().is_some()
@@ -213,6 +229,7 @@ fn returning_to_cached_chat_replays_updates_before_a_held_refresh() {
         ui.history_response_gate.replace(Some(gate));
         ui.show_chat(1, None);
         assert!(ui.messages.borrow().contains_key(&121));
+        assert_eq!(ui.unread_boundary.get(), Some(120));
         assert!(ui.history_refresh.get());
         assert!(release.send(()).is_ok());
         settle("cached refresh", || !ui.history_refresh.get());
@@ -278,6 +295,8 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
         let HistoryScroll::Message { id, offset } = ui.history_position() else {
             panic!("Missing older anchor")
         };
+        let reading = ui.message_bubble(id).unwrap();
+        let last = ui.message_bubble(240).unwrap();
         assert!(id < before);
         let (release, gate) = oneshot::channel();
         ui.history_response_gate.replace(Some(gate));
@@ -310,6 +329,8 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
         // The reader keeps scrolling while the pushed message is being laid out.
         adjustment.set_value(start + 430.0);
         settle("live paint", || ui.history_scroll.get().is_none());
+        assert_eq!(ui.message_bubble(id).unwrap(), reading);
+        assert_eq!(ui.message_bubble(240).unwrap(), last);
         assert!(
             (adjustment.value() - start - 430.0).abs() <= 1.0,
             "Live paint moved the viewport by {}",
@@ -322,6 +343,8 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
         assert!(ui.history_scroll.get().is_some());
         adjustment.set_value(adjustment.value() - 210.0);
         settle("metadata paint", || ui.history_scroll.get().is_none());
+        assert_eq!(ui.message_bubble(id).unwrap(), reading);
+        assert_eq!(ui.message_bubble(240).unwrap(), last);
         clock.disconnect(handler);
         let positions = positions.borrow();
         assert!(positions.len() > split);

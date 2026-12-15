@@ -780,6 +780,42 @@ impl MessageBoxes {
         })
     }
 
+    /// Check a socket packet between channel catch-up requests. If one of its
+    /// channels is behind, synchronize that channel first. Never split a seq
+    /// envelope or force-apply a live pts while its difference is pending.
+    pub fn prioritize_live_packet(&mut self, packet: &UpdatesLike) -> bool {
+        if self.get_difference().is_some() {
+            return false;
+        }
+        let mut prioritize = |key: Key| {
+            if let Some(index) = self.getting_diff_for.iter().position(|k| *k == key) {
+                self.getting_diff_for[..=index].rotate_right(1);
+                false
+            } else {
+                true
+            }
+        };
+        let updates = match packet {
+            UpdatesLike::Updates(updates) => updates,
+            UpdatesLike::InvitedUsers(value) => &value.updates,
+            UpdatesLike::ChatInviteJoinResult(value) => &value.updates,
+            UpdatesLike::AffectedChannelMessages { channel_id, .. } => {
+                return prioritize(Key::Channel(*channel_id));
+            }
+            _ => return true,
+        };
+        let items: &[tl::enums::Update] = match updates {
+            tl::enums::Updates::Combined(value) => &value.updates,
+            tl::enums::Updates::Updates(value) => &value.updates,
+            tl::enums::Updates::UpdateShort(value) => std::slice::from_ref(&value.update),
+            _ => return true,
+        };
+        items.iter().all(|item| match item {
+            tl::enums::Update::ChannelTooLong(value) => prioritize(Key::Channel(value.channel_id)),
+            _ => PtsInfo::from_update(item).is_none_or(|info| prioritize(info.key)),
+        })
+    }
+
     /// Return the request that needs to be made to get a channel's difference, if any.
     ///
     /// Note that this only returns the skeleton of a request.

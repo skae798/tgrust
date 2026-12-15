@@ -12,7 +12,7 @@ use super::{
 use crate::model::{ChatKind, IncomingMessage};
 
 pub(crate) struct PendingNotification {
-    message: IncomingMessage,
+    pub(super) message: IncomingMessage,
     channel: Option<ChannelHint>,
     reply_root: Option<i32>,
     addressed: bool,
