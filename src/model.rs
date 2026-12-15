@@ -23,7 +23,7 @@ const CACHED_MESSAGES: usize = 400;
 const CACHE_RETENTION: Duration = Duration::from_hours(6);
 const CACHE_FRESHNESS: Duration = Duration::from_mins(15);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Chat {
     pub id: i64,
     pub pinned: bool,

@@ -158,6 +158,38 @@ pub(super) fn apply_change(
     applied
 }
 
+impl ReceivedBatch {
+    // A newer live preview does not invalidate a cached bottom page if the
+    // complete unread suffix is still in our event journal.
+    pub(super) fn covers_unread(&self, chat: i64, after: i32, top: i32, unread: i32) -> bool {
+        let mut incoming = std::collections::HashSet::new();
+        let mut newest = after;
+        for event in &self.updates {
+            match &event.change {
+                ReceivedChange::Message {
+                    chat: source,
+                    message,
+                    is_new: true,
+                    ..
+                } if *source == chat && message.id > after => {
+                    newest = newest.max(message.id);
+                    if !message.outgoing {
+                        incoming.insert(message.id);
+                    }
+                }
+                ReceivedChange::Invalidate { chat: source }
+                | ReceivedChange::Delete { chat: source, .. }
+                    if source.is_none_or(|id| id == chat) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        newest == top && incoming.len() == unread as usize
+    }
+}
+
 impl Ui {
     pub(super) fn has_received_source(&self) -> bool {
         #[cfg(test)]
@@ -244,6 +276,57 @@ impl Ui {
         }
     }
 
+    pub(super) fn project_dialog_updates(&self, chats: &mut [Chat], batch: &ReceivedBatch) {
+        for (index, event) in batch.updates.iter().enumerate() {
+            let ReceivedChange::Message {
+                chat,
+                message,
+                is_new: true,
+                ..
+            } = &event.change
+            else {
+                continue;
+            };
+            let Some(dialog) = chats.iter_mut().find(|item| item.id == *chat) else {
+                continue;
+            };
+            if message.ephemeral
+                || message.id <= dialog.last_message_id
+                || batch.updates[index + 1..]
+                    .iter()
+                    .any(|next| match &next.change {
+                        ReceivedChange::Delete {
+                            chat: source,
+                            messages,
+                        } => {
+                            source.map_or(!dialog.supergroup && !dialog.broadcast, |id| id == *chat)
+                                && messages.contains(&message.id)
+                        }
+                        ReceivedChange::Invalidate { chat: source } => {
+                            source.is_none_or(|id| id == *chat)
+                        }
+                        _ => false,
+                    })
+            {
+                continue;
+            }
+            dialog.last_message_id = message.id;
+            dialog.last_activity = message.timestamp;
+            dialog.preview = message.preview_text().into_owned();
+            dialog.preview_image = message.preview_image(*chat);
+            dialog.preview_outgoing = message.outgoing && message.self_authored;
+            dialog.preview_sender = dialog.group.then(|| {
+                message
+                    .displayed_sender(self.own_name.borrow().as_deref())
+                    .to_owned()
+            });
+            if !message.outgoing && !dialog.saved_messages && message.id > dialog.read_inbox_max_id
+            {
+                dialog.unread = dialog.unread.saturating_add(1);
+            }
+        }
+    }
+
     pub(super) fn refresh_received_history(self: &Rc<Self>) {
         let chat = self.selection.get().unwrap_or(0);
         let Some(batch) = self.received_since(chat, self.received_cursor.get()) else {
@@ -256,7 +339,18 @@ impl Ui {
             return;
         };
         let was_bottom = self.follow_live_history();
-        let prior = (!batch.updates.is_empty()).then(|| self.messages.borrow().clone());
+        let prior = batch
+            .updates
+            .iter()
+            .any(|event| match &event.change {
+                ReceivedChange::Message { chat: source, .. }
+                | ReceivedChange::Pinned { chat: source, .. }
+                | ReceivedChange::Reactions { chat: source, .. } => *source == chat,
+                ReceivedChange::Delete { chat: source, .. }
+                | ReceivedChange::Invalidate { chat: source } => source.is_none_or(|id| id == chat),
+                ReceivedChange::Poll(_) => true,
+            })
+            .then(|| self.messages.borrow().clone());
         // Cache/answer-list effects are processed even when an RPC already replayed
         // these events into the selected conversation.
         for update in &batch.updates {
@@ -272,6 +366,17 @@ impl Ui {
                 self.render_history_update(was_bottom, prior.as_ref());
             } else {
                 self.received_render_pending.set(true);
+            }
+        }
+        if batch
+            .updates
+            .iter()
+            .any(|event| matches!(event.change, ReceivedChange::Message { is_new: true, .. }))
+        {
+            let old = self.chats.borrow().clone();
+            self.project_dialog_updates(&mut self.chats.borrow_mut(), &batch);
+            if *self.chats.borrow() != old {
+                self.render_chat_changes(Some(&old));
             }
         }
         if (applied.reconcile || self.history_refreshed.get().is_none())

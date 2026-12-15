@@ -2162,7 +2162,31 @@ impl Ui {
             }
         });
         let stop = self.stop.clone();
-        let (incoming, mut messages) = tokio::sync::mpsc::channel(32);
+        let (allowed, mut desktop_messages) = tokio::sync::mpsc::channel(32);
+        // Preserve order within each chat without letting one slow mute
+        // lookup stall notifications for all other chats.
+        let incoming = std::array::from_fn(|_| {
+            let (sender, mut messages) = tokio::sync::mpsc::channel(32);
+            let allowed = allowed.clone();
+            let notification_client = client.clone();
+            self.runtime.spawn(async move {
+                let mut filter = crate::telegram::NotificationFilter::default();
+                while let Some(message) = messages.recv().await {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        notification_client.desktop_notification(&mut filter, message),
+                    )
+                    .await;
+                    if let Ok(Ok(Some(message))) = result
+                        && allowed.send(message).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            sender
+        });
+        drop(allowed);
         let (finish, finished) = oneshot::channel();
         self.listener_finished.replace(Some(finished));
         let listener = client.clone();
@@ -2178,23 +2202,6 @@ impl Ui {
                 }
             },
         );
-        let (allowed, mut desktop_messages) = tokio::sync::mpsc::channel(32);
-        let notification_client = client.clone();
-        self.runtime.spawn(async move {
-            let mut filter = crate::telegram::NotificationFilter::default();
-            while let Some(message) = messages.recv().await {
-                let result = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    notification_client.desktop_notification(&mut filter, message),
-                )
-                .await;
-                if let Ok(Ok(Some(message))) = result
-                    && allowed.send(message).await.is_err()
-                {
-                    break;
-                }
-            }
-        });
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             while let Some(message) = desktop_messages.recv().await {
@@ -2474,13 +2481,21 @@ impl Ui {
             return;
         }
         let revision = self.chat_settings_revision.get();
+        let cursor = self.received_cursor.get();
         self.job(async move { client.chats().await }, move |ui, result| {
             ui.chat_refresh.set(false);
             if revision != ui.chat_settings_revision.get() {
                 ui.chat_refresh_pending.set(true);
             } else {
                 match result {
-                    Ok(chats) => {
+                    Ok(mut chats) => {
+                        // A dialogs request may finish after a newer live preview.
+                        if let Some(batch) = ui.received_since(0, cursor) {
+                            ui.project_dialog_updates(&mut chats, &batch);
+                        } else if ui.received_cursor.get() != cursor {
+                            ui.refresh_chats();
+                            return;
+                        }
                         let previous = ui.selection.get().and_then(|id| ui.chat_view(id));
                         // A dialogs RPC can predate a live notification. A stale
                         // zero count alone cannot acknowledge a newer message.
@@ -2492,7 +2507,7 @@ impl Ui {
                                 ui.withdraw_conversation_notification(target);
                             }
                         }
-                        ui.chats.replace(chats);
+                        let old_chats = ui.chats.replace(chats);
                         #[cfg(windows)]
                         ui.refresh_badge_snapshot();
                         if let Some(id) = ui.selection.get()
@@ -2518,7 +2533,7 @@ impl Ui {
                                 }
                             }
                         }
-                        ui.render_chats();
+                        ui.render_chat_changes(Some(&old_chats));
                         if let Some(target) = ui.notification_chat.take() {
                             if ui.chat_view(target.chat).is_some() {
                                 ui.open_notified_conversation(target);
@@ -2580,6 +2595,10 @@ impl Ui {
     }
 
     fn render_chats(self: &Rc<Self>) {
+        self.render_chat_changes(None);
+    }
+
+    fn render_chat_changes(self: &Rc<Self>, prior: Option<&[Chat]>) {
         #[cfg(windows)]
         if let Some(w) = self.window.upgrade() {
             self.accounts
@@ -2595,9 +2614,6 @@ impl Ui {
             .and_then(|widget| widget.ancestor(gtk::ListBoxRow::static_type()))
             .filter(|row| row.parent().is_some_and(|parent| parent == self.list))
             .and_then(|row| row.widget_name().parse().ok());
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
         let query = self.filter.text().trim().to_lowercase();
         let archive = self.archive.is_active();
         let folder = (!archive).then(|| self.selected_folder()).flatten();
@@ -2612,7 +2628,45 @@ impl Ui {
             })
             .collect::<Vec<_>>();
         order_chats(&mut visible, folder.as_ref());
-        for chat in visible {
+        let old: HashMap<_, _> = prior
+            .unwrap_or_default()
+            .iter()
+            .map(|chat| (chat.id, chat))
+            .collect();
+        let keep: std::collections::HashSet<_> = visible
+            .iter()
+            .filter(|chat| old.get(&chat.id).copied() == Some(**chat))
+            .map(|chat| chat.id)
+            .collect();
+        let mut child = self.list.first_child();
+        while let Some(row) = child {
+            child = row.next_sibling();
+            if !row
+                .widget_name()
+                .parse::<i64>()
+                .is_ok_and(|id| keep.contains(&id))
+            {
+                self.list.remove(&row);
+            }
+        }
+        for (index, chat) in visible.into_iter().enumerate() {
+            if let Some(row) = self.list.row_at_index(index as i32)
+                && row.widget_name().as_str() == chat.id.to_string()
+            {
+                continue;
+            }
+            if keep.contains(&chat.id)
+                && let Some(row) = (index as i32 + 1..)
+                    .map_while(|i| self.list.row_at_index(i))
+                    .find(|row| row.widget_name().as_str() == chat.id.to_string())
+            {
+                self.list.remove(&row);
+                self.list.insert(&row, index as i32);
+                if self.selection.get() == Some(chat.id) {
+                    self.list.select_row(Some(&row));
+                }
+                continue;
+            }
             let row = gtk::ListBoxRow::new();
             row.set_widget_name(&chat.id.to_string());
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -2728,7 +2782,7 @@ impl Ui {
             }
             row.set_child(Some(&line));
             self.connect_chat_menu(&row, chat.id);
-            self.list.append(&row);
+            self.list.insert(&row, index as i32);
             if self.selection.get() == Some(chat.id) {
                 self.list.select_row(Some(&row));
             }
@@ -5183,6 +5237,7 @@ impl Ui {
         }
         buffer.place_cursor(&buffer.end_iter());
         self.set_chat_writability(chat.can_write);
+        let mut replay_boundary = None;
         let cached = if anchor.is_none() {
             self.history_cache
                 .borrow_mut()
@@ -5199,6 +5254,15 @@ impl Ui {
                         && unread > 0
                         && (read_max >= last || chat.last_message_id > last)
                         && target.topic.is_none();
+                    if new_unread
+                        && !cached.view.received_gap
+                        && read_max <= last
+                        && let Some(batch) = self.received_since(id, cached.view.received_cursor)
+                        && batch.covers_unread(id, last, chat.last_message_id, unread)
+                    {
+                        replay_boundary = Some(last);
+                        return true;
+                    }
                     !advanced && !new_unread
                 })
         } else {
@@ -5217,8 +5281,9 @@ impl Ui {
             self.has_older.set(cached.has_older);
             self.messages.replace(cached.messages);
             self.has_newer.set(cached.view.has_newer);
-            self.unread_boundary.set(cached.view.unread_boundary);
-            self.unread_position_pending.set(false);
+            self.unread_boundary
+                .set(replay_boundary.or(cached.view.unread_boundary));
+            self.unread_position_pending.set(replay_boundary.is_some());
             self.loaded.set(true);
             if self.has_received_source() {
                 if let Some(batch) = self.received_since(id, self.history_received_cursor.get()) {
@@ -5228,7 +5293,9 @@ impl Ui {
                 }
             }
             self.render_history(false);
-            self.navigate_history(cached.view.position, false);
+            if replay_boundary.is_none() {
+                self.navigate_history(cached.view.position, false);
+            }
             if self.is_demo.get() && chat.forum {
                 self.render_chats();
             }

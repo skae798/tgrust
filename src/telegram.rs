@@ -485,7 +485,7 @@ impl Telegram {
     pub async fn listen(
         self: Arc<Self>,
         mut stop: watch::Receiver<bool>,
-        incoming: mpsc::Sender<PendingNotification>,
+        incoming: [mpsc::Sender<PendingNotification>; 4],
     ) -> Result<()> {
         let Some(receiver) = self.updates.lock().await.take() else {
             return Ok(());
@@ -530,7 +530,9 @@ impl Telegram {
                     if let Update::NewMessage(message) = &update
                         && let Some(notification) = notification_for(&self, message, started)
                     {
-                        let _ = incoming.try_send(notification);
+                        let lane =
+                            notification.message.chat.rem_euclid(incoming.len() as i64) as usize;
+                        let _ = incoming[lane].try_send(notification);
                     }
                     if matches!(
                         update.raw(),

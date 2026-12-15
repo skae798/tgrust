@@ -32,6 +32,8 @@ pub struct UpdatesReceiver {
     updates: mpsc::Receiver<UpdatesLike>,
     buffer: VecDeque<UpdateAndPeers>,
     should_get_state: bool,
+    held_packet: Option<UpdatesLike>,
+    live_burst: usize,
 }
 
 async fn prepare_channel_difference(
@@ -107,6 +109,8 @@ impl UpdatesReceiver {
             updates,
             buffer: VecDeque::new(),
             should_get_state,
+            held_packet: None,
+            live_burst: 0,
         })
     }
 
@@ -147,31 +151,40 @@ impl UpdatesReceiver {
         }
 
         loop {
-            let (deadline, get_diff, get_channel_diff) = {
-                if let Some(update) = self.buffer.pop_front() {
-                    return Ok(update);
-                }
-                (
-                    self.message_box.check_deadlines(), // first, as it might trigger differences
-                    self.message_box.get_difference(),
-                    match self.message_box.get_channel_difference() {
-                        Some(gd) => {
-                            prepare_channel_difference(gd, session.clone(), &mut self.message_box)
-                                .await?
-                        }
-                        None => None,
-                    },
-                )
-            };
-
-            if let Some(request) = get_diff {
+            if let Some(update) = self.buffer.pop_front() {
+                return Ok(update);
+            }
+            let deadline = self.message_box.check_deadlines();
+            if let Some(request) = self.message_box.get_difference() {
                 let response = self.invoke(&request).await?;
                 let (updates, users, chats) = self.message_box.apply_difference(response);
                 self.extend_update_queue(updates, users, chats);
                 continue;
             }
 
-            if let Some(request) = get_channel_diff {
+            // Do not make unrelated live messages wait for every channel
+            // in the session. Bound each burst so catch-up still progresses.
+            let catching_up = self.message_box.get_channel_difference().is_some();
+            if (self.held_packet.is_some() || (catching_up && self.live_burst < 16))
+                && let Some(packet) = self
+                    .held_packet
+                    .take()
+                    .or_else(|| self.updates.try_recv().ok())
+            {
+                if self.message_box.prioritize_live_packet(&packet) {
+                    self.live_burst += 1;
+                    self.process_socket_updates(packet).await;
+                    continue;
+                }
+                self.held_packet = Some(packet);
+            }
+            self.live_burst = 0;
+            if let Some(gd) = self.message_box.get_channel_difference() {
+                let Some(request) =
+                    prepare_channel_difference(gd, session.clone(), &mut self.message_box).await?
+                else {
+                    continue;
+                };
                 let maybe_response = self.invoke(&request).await;
 
                 let response = match maybe_response {
