@@ -278,6 +278,8 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
         let HistoryScroll::Message { id, offset } = ui.history_position() else {
             panic!("Missing older anchor")
         };
+        let reading = ui.message_bubble(id).unwrap();
+        let last = ui.message_bubble(240).unwrap();
         assert!(id < before);
         let (release, gate) = oneshot::channel();
         ui.history_response_gate.replace(Some(gate));
@@ -310,6 +312,8 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
         // The reader keeps scrolling while the pushed message is being laid out.
         adjustment.set_value(start + 430.0);
         settle("live paint", || ui.history_scroll.get().is_none());
+        assert_eq!(ui.message_bubble(id).unwrap(), reading);
+        assert_eq!(ui.message_bubble(240).unwrap(), last);
         assert!(
             (adjustment.value() - start - 430.0).abs() <= 1.0,
             "Live paint moved the viewport by {}",
@@ -322,6 +326,8 @@ fn incoming_message_preserves_scrolling_during_both_history_updates() {
         assert!(ui.history_scroll.get().is_some());
         adjustment.set_value(adjustment.value() - 210.0);
         settle("metadata paint", || ui.history_scroll.get().is_none());
+        assert_eq!(ui.message_bubble(id).unwrap(), reading);
+        assert_eq!(ui.message_bubble(240).unwrap(), last);
         clock.disconnect(handler);
         let positions = positions.borrow();
         assert!(positions.len() > split);

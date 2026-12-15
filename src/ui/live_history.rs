@@ -256,6 +256,7 @@ impl Ui {
             return;
         };
         let was_bottom = self.follow_live_history();
+        let prior = (!batch.updates.is_empty()).then(|| self.messages.borrow().clone());
         // Cache/answer-list effects are processed even when an RPC already replayed
         // these events into the selected conversation.
         for update in &batch.updates {
@@ -268,7 +269,7 @@ impl Ui {
         let visible = !self.split.is_collapsed() || self.split.shows_content();
         if applied.changed {
             if visible {
-                self.render_history(was_bottom);
+                self.render_history_update(was_bottom, prior.as_ref());
             } else {
                 self.received_render_pending.set(true);
             }
