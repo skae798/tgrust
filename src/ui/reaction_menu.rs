@@ -254,6 +254,7 @@ mod tests {
     #[test]
     fn chosen_reactions_are_removable_without_adding_forbidden_options() {
         let old = Reaction {
+            can_list: true,
             emoji: "🔥".into(),
             custom: None,
             count: 1,

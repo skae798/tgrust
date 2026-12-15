@@ -29,6 +29,7 @@ mod player;
 mod poll_answers;
 mod poll_attachments;
 mod reaction_menu;
+mod reaction_people;
 mod send_attempts;
 mod sender_moderation;
 mod update_delivery;
@@ -201,6 +202,9 @@ struct Ui {
     force_latest: Cell<bool>,
     unread_boundary: Cell<Option<i32>>,
     unread_position_pending: Cell<bool>,
+    reaction_read_pending: Cell<bool>,
+    reaction_read_busy: Cell<bool>,
+    reaction_dialog: glib::WeakRef<adw::Dialog>,
     read_timer: RefCell<Option<glib::SourceId>>,
     read_receipts: RefCell<HashMap<Conversation, (u64, i32)>>,
     latest: gtk::Button,
@@ -990,6 +994,9 @@ fn build_window_sized(
         force_latest: Cell::new(false),
         unread_boundary: Cell::new(None),
         unread_position_pending: Cell::new(false),
+        reaction_read_pending: Cell::new(false),
+        reaction_read_busy: Cell::new(false),
+        reaction_dialog: glib::WeakRef::new(),
         read_timer: RefCell::new(None),
         read_receipts: RefCell::new(HashMap::new()),
         latest,
@@ -3202,6 +3209,7 @@ impl Ui {
             &self.own_profile_dialog,
             &self.poll_dialog,
             &self.poll_voters_dialog,
+            &self.reaction_dialog,
             &self.stickers_dialog,
             &self.contacts_dialog,
             &self.create_chat_dialog,
@@ -5110,6 +5118,9 @@ impl Ui {
             self.selected_topic.replace(topic);
             self.set_chat_writability(chat.can_write);
             if visible {
+                if reveal {
+                    self.reaction_read_pending.set(true);
+                }
                 if self.received_render_pending.replace(false) {
                     self.render_history(false);
                 }
@@ -5172,6 +5183,11 @@ impl Ui {
         {
             dialog.force_close();
         }
+        if let Some(dialog) = self.reaction_dialog.upgrade() {
+            dialog.force_close();
+        }
+        self.reaction_read_pending.set(!overview);
+        self.reaction_read_busy.set(false);
         self.cancel_visible_read();
         let unread = topic.as_ref().map_or(chat.unread, |topic| topic.unread);
         let read_max = topic
@@ -6450,26 +6466,19 @@ impl Ui {
             time.add_css_class("dim-label");
             let footer = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             footer.set_halign(gtk::Align::End);
-            let mut reaction_counts = BTreeMap::<(&str, Option<i64>), (i32, bool)>::new();
-            for reaction in group.iter().flat_map(|item| &item.reactions) {
-                let (count, chosen) = reaction_counts
-                    .entry((&reaction.emoji, reaction.custom))
-                    .or_default();
-                *count += reaction.count;
-                *chosen |= reaction.chosen;
-            }
-            if !reaction_counts.is_empty() {
+            if let Some(target) = self.conversation()
+                && group.iter().any(|item| !item.reactions.is_empty())
+            {
                 let reactions = gtk::FlowBox::builder()
                     .selection_mode(gtk::SelectionMode::None)
-                    .column_spacing(6)
+                    .min_children_per_line(1)
+                    .column_spacing(4)
                     .build();
-                for ((emoji, _), (count, chosen)) in reaction_counts {
-                    let text = format!("{emoji} {count}");
-                    let chip = label(&text, "reaction-chip");
-                    if chosen {
-                        chip.add_css_class("chosen");
+                for item in &group {
+                    for reaction in &item.reactions {
+                        let chip = self.reaction_chip(target, item, reaction);
+                        reactions.insert(&chip, -1);
                     }
-                    reactions.insert(&chip, -1);
                 }
                 bubble.append(&reactions);
             }
@@ -7108,9 +7117,23 @@ impl Ui {
         let click = gtk::GestureClick::new();
         click.set_button(gtk::gdk::BUTTON_SECONDARY);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        click.connect_pressed(|gesture, _, _, _| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-        });
+        click.connect_pressed(glib::clone!(
+            #[weak]
+            bubble,
+            move |gesture, _, x, y| {
+                let chip = bubble
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|widget| {
+                        std::iter::successors(Some(widget), |w| w.parent())
+                            .any(|w| w.has_css_class("reaction-people-enabled"))
+                    });
+                gesture.set_state(if chip {
+                    gtk::EventSequenceState::Denied
+                } else {
+                    gtk::EventSequenceState::Claimed
+                });
+            }
+        ));
         click.connect_released(glib::clone!(
             #[weak(rename_to = ui)]
             self,
@@ -7259,6 +7282,20 @@ impl Ui {
                             window.clipboard().set_text(&text);
                         }
                     }
+                ),
+            );
+        }
+        if let Some(target) = target
+            && self.can_show_reactors(target, message)
+        {
+            add_menu_button(
+                &menu,
+                "Кто отреагировал",
+                "system-users-symbolic",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.show_reactors(target, id, None)
                 ),
             );
         }
@@ -9412,6 +9449,7 @@ impl Ui {
                 message.reactions.retain(|item| item.count > 0);
             } else {
                 message.reactions.push(Reaction {
+                    can_list: true,
                     emoji: choice.emoji,
                     custom: choice.custom,
                     count: 1,

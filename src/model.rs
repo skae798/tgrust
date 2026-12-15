@@ -3031,10 +3031,24 @@ impl PollDraft {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Reaction {
+    pub can_list: bool,
     pub emoji: String,
     pub custom: Option<i64>,
     pub count: i32,
     pub chosen: bool,
+}
+
+pub struct ReactionAuthor {
+    pub peer: Option<i64>,
+    pub name: String,
+    pub avatar: Option<Avatar>,
+    pub choice: ReactionChoice,
+    pub date: i64,
+}
+
+pub struct ReactionPage {
+    pub authors: Vec<ReactionAuthor>,
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3213,6 +3227,7 @@ pub enum ReceivedChange {
         messages: Vec<i32>,
     },
     Reactions {
+        unread: bool,
         chat: i64,
         message: i32,
         reactions: Vec<Reaction>,

@@ -14,6 +14,7 @@ mod message_actions;
 pub(crate) mod playback_chunk;
 mod poll_voters;
 mod reaction_menu;
+mod reaction_people;
 mod reply_previews;
 mod sender_moderation;
 pub(crate) use desktop_notifications::NotificationFilter;
@@ -766,7 +767,12 @@ impl Telegram {
                     ReceivedChange::Reactions {
                         chat: chat.unwrap(),
                         message: value.msg_id,
-                        reactions: project_reactions(&raw.results),
+                        unread: raw
+                            .recent_reactions
+                            .iter()
+                            .flatten()
+                            .any(|enums::MessagePeerReaction::Reaction(item)| item.unread),
+                        reactions: project_reactions(raw),
                         minimal: raw.min,
                     }
                 }
@@ -3488,14 +3494,7 @@ impl Telegram {
             })
             .collect::<Vec<_>>();
         chosen.sort_by_key(|(order, _)| *order);
-        let selected = match choice.custom {
-            Some(document_id) => {
-                enums::Reaction::CustomEmoji(types::ReactionCustomEmoji { document_id })
-            }
-            None => enums::Reaction::Emoji(types::ReactionEmoji {
-                emoticon: choice.emoji,
-            }),
-        };
+        let selected = reaction_people::reaction_filter(choice);
         if let Some(index) = chosen
             .iter()
             .position(|(_, reaction)| *reaction == selected)
@@ -4833,11 +4832,16 @@ fn reaction_counts(message: &TelegramMessage) -> &[enums::ReactionCount] {
 }
 
 fn message_reactions(message: &TelegramMessage) -> Vec<Reaction> {
-    project_reactions(reaction_counts(message))
+    if let enums::Message::Message(raw) = &message.raw
+        && let Some(enums::MessageReactions::Reactions(data)) = &raw.reactions
+    {
+        return project_reactions(data);
+    }
+    Vec::new()
 }
 
-fn project_reactions(counts: &[enums::ReactionCount]) -> Vec<Reaction> {
-    counts
+fn project_reactions(data: &types::MessageReactions) -> Vec<Reaction> {
+    data.results
         .iter()
         .filter_map(|enums::ReactionCount::Count(reaction)| {
             let (emoji, custom) = match &reaction.reaction {
@@ -4846,6 +4850,7 @@ fn project_reactions(counts: &[enums::ReactionCount]) -> Vec<Reaction> {
                 _ => return None,
             };
             Some(Reaction {
+                can_list: data.can_see_list && !data.reactions_as_tags,
                 emoji,
                 custom,
                 count: reaction.count,

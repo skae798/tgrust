@@ -132,6 +132,7 @@ pub(super) fn apply_change(
             message,
             reactions,
             minimal,
+            ..
         } if *chat == target.chat => {
             if let Some(message) = messages.get_mut(message) {
                 message.reactions = if *minimal {
@@ -354,6 +355,20 @@ impl Ui {
         // Cache/answer-list effects are processed even when an RPC already replayed
         // these events into the selected conversation.
         for update in &batch.updates {
+            if let ReceivedChange::Reactions {
+                chat: source,
+                message,
+                unread: true,
+                ..
+            } = &update.change
+                && *source == chat
+                && self.conversation().is_some_and(|target| {
+                    target.topic.is_none() || self.messages.borrow().contains_key(message)
+                })
+            {
+                self.reaction_read_pending.set(true);
+                self.schedule_visible_read();
+            }
             if let ReceivedChange::Poll(poll) = &update.change {
                 self.apply_poll_update_at(poll.as_ref().clone(), Some(update.cursor), false, false);
             }
@@ -517,6 +532,7 @@ mod tests {
     fn minimal_reactions_preserve_the_local_choice_and_full_results_can_remove_it() {
         let mut original = message(10);
         original.reactions = vec![Reaction {
+            can_list: true,
             custom: None,
             emoji: "👍".into(),
             count: 2,
@@ -527,11 +543,13 @@ mod tests {
             chat: 1,
             message: 10,
             reactions: vec![Reaction {
+                can_list: true,
                 custom: None,
                 emoji: "👍".into(),
                 count: 3,
                 chosen: false,
             }],
+            unread: false,
             minimal: true,
         };
         assert!(apply_change(1.into(), false, true, &mut messages, &change).reconcile);
@@ -555,6 +573,7 @@ mod tests {
                 chat,
                 message,
                 reactions,
+                unread: false,
                 minimal: false,
             },
         );

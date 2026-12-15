@@ -1689,6 +1689,23 @@ pub fn history(chat: i64) -> Vec<Message> {
         post.can_delete = false;
         messages.insert(0, post);
     }
+    if chat == 1
+        && let Some(sample) = messages
+            .iter_mut()
+            .rev()
+            .find(|m| !m.ephemeral && m.album.is_none() && !m.text.is_empty())
+    {
+        sample.reactions = [("👍", 3), ("❤️", 2)]
+            .into_iter()
+            .map(|(emoji, count)| crate::model::Reaction {
+                emoji: emoji.into(),
+                custom: None,
+                count,
+                chosen: false,
+                can_list: true,
+            })
+            .collect();
+    }
     messages
 }
 
