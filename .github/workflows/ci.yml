@@ -12,7 +12,7 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-24.04
-    container: fedora:45
+    container: registry.fedoraproject.org/fedora:45
     steps:
       - name: Install system dependencies
         run: dnf install -y bubblewrap ca-certificates clang-devel cmake curl desktop-file-utils gcc gcc-c++ git gtk4-devel libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free make pkgconf-pkg-config python3 xorg-x11-server-Xvfb xorg-x11-xauth mutter dbus-daemon dbus-tools mesa-libEGL mesa-dri-drivers
@@ -54,7 +54,7 @@ jobs:
 
   bundle-checks:
     runs-on: ubuntu-24.04
-    container: fedora:45
+    container: registry.fedoraproject.org/fedora:45
     steps:
       - name: Install metadata test dependencies
         run: dnf install -y appstream ca-certificates flatpak flatpak-libs git python3 python3-gobject gdk-pixbuf2
@@ -68,7 +68,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.repository == 'skae798/tgrust' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [checks, bundle-checks]
     runs-on: ubuntu-24.04
-    container: fedora:45
+    container: registry.fedoraproject.org/fedora:45
     permissions:
       contents: write
     outputs:
@@ -129,7 +129,7 @@ jobs:
     # Flatpak's nested Bubblewrap sandbox needs namespace creation in Docker,
     # as in the upstream flatpak-github-actions setup. This job is main-only.
     container:
-      image: fedora:45
+      image: registry.fedoraproject.org/fedora:45
       options: --privileged
     permissions:
       contents: write
