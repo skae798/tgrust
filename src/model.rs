@@ -2354,6 +2354,12 @@ pub struct AudioInfo {
     pub waveform: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub written: u64,
+    pub total: Option<u64>,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct PlaybackProgress {
     pub received: u64,

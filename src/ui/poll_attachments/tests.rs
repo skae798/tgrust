@@ -195,12 +195,10 @@ fn created_poll_choices_open_and_save_their_selected_photo_and_video() {
                 });
                 let destination = area.path().join("saved-choice.webm");
                 ui.runtime
-                    .block_on(
-                        selected[index]
-                            .as_video()
-                            .unwrap()
-                            .save(destination.clone()),
-                    )
+                    .block_on(selected[index].as_video().unwrap().save(
+                        destination.clone(),
+                        tokio::sync::watch::channel(Default::default()).0,
+                    ))
                     .unwrap();
                 assert_eq!(std::fs::read(destination).unwrap(), video_bytes);
                 assert!(ui.demo_poll_media_bytes(&request).is_err());
@@ -384,7 +382,10 @@ fn created_quiz_explanation_keeps_selected_pixels_video_and_reveal_boundaries() 
                 let copy = area.path().join("saved-explanation.webm");
                 let selected = ui.demo_poll_slot_attachment(&request).unwrap().unwrap();
                 ui.runtime
-                    .block_on(selected.as_video().unwrap().save(copy.clone()))
+                    .block_on(selected.as_video().unwrap().save(
+                        copy.clone(),
+                        tokio::sync::watch::channel(Default::default()).0,
+                    ))
                     .unwrap();
                 assert_eq!(std::fs::read(copy).unwrap(), video_bytes);
                 assert!(
