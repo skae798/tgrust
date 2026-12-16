@@ -3083,11 +3083,19 @@ impl Telegram {
         Ok(uploaded)
     }
 
-    pub async fn save(&self, chat: i64, id: i32, destination: PathBuf) -> Result<()> {
+    pub async fn save(
+        &self,
+        chat: i64,
+        id: i32,
+        destination: PathBuf,
+        progress: watch::Sender<crate::model::DownloadProgress>,
+    ) -> Result<()> {
         let mut output = PendingSave::new(destination)?;
         let peer = self.peer(chat).await?;
         let mut media = self.save_attachment_media(peer, id).await?;
         let identity = attachment_id(&media);
+        let expected = media.size();
+        output.track(progress, expected);
         let mut retried = false;
         let mut download = self.client.iter_download(&media);
         loop {
@@ -3097,7 +3105,7 @@ impl Telegram {
                 Err(error) if !retried && expired_file_reference(&error) => {
                     media = self.save_attachment_media(peer, id).await?;
                     ensure!(
-                        attachment_id(&media) == identity,
+                        attachment_id(&media) == identity && media.size() == expected,
                         "Вложение в сообщении изменилось"
                     );
                     output.restart().await?;

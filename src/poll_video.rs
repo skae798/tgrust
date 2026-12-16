@@ -105,11 +105,16 @@ impl Video {
         })
     }
 
-    pub async fn save(&self, path: PathBuf) -> Result<()> {
+    pub async fn save(
+        &self,
+        path: PathBuf,
+        progress: tokio::sync::watch::Sender<crate::model::DownloadProgress>,
+    ) -> Result<()> {
         use tokio::io::AsyncReadExt;
 
         let mut source = self.upload.stream().await?;
         let mut output = crate::storage::PendingSave::new(path)?;
+        output.track(progress, Some(self.upload.size()));
         let mut buffer = vec![0; 64 * 1024];
         loop {
             let read = source.read(&mut buffer).await?;
@@ -752,9 +757,9 @@ mod tests {
             video.upload().stream().await.unwrap().read_to_end(&mut bytes).await.unwrap();
             assert_eq!(bytes, original);
             let saved = directory.path().join("chosen.webm");
-            video.save(saved.clone()).await.unwrap();
+            video.save(saved.clone(),tokio::sync::watch::channel(Default::default()).0).await.unwrap();
             assert_eq!(std::fs::read(&saved).unwrap(), original);
-            assert!(video.save(saved.clone()).await.is_err());
+            assert!(video.save(saved.clone(),tokio::sync::watch::channel(Default::default()).0).await.is_err());
             assert_eq!(std::fs::read(&saved).unwrap(), original);
             assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
             let mut playback = video.playback().await.unwrap();

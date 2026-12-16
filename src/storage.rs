@@ -541,6 +541,7 @@ pub fn attachment_name(name: &str, fallback: &str) -> String {
 }
 
 pub struct PendingSave {
+    progress: Option<tokio::sync::watch::Sender<crate::model::DownloadProgress>>,
     output: tokio::fs::File,
     temporary: tempfile::NamedTempFile,
     destination: PathBuf,
@@ -559,14 +560,30 @@ impl PendingSave {
             .tempfile_in(directory)?;
         let output = tokio::fs::File::from_std(temporary.reopen()?);
         Ok(Self {
+            progress: None,
             output,
             temporary,
             destination,
         })
     }
 
+    pub fn track(
+        &mut self,
+        progress: tokio::sync::watch::Sender<crate::model::DownloadProgress>,
+        size: Option<usize>,
+    ) {
+        progress.send_replace(crate::model::DownloadProgress {
+            written: 0,
+            total: size.map(|n| n as u64),
+        });
+        self.progress = Some(progress);
+    }
+
     pub async fn write(&mut self, bytes: &[u8]) -> Result<()> {
         self.output.write_all(bytes).await?;
+        if let Some(progress) = &self.progress {
+            progress.send_modify(|state| state.written += bytes.len() as u64);
+        }
         Ok(())
     }
 
@@ -574,6 +591,9 @@ impl PendingSave {
         self.output.flush().await?;
         self.output.set_len(0).await?;
         self.output.rewind().await?;
+        if let Some(progress) = &self.progress {
+            progress.send_modify(|state| state.written = 0);
+        }
         Ok(())
     }
 
@@ -939,3 +959,55 @@ mod tests {
 
 #[cfg(all(test, windows))]
 mod windows_tests;
+
+#[cfg(test)]
+mod download_progress_tests {
+    use super::*;
+    use crate::model::DownloadProgress;
+
+    #[tokio::test]
+    async fn download_counts_only_written_bytes_and_resets_on_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("пример.zip");
+        let (tx, rx) = tokio::sync::watch::channel(DownloadProgress::default());
+        let mut output = PendingSave::new(path.clone())?;
+        output.track(tx, Some(8));
+        output.write(b"bad!").await?;
+        assert_eq!(
+            *rx.borrow(),
+            DownloadProgress {
+                written: 4,
+                total: Some(8)
+            }
+        );
+        output.restart().await?;
+        assert_eq!(rx.borrow().written, 0);
+        output.write(b"file").await?;
+        output.write(b"data").await?;
+        assert_eq!(rx.borrow().written, 8);
+        assert!(!path.exists());
+        output.finish(Some(8)).await?;
+        assert_eq!(fs::read(&path)?, b"filedata");
+        assert!(PendingSave::new(path).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_unknown_size_download_leaves_no_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (tx, rx) = tokio::sync::watch::channel(DownloadProgress::default());
+        let mut output = PendingSave::new(dir.path().join("example.bin"))?;
+        output.track(tx, None);
+        output.write(b"part").await?;
+        assert_eq!(
+            *rx.borrow(),
+            DownloadProgress {
+                written: 4,
+                total: None
+            }
+        );
+        drop(output);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
+}

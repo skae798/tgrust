@@ -455,3 +455,148 @@ fn received_models_paint_when_a_hidden_narrow_conversation_is_reopened() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn reopening_hidden_chat_follows_last_message_after_edits() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene_with_count_at_width(
+            "io.github.skae798.tgrust.HiddenEdit",
+            0,
+            120,
+            360,
+        );
+        let state = source(&ui);
+        assert!(ui.history_at_bottom());
+        ui.split.set_show_content(false);
+        let mut edited = ui.messages.borrow()[&120].clone();
+        edited.text = "Последнее сообщение после правки. ".repeat(12);
+        publish(&state, 1, edited, false);
+        ui.refresh_received_history();
+        assert!(ui.received_render_pending.get());
+        ui.show_chat(1, None);
+        settle("edit visible", || {
+            ui.scroll.is_mapped() && ui.history_scroll.get().is_none()
+        });
+        assert!(ui.history_at_bottom(), "lost bottom after edit");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn missing_unread_target_does_not_inherit_previous_scroll() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene("io.github.skae798.tgrust.MissingUnread", 0);
+        ui.show_chat(2, None);
+        settle("other chat", || ui.history_scroll.get().is_none());
+        ui.history_cache.borrow_mut().remove(1);
+        // A dialog snapshot may still count a message deleted before the page arrives.
+        {
+            let mut chats = ui.chats.borrow_mut();
+            let chat = chats.iter_mut().find(|c| c.id == 1).unwrap();
+            chat.unread = 1;
+            chat.read_inbox_max_id = 240;
+            chat.last_message_id = 241;
+        }
+        ui.show_chat(1, None);
+        settle("stale unread", || {
+            ui.history_scroll.get().is_none() && !ui.history_refresh.get()
+        });
+        assert!(ui.history_at_bottom(), "unread message no longer exists");
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn hidden_chat_returns_to_first_incoming_after_multiple_updates() {
+    check_hidden_batch(false);
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn hidden_chat_keeps_first_incoming_when_cached_via_another_chat() {
+    check_hidden_batch(true);
+}
+
+fn check_hidden_batch(via_cache: bool) {
+    gtk::test_synced(move || {
+        let (window, ui) = super::history_tests::scene_with_count_at_width(
+            "io.github.skae798.tgrust.HiddenBatch",
+            0,
+            120,
+            360,
+        );
+        let state = source(&ui);
+        ui.split.set_show_content(false);
+        let mut message = ui.messages.borrow()[&120].clone();
+        message.outgoing = false;
+        for id in 121..=133 {
+            message.id = id;
+            message.text = format!("Новое сообщение {id}");
+            ui.demo_messages
+                .borrow_mut()
+                .get_mut(&1)
+                .unwrap()
+                .push(message.clone());
+            publish(&state, 1, message.clone(), true);
+            ui.refresh_received_history();
+        }
+        if via_cache {
+            ui.show_chat(2, None);
+            settle("cache previous chat", || ui.history_scroll.get().is_none());
+        }
+        ui.show_chat(1, None);
+        settle("new messages", || {
+            ui.scroll.is_mapped() && ui.history_scroll.get().is_none()
+        });
+        let row = ui
+            .message_bubble(121)
+            .unwrap()
+            .compute_bounds(&ui.history)
+            .unwrap();
+        let offset = f64::from(row.y()) - ui.scroll.vadjustment().value();
+        assert!(
+            (offset - 40.0).abs() <= 1.0,
+            "first incoming offset {offset}"
+        );
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn hidden_chat_keeps_reading_offset_after_incoming() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene_with_count_at_width(
+            "io.github.skae798.tgrust.HiddenReading",
+            0,
+            120,
+            360,
+        );
+        let state = source(&ui);
+        let adjustment = ui.scroll.vadjustment();
+        adjustment.set_value(adjustment.upper() * 0.55);
+        let HistoryScroll::Message { id, offset } = ui.history_position() else {
+            panic!("no visible row")
+        };
+        ui.split.set_show_content(false);
+        let mut message = ui.messages.borrow()[&120].clone();
+        message.id = 121;
+        message.outgoing = false;
+        publish(&state, 1, message, true);
+        ui.refresh_received_history();
+        ui.show_chat(1, None);
+        settle("restored reader", || {
+            ui.scroll.is_mapped() && ui.history_scroll.get().is_none()
+        });
+        let row = ui
+            .message_bubble(id)
+            .unwrap()
+            .compute_bounds(&ui.history)
+            .unwrap();
+        assert!((f64::from(row.y()) - adjustment.value() - offset).abs() <= 1.0);
+        window.close();
+    });
+}

@@ -9,6 +9,7 @@ mod bot_password;
 mod bot_tests;
 #[cfg(test)]
 mod collage_tests;
+mod download;
 #[cfg(test)]
 mod history_queue_tests;
 mod history_read;
@@ -294,6 +295,8 @@ struct Ui {
     sending: Cell<bool>,
     send_attempts: RefCell<send_attempts::Attempts>,
     downloading: Cell<bool>,
+    download_bar: gtk::Box,
+    download: RefCell<Option<Rc<download::Transfer>>>,
     saved_documents: RefCell<HashMap<(i64, i32), (String, std::path::PathBuf)>>,
     messages: RefCell<BTreeMap<i32, Message>>,
     revealed_spoilers: RefCell<HashMap<i32, FormattedText>>,
@@ -309,6 +312,7 @@ struct Ui {
     history_metadata_revision: Cell<HistoryRevision>,
     received_gap: Cell<bool>,
     received_render_pending: Cell<bool>,
+    rendered_through: Cell<i32>,
     #[cfg(test)]
     received_source: RefCell<Option<live_history::TestSource>>,
     demo_messages: RefCell<HashMap<i64, Vec<Message>>>,
@@ -872,6 +876,9 @@ fn build_window_sized(
         .visible(false)
         .build();
     conversation.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let download_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    download_bar.set_visible(false);
+    conversation.append(&download_bar);
     let panel = player::Panel::new(demo);
     conversation.append(&panel.root);
     conversation.append(&reply_bar);
@@ -1086,6 +1093,8 @@ fn build_window_sized(
         sending: Cell::new(false),
         send_attempts: RefCell::new(send_attempts::Attempts::default()),
         downloading: Cell::new(false),
+        download_bar,
+        download: RefCell::default(),
         saved_documents: RefCell::default(),
         messages: RefCell::new(BTreeMap::new()),
         revealed_spoilers: RefCell::new(HashMap::new()),
@@ -1101,6 +1110,7 @@ fn build_window_sized(
         history_metadata_revision: Cell::new(HistoryRevision::default()),
         received_gap: Cell::new(false),
         received_render_pending: Cell::new(false),
+        rendered_through: Cell::new(0),
         #[cfg(test)]
         received_source: RefCell::new(None),
         demo_messages: RefCell::new(HashMap::new()),
@@ -5028,6 +5038,26 @@ impl Ui {
         self.display_conversation(chat, topic, anchor, true);
     }
 
+    // In collapsed mode the sidebar can hide a live chat. Its model keeps
+    // advancing while the widgets still represent the last visible page.
+    fn deferred_unread(&self, target: Conversation) -> Option<(i32, i32)> {
+        if !self.received_render_pending.get() || !self.follow_live_history() {
+            return None;
+        }
+        let boundary = self
+            .rendered_through
+            .get()
+            .max(self.known_read_cursor(target));
+        self.messages
+            .borrow()
+            .range((
+                std::ops::Bound::Excluded(boundary),
+                std::ops::Bound::Unbounded,
+            ))
+            .find(|(_, message)| !message.outgoing)
+            .map(|(&id, _)| (boundary, id))
+    }
+
     fn display_conversation(
         self: &Rc<Self>,
         chat: Chat,
@@ -5121,8 +5151,12 @@ impl Ui {
                 if reveal {
                     self.reaction_read_pending.set(true);
                 }
-                if self.received_render_pending.replace(false) {
-                    self.render_history(false);
+                if self.received_render_pending.get() {
+                    if let Some((boundary, _)) = self.deferred_unread(target) {
+                        self.unread_boundary.set(Some(boundary));
+                        self.unread_position_pending.set(true);
+                    }
+                    self.render_history(self.follow_live_history());
                 }
                 self.focus_composer();
             }
@@ -5161,6 +5195,10 @@ impl Ui {
                     received_gap: self.received_gap.get(),
                     needs_reconcile: self.history_refreshed.get().is_none(),
                 };
+                if let Some((boundary, id)) = self.deferred_unread(previous) {
+                    view.unread_boundary = Some(boundary);
+                    view.position = HistoryScroll::Message { id, offset: 40.0 };
+                }
                 let mut messages = self.messages.take();
                 view.limit_newer(&mut messages);
                 self.history_cache.borrow_mut().store(
@@ -6503,7 +6541,21 @@ impl Ui {
             place(bubble.upcast_ref());
         }
         self.refresh_audio_order();
-        self.unread_position_pending.set(false);
+        self.rendered_through
+            .set(messages.last_key_value().map_or(0, |(&id, _)| id));
+        self.received_render_pending.set(false);
+        // The dialog unread count may predate a deletion. Never inherit the
+        // previous chat's adjustment when this page has no matching row.
+        if self.unread_position_pending.replace(false) {
+            self.navigate_history(
+                if self.has_newer.get() {
+                    HistoryScroll::Value(0.0)
+                } else {
+                    HistoryScroll::Bottom
+                },
+                false,
+            );
+        }
         self.latest
             .set_visible(self.has_newer.get() || self.search_anchor.get().is_some());
         for row in retained.into_values() {
@@ -9536,12 +9588,14 @@ impl Ui {
             hook(request, &name);
             return;
         }
-        let toasts = window
+        let viewer = window
             .downcast_ref::<adw::Window>()
             .and_then(|window| window.content().and_downcast::<adw::ToastOverlay>())
-            .unwrap_or_else(|| self.toasts.clone());
+            .and_then(|overlay| overlay.child().and_downcast::<adw::ToolbarView>());
         if self.downloading.replace(true) {
-            toasts.add_toast(adw::Toast::new("Дождитесь текущей загрузки"));
+            if let Some(transfer) = self.download.borrow().as_ref() {
+                transfer.show_in(viewer.as_ref());
+            }
             return;
         }
         let dialog = gtk::FileDialog::builder()
@@ -9558,7 +9612,7 @@ impl Ui {
             };
             let Some(path) = target.path() else {
                 ui.downloading.set(false);
-                toasts.add_toast(adw::Toast::new("Выберите локальный каталог"));
+                ui.toast("Выберите локальный каталог");
                 return;
             };
             let client = ui.client.borrow().clone();
@@ -9612,17 +9666,8 @@ impl Ui {
                     }
                 })
                 .flatten();
-            let progress = adw::Toast::new("Загрузка вложения…");
-            progress.set_timeout(0);
-            progress.set_button_label(Some("Отменить"));
-            let (cancel, cancelled) = tokio::sync::oneshot::channel();
-            let cancel = RefCell::new(Some(cancel));
-            progress.connect_button_clicked(move |_| {
-                if let Some(tx) = cancel.take() {
-                    let _ = tx.send(());
-                }
-            });
-            toasts.add_toast(progress.clone());
+            let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or(&name);
+            let (progress, cancelled) = ui.begin_download(filename, viewer.as_ref());
             let document = (poll_media.is_none()
                 && ui.selection.get() == Some(chat)
                 && ui.messages.borrow().get(&id).is_some_and(|m| {
@@ -9632,15 +9677,16 @@ impl Ui {
             let save = async move {
                 if let Some(client) = client {
                     if let Some(request) = poll_media {
-                        client.save_poll_media(&request, path).await
+                        client.save_poll_media(&request, path, progress).await
                     } else {
-                        client.save(chat, id, path).await
+                        client.save(chat, id, path, progress).await
                     }
                 } else if let Some(video) = selected_video {
-                    video.save(path).await
+                    video.save(path, progress).await
                 } else {
                     let bytes = fixture.context("Демонстрационное вложение недоступно")?;
                     let mut output = PendingSave::new(path)?;
+                    output.track(progress, Some(bytes.len()));
                     output.write(&bytes).await?;
                     output.finish(Some(bytes.len())).await
                 }
@@ -9653,30 +9699,22 @@ impl Ui {
                     }
                 },
                 move |ui, result| {
-                    progress.dismiss();
-                    ui.downloading.set(false);
-                    let message = match result {
-                        Ok(false) => "Загрузка отменена".into(),
-                        Ok(true) => {
-                            if let Some(path) = document.filter(|p| safe_document(p)) {
-                                if ui.selection.get() == Some(chat)
-                                    && let Some(bubble) = ui.message_bubble(id)
-                                    && let Some(button) =
-                                        named_child(&bubble, &format!("attachment-{id}"))
-                                            .and_downcast::<gtk::Button>()
-                                    && button.has_css_class("document-card")
-                                {
-                                    set_document_action(&button, &name, true);
-                                }
-                                ui.saved_documents
-                                    .borrow_mut()
-                                    .insert((chat, id), (name, path));
-                            }
-                            "Вложение сохранено".into()
+                    if matches!(result, Ok(true))
+                        && let Some(path) = document.filter(|p| safe_document(p))
+                    {
+                        if ui.selection.get() == Some(chat)
+                            && let Some(bubble) = ui.message_bubble(id)
+                            && let Some(button) = named_child(&bubble, &format!("attachment-{id}"))
+                                .and_downcast::<gtk::Button>()
+                            && button.has_css_class("document-card")
+                        {
+                            set_document_action(&button, &name, true);
                         }
-                        Err(error) => format!("Не удалось сохранить вложение. {error}"),
-                    };
-                    toasts.add_toast(adw::Toast::new(&message));
+                        ui.saved_documents
+                            .borrow_mut()
+                            .insert((chat, id), (name, path));
+                    }
+                    ui.finish_download(result);
                 },
             );
         });
@@ -10754,7 +10792,12 @@ mod tests {
             let selected = ui.demo_poll_attachment(6, id).unwrap();
             let selected = selected.as_video().unwrap();
             let saved = directory.path().join("saved.webm");
-            ui.runtime.block_on(selected.save(saved.clone())).unwrap();
+            ui.runtime
+                .block_on(selected.save(
+                    saved.clone(),
+                    tokio::sync::watch::channel(Default::default()).0,
+                ))
+                .unwrap();
             assert_eq!(std::fs::read(saved).unwrap(), original);
             ui.apply_deletion(6, id);
             assert!(ui.demo_poll_attachment(6, id).is_none());

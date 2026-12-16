@@ -158,11 +158,13 @@ impl Telegram {
         &self,
         request: &PollMediaRequest,
         destination: std::path::PathBuf,
+        progress: tokio::sync::watch::Sender<crate::model::DownloadProgress>,
     ) -> Result<()> {
         let mut output = super::PendingSave::new(destination)?;
         let peer = self.peer(request.target.chat).await?;
         let mut media = self.poll_attachment(peer, request, false).await?;
         let expected = media.size();
+        output.track(progress, expected);
         let mut retried = false;
         let mut download = self.client.iter_download(&media);
         loop {
