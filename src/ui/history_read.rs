@@ -91,7 +91,7 @@ impl Ui {
         })
     }
 
-    fn known_read_cursor(&self, target: Conversation) -> i32 {
+    pub(super) fn known_read_cursor(&self, target: Conversation) -> i32 {
         if let Some(topic) = target.topic {
             self.selected_topic
                 .borrow()

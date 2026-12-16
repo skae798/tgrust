@@ -312,6 +312,7 @@ struct Ui {
     history_metadata_revision: Cell<HistoryRevision>,
     received_gap: Cell<bool>,
     received_render_pending: Cell<bool>,
+    rendered_through: Cell<i32>,
     #[cfg(test)]
     received_source: RefCell<Option<live_history::TestSource>>,
     demo_messages: RefCell<HashMap<i64, Vec<Message>>>,
@@ -1109,6 +1110,7 @@ fn build_window_sized(
         history_metadata_revision: Cell::new(HistoryRevision::default()),
         received_gap: Cell::new(false),
         received_render_pending: Cell::new(false),
+        rendered_through: Cell::new(0),
         #[cfg(test)]
         received_source: RefCell::new(None),
         demo_messages: RefCell::new(HashMap::new()),
@@ -5036,6 +5038,26 @@ impl Ui {
         self.display_conversation(chat, topic, anchor, true);
     }
 
+    // In collapsed mode the sidebar can hide a live chat. Its model keeps
+    // advancing while the widgets still represent the last visible page.
+    fn deferred_unread(&self, target: Conversation) -> Option<(i32, i32)> {
+        if !self.received_render_pending.get() || !self.follow_live_history() {
+            return None;
+        }
+        let boundary = self
+            .rendered_through
+            .get()
+            .max(self.known_read_cursor(target));
+        self.messages
+            .borrow()
+            .range((
+                std::ops::Bound::Excluded(boundary),
+                std::ops::Bound::Unbounded,
+            ))
+            .find(|(_, message)| !message.outgoing)
+            .map(|(&id, _)| (boundary, id))
+    }
+
     fn display_conversation(
         self: &Rc<Self>,
         chat: Chat,
@@ -5129,8 +5151,12 @@ impl Ui {
                 if reveal {
                     self.reaction_read_pending.set(true);
                 }
-                if self.received_render_pending.replace(false) {
-                    self.render_history(false);
+                if self.received_render_pending.get() {
+                    if let Some((boundary, _)) = self.deferred_unread(target) {
+                        self.unread_boundary.set(Some(boundary));
+                        self.unread_position_pending.set(true);
+                    }
+                    self.render_history(self.follow_live_history());
                 }
                 self.focus_composer();
             }
@@ -5169,6 +5195,10 @@ impl Ui {
                     received_gap: self.received_gap.get(),
                     needs_reconcile: self.history_refreshed.get().is_none(),
                 };
+                if let Some((boundary, id)) = self.deferred_unread(previous) {
+                    view.unread_boundary = Some(boundary);
+                    view.position = HistoryScroll::Message { id, offset: 40.0 };
+                }
                 let mut messages = self.messages.take();
                 view.limit_newer(&mut messages);
                 self.history_cache.borrow_mut().store(
@@ -6511,7 +6541,21 @@ impl Ui {
             place(bubble.upcast_ref());
         }
         self.refresh_audio_order();
-        self.unread_position_pending.set(false);
+        self.rendered_through
+            .set(messages.last_key_value().map_or(0, |(&id, _)| id));
+        self.received_render_pending.set(false);
+        // The dialog unread count may predate a deletion. Never inherit the
+        // previous chat's adjustment when this page has no matching row.
+        if self.unread_position_pending.replace(false) {
+            self.navigate_history(
+                if self.has_newer.get() {
+                    HistoryScroll::Value(0.0)
+                } else {
+                    HistoryScroll::Bottom
+                },
+                false,
+            );
+        }
         self.latest
             .set_visible(self.has_newer.get() || self.search_anchor.get().is_some());
         for row in retained.into_values() {
