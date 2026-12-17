@@ -332,22 +332,67 @@ impl Ui {
         self.begin_audio(context, None, origin, title);
     }
 
+    pub(super) fn music_eligible(&self, m: &Message) -> bool {
+        m.playback == Some(PlayableMedia::Audio)
+            && !m.ephemeral
+            && self.media_visible(m)
+            && m.audio.is_some()
+    }
+
+    pub(super) fn album_song_ids(&self, message: &Message, album: i64) -> Vec<i32> {
+        self.messages
+            .borrow()
+            .values()
+            .filter(|m| {
+                m.album == Some(album) && m.topic == message.topic && self.music_eligible(m)
+            })
+            .map(|m| m.id)
+            .collect()
+    }
+
+    pub(super) fn add_album_music(self: &Rc<Self>, chat: i64, id: i32, album: i64) {
+        let ids = {
+            let messages = self.messages.borrow();
+            let Some(message) = messages.get(&id).filter(|m| m.album == Some(album)) else {
+                return;
+            };
+            self.album_song_ids(message, album)
+        };
+        self.prepare_music(chat, ids, Some(album));
+    }
+
     pub(super) fn add_music(self: &Rc<Self>, chat: i64, id: i32) {
-        if self.music.busy.get() {
+        self.prepare_music(chat, vec![id], None);
+    }
+
+    fn prepare_music(self: &Rc<Self>, chat: i64, ids: Vec<i32>, album: Option<i64>) {
+        if self.selection.get() != Some(chat) || self.music.busy.get() {
+            return;
+        }
+        let count = ids.len();
+        if count == 0 || count > MAX_ALBUM_ITEMS {
+            self.toast("Проверьте состав альбома");
             return;
         }
         if self.is_demo.get() {
-            self.confirm_music(
-                MusicTrack {
-                    id: 1,
-                    title: "Пробный тон".into(),
-                    artist: "Демозапись".into(),
-                    duration: 8,
-                    access_hash: 0,
-                    file_reference: vec![],
-                },
-                false,
-            );
+            let messages = self.messages.borrow();
+            let tracks = ids
+                .iter()
+                .filter_map(|id| {
+                    let m = messages.get(id).filter(|m| self.music_eligible(m))?;
+                    let audio = m.audio.as_ref()?;
+                    Some(MusicTrack {
+                        id: i64::from(*id),
+                        title: audio.title.clone().unwrap_or_else(|| "Аудио".into()),
+                        artist: audio.performer.clone().unwrap_or_default(),
+                        duration: audio.duration.unwrap_or_default(),
+                        access_hash: 0,
+                        file_reference: vec![],
+                    })
+                })
+                .collect();
+            drop(messages);
+            self.confirm_tracks(tracks, count);
             return;
         }
         let Some(client) = self.client.borrow().clone() else {
@@ -356,18 +401,119 @@ impl Ui {
         let generation = self.generation.get();
         self.music.busy(true);
         self.job(
-            async move { client.message_track(chat, id).await },
+            async move { client.message_tracks(chat, &ids, album).await },
             move |ui, result| {
                 ui.music.busy(false);
                 if ui.generation.get() != generation || ui.selection.get() != Some(chat) {
                     return;
                 }
                 match result {
-                    Ok(track) => ui.confirm_music(track, false),
+                    Ok(tracks) => ui.confirm_tracks(tracks, count),
                     Err(e) => ui.music_error(&e.to_string()),
                 }
             },
         );
+    }
+
+    fn confirm_tracks(self: &Rc<Self>, mut tracks: Vec<MusicTrack>, count: usize) {
+        let mut seen = HashSet::new();
+        tracks.retain(|t| seen.insert(t.id));
+        if tracks.is_empty() {
+            self.music_error("Нет доступных треков для добавления в профиль");
+            return;
+        }
+        if count == 1 {
+            self.confirm_music(tracks.remove(0), false);
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let mut body = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("{}. {}", i + 1, t.display_name()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if tracks.len() != count {
+            body.push_str(&format!(
+                "\n\nПропущено повторов или недоступных записей · {}",
+                count - tracks.len()
+            ));
+        }
+        body.push_str("\n\nТреки появятся в начале плейлиста в порядке сообщения. Уже добавленные переместятся без дубликатов. Видимость зависит от настроек приватности Telegram.");
+        let dialog = adw::AlertDialog::new(Some("Добавить треки в профиль?"), Some(&body));
+        dialog.add_responses(&[("cancel", "Отмена"), ("apply", "Добавить")]);
+        dialog.set_close_response("cancel");
+        dialog.set_default_response(Some("cancel"));
+        dialog.connect_response(
+            Some("apply"),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |_, _| ui.commit_album(tracks.clone())
+            ),
+        );
+        dialog.present(Some(&window));
+    }
+
+    fn commit_album(self: &Rc<Self>, tracks: Vec<MusicTrack>) {
+        if self.music.busy.get() {
+            return;
+        }
+        if self.is_demo.get() {
+            self.finish_album(tracks, None);
+            return;
+        }
+        let Some(client) = self.client.borrow().clone() else {
+            return;
+        };
+        self.music.busy(true);
+        self.job(
+            async move {
+                // saveMusic is one operation per document. Chain each confirmed
+                // song to its predecessor and stop on failure, without replaying writes.
+                for (i, track) in tracks.iter().enumerate() {
+                    let after = i.checked_sub(1).map(|j| &tracks[j]);
+                    if let Err(e) = client.edit_music(track, false, after).await {
+                        let error = format!(
+                            "Подтверждено {} из {}. Не удалось добавить «{}». {e}",
+                            i,
+                            tracks.len(),
+                            track.title
+                        );
+                        return Ok((tracks.into_iter().take(i).collect(), Some(error)));
+                    }
+                }
+                Ok((tracks, None))
+            },
+            |ui, result| {
+                ui.music.busy(false);
+                match result {
+                    Ok((saved, error)) => ui.finish_album(saved, error),
+                    Err(e) => {
+                        ui.music_error(&e.to_string());
+                        ui.refresh_music();
+                    }
+                }
+            },
+        );
+    }
+
+    fn finish_album(self: &Rc<Self>, mut tracks: Vec<MusicTrack>, error: Option<String>) {
+        let count = tracks.len();
+        let mut songs = self.music.songs.borrow_mut();
+        songs.retain(|old| !tracks.iter().any(|t| t.id == old.id));
+        tracks.append(&mut songs);
+        *songs = tracks;
+        drop(songs);
+        self.sync_music();
+        if let Some(error) = error {
+            self.toast(&error)
+        } else {
+            self.toast(&format!("Добавлено треков в профиль · {count}"))
+        }
+        self.refresh_music();
     }
 
     fn confirm_music(self: &Rc<Self>, track: MusicTrack, remove: bool) {
@@ -492,6 +638,82 @@ mod tests {
         });
         settle(|| ready.get());
         snapshot(window, name);
+    }
+
+    #[test]
+    #[ignore = "requires isolated GTK"]
+    fn album_music_from_middle_track_confirms_once_and_preserves_order() {
+        gtk::test_synced(|| {
+            use crate::ui::menu_tests::find_button;
+            let (window, ui, _) = scene_at_width("io.github.skae798.tgrust.AlbumMusic", 360);
+            gtk::Settings::default()
+                .unwrap()
+                .set_gtk_enable_animations(false);
+            gtk::prelude::ActionGroupExt::activate_action(
+                &window.application().unwrap(),
+                "pult",
+                None,
+            );
+            ui.show_chat(2, None);
+            settle(|| {
+                ui.audio_cards.borrow().contains_key(&5) && ui.history_scroll.get().is_none()
+            });
+            let ids = || {
+                ui.music
+                    .songs
+                    .borrow()
+                    .iter()
+                    .map(|t| t.id)
+                    .collect::<Vec<_>>()
+            };
+            let old = ids();
+            let open = |id| {
+                let message = ui.messages.borrow()[&id].clone();
+                let menu = ui.message_menu_content(2, &message, None).unwrap();
+                assert!(find_button(&menu, "Добавить в музыку профиля").is_some());
+                find_button(&menu, "Добавить все треки в профиль")
+                    .unwrap()
+                    .emit_clicked();
+                settle(|| window.visible_dialog().is_some());
+                window
+                    .visible_dialog()
+                    .unwrap()
+                    .downcast::<adw::AlertDialog>()
+                    .unwrap()
+            };
+            let dialog = open(4);
+            assert!(dialog.body().contains("Ночной экспресс"));
+            capture(&window, "album-confirm");
+            dialog.close();
+            settle(|| window.visible_dialog().is_none());
+            assert_eq!(ids(), old);
+            for id in [3, 5] {
+                let dialog = open(id);
+                find_button(&dialog, "Добавить").unwrap().emit_clicked();
+                settle(|| window.visible_dialog().is_none());
+                assert_eq!(ids(), [vec![3, 4, 5], old.clone()].concat());
+            }
+            let mut second = ui.music.find(4).unwrap();
+            second.id = 77;
+            ui.confirm_tracks(vec![second.clone(), second.clone()], 3);
+            let dialog = window
+                .visible_dialog()
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap();
+            assert_eq!(dialog.body().matches("Ночной экспресс").count(), 1);
+            assert!(dialog.body().contains("Пропущено"));
+            dialog.close();
+            settle(|| window.visible_dialog().is_none());
+            ui.finish_album(vec![second], Some("Демонстрация частичной ошибки".into()));
+            assert_eq!(ids(), [vec![77, 3, 4, 5], old].concat());
+            ui.messages.borrow_mut().get_mut(&5).unwrap().ephemeral = true;
+            ui.messages.borrow_mut().get_mut(&4).unwrap().playback = Some(PlayableMedia::Voice);
+            let message = ui.messages.borrow()[&3].clone();
+            let menu = ui.message_menu_content(2, &message, None).unwrap();
+            assert!(find_button(&menu, "Добавить все треки в профиль").is_none());
+            window.close();
+        });
     }
 
     #[test]

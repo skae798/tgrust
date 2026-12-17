@@ -7470,11 +7470,7 @@ impl Ui {
                 ),
             );
         }
-        if message.playback == Some(PlayableMedia::Audio)
-            && !message.ephemeral
-            && self.media_visible(message)
-            && message.audio.is_some()
-        {
+        if self.music_eligible(message) {
             add_menu_button(
                 &menu,
                 "Добавить в музыку профиля",
@@ -7483,6 +7479,20 @@ impl Ui {
                     #[weak(rename_to=ui)]
                     self,
                     move || ui.add_music(chat, id)
+                ),
+            );
+        }
+        if let Some(album) = message.album
+            && self.album_song_ids(message, album).len() > 1
+        {
+            add_menu_button(
+                &menu,
+                "Добавить все треки в профиль",
+                "list-add-symbolic",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.add_album_music(chat, id, album)
                 ),
             );
         }
@@ -9680,7 +9690,9 @@ impl Ui {
                     }
                     match (chat, id) {
                         (1, 83) => Some(demo::FILE_CONTENT.as_bytes().to_vec()),
-                        (5, 1) => Some(include_bytes!("../data/demo-audio.wav").to_vec()),
+                        (5, 1) | (2, 3..=5) => {
+                            Some(include_bytes!("../data/demo-audio.wav").to_vec())
+                        }
                         (5, 2) => Some(include_bytes!("../data/demo-video.webm").to_vec()),
                         (5, 3) => Some(include_bytes!("../data/demo-voice.ogg").to_vec()),
                         (1, 84) | (3, 1) | (6, 2) | (6, demo::SAMPLE_QUIZ_ID) => Some(

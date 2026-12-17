@@ -101,19 +101,27 @@ impl Telegram {
         Ok(tracks)
     }
 
-    pub async fn message_track(&self, chat: i64, id: i32) -> Result<MusicTrack> {
-        let peer = self.peer(chat).await?;
-        let message = self
-            .message_by_id(peer, id)
-            .await?
-            .context("Сообщение недоступно")?;
+    pub async fn message_tracks(
+        &self,
+        chat: i64,
+        ids: &[i32],
+        album: Option<i64>,
+    ) -> Result<Vec<MusicTrack>> {
         ensure!(
-            matches!(&message.raw,enums::Message::Message(m) if !m.noforwards),
-            "Сохранение в профиль запрещено"
+            (1..=MAX_ALBUM_ITEMS).contains(&ids.len()) && (ids.len() == 1 || album.is_some()),
+            "Некорректный альбом"
         );
-        attachment(&message)
-            .and_then(|(m, _)| track(m))
-            .context("Эту запись нельзя добавить в музыку профиля")
+        let peer = self.peer(chat).await?;
+        let messages = self.client.get_messages_by_id(peer, ids).await?;
+        Ok(messages
+            .into_iter()
+            .flatten()
+            .filter(|message| {
+                album.is_none_or(|group| message.grouped_id() == Some(group))
+                    && matches!(&message.raw,enums::Message::Message(m) if !m.noforwards)
+            })
+            .filter_map(|message| attachment(&message).and_then(|(m, _)| track(m)))
+            .collect())
     }
 
     pub async fn edit_music(

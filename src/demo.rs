@@ -35,8 +35,10 @@ const PUBLIC_POLL_ID: i32 = 73;
 pub const SLOW_MODE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn has_sample_attachment(chat: i64, message: i32) -> bool {
-    matches!((chat, message), (1, 83 | 84) | (3, 1) | (5, 1..=3))
-        || (chat == 6 && matches!(message, 2 | SAMPLE_QUIZ_ID))
+    matches!(
+        (chat, message),
+        (1, 83 | 84) | (3, 1) | (5, 1..=3) | (2, 3..=5)
+    ) || (chat == 6 && matches!(message, 2 | SAMPLE_QUIZ_ID))
 }
 
 pub fn chats() -> Vec<Chat> {
@@ -1486,6 +1488,28 @@ pub fn history(chat: i64) -> Vec<Message> {
             bot_markup: None,
         })
         .collect();
+    if chat == 2 {
+        let template = messages[1].clone();
+        for (index, title) in ["Начало пути", "Ночной экспресс", "На рассвете"]
+            .into_iter()
+            .enumerate()
+        {
+            messages.push(Message {
+                id: index as i32 + 3,
+                album: Some(205),
+                text: String::new(),
+                attachment: Some(format!("{title}.wav")),
+                playback: Some(PlayableMedia::Audio),
+                audio: Some(AudioInfo {
+                    title: Some(title.into()),
+                    performer: Some("Демозапись".into()),
+                    duration: Some(8),
+                    ..Default::default()
+                }),
+                ..template.clone()
+            });
+        }
+    }
     if chat == 7 {
         use crate::model::{BotButton, BotButtonAction, BotButtonStyle, BotMarkup};
         let button = |text: &str, action| BotButton {
