@@ -461,59 +461,56 @@ impl Ui {
         if self.music.busy.get() {
             return;
         }
+        let count = tracks.len();
         if self.is_demo.get() {
-            self.finish_album(tracks, None);
+            let mut profile = self.music.songs.borrow().clone();
+            for track in tracks.into_iter().rev() {
+                profile.retain(|t| t.id != track.id);
+                profile.insert(0, track);
+            }
+            self.finish_album(profile, count, None);
             return;
         }
         let Some(client) = self.client.borrow().clone() else {
             return;
         };
         self.music.busy(true);
+        self.toast(&format!("Добавляю треки в профиль · {count}"));
         self.job(
-            async move {
-                // saveMusic is one operation per document. Chain each confirmed
-                // song to its predecessor and stop on failure, without replaying writes.
-                for (i, track) in tracks.iter().enumerate() {
-                    let after = i.checked_sub(1).map(|j| &tracks[j]);
-                    if let Err(e) = client.edit_music(track, false, after).await {
-                        let error = format!(
-                            "Подтверждено {} из {}. Не удалось добавить «{}». {e}",
-                            i,
-                            tracks.len(),
-                            track.title
-                        );
-                        return Ok((tracks.into_iter().take(i).collect(), Some(error)));
-                    }
-                }
-                Ok((tracks, None))
-            },
-            |ui, result| {
+            async move { client.save_music_album(&tracks).await },
+            move |ui, result| {
                 ui.music.busy(false);
                 match result {
-                    Ok((saved, error)) => ui.finish_album(saved, error),
-                    Err(e) => {
-                        ui.music_error(&e.to_string());
-                        ui.refresh_music();
-                    }
+                    Ok((profile, warning)) => ui.finish_album(profile, count, warning),
+                    Err(e) => ui.album_warning(&e.to_string()),
                 }
             },
         );
     }
 
-    fn finish_album(self: &Rc<Self>, mut tracks: Vec<MusicTrack>, error: Option<String>) {
-        let count = tracks.len();
-        let mut songs = self.music.songs.borrow_mut();
-        songs.retain(|old| !tracks.iter().any(|t| t.id == old.id));
-        tracks.append(&mut songs);
-        *songs = tracks;
-        drop(songs);
+    fn album_warning(&self, message: &str) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let dialog = adw::AlertDialog::new(Some("Проверьте музыку профиля"), Some(message));
+        dialog.add_response("ok", "Закрыть");
+        dialog.set_close_response("ok");
+        dialog.present(Some(&window));
+    }
+
+    fn finish_album(
+        self: &Rc<Self>,
+        profile: Vec<MusicTrack>,
+        count: usize,
+        warning: Option<String>,
+    ) {
+        self.music.songs.replace(profile);
         self.sync_music();
-        if let Some(error) = error {
-            self.toast(&error)
+        if let Some(warning) = warning {
+            self.album_warning(&warning)
         } else {
-            self.toast(&format!("Добавлено треков в профиль · {count}"))
+            self.toast(&format!("В профиле все треки · {count}"))
         }
-        self.refresh_music();
     }
 
     fn confirm_music(self: &Rc<Self>, track: MusicTrack, remove: bool) {
@@ -705,7 +702,17 @@ mod tests {
             assert!(dialog.body().contains("Пропущено"));
             dialog.close();
             settle(|| window.visible_dialog().is_none());
-            ui.finish_album(vec![second], Some("Демонстрация частичной ошибки".into()));
+            let mut profile = ui.music.songs.borrow().clone();
+            profile.insert(0, second);
+            ui.finish_album(profile, 3, Some("Демонстрация частичной ошибки".into()));
+            let warning = window
+                .visible_dialog()
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap();
+            assert!(warning.body().contains("частичной ошибки"));
+            warning.close();
+            settle(|| window.visible_dialog().is_none());
             assert_eq!(ids(), [vec![77, 3, 4, 5], old].concat());
             ui.messages.borrow_mut().get_mut(&5).unwrap().ephemeral = true;
             ui.messages.borrow_mut().get_mut(&4).unwrap().playback = Some(PlayableMedia::Voice);

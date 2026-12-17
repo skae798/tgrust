@@ -67,7 +67,91 @@ fn track(media: Media) -> Option<MusicTrack> {
     })
 }
 
+// saveMusic prepends a new song. after_id is for moving a song that
+// already belongs to the profile. A batch must not depend on a previous
+// document being visible on the server yet.
+async fn send_album<F: std::future::Future<Output = Result<bool, InvocationError>>>(
+    tracks: &[MusicTrack],
+    mut send: impl FnMut(account::SaveMusic) -> F,
+) -> Option<String> {
+    let mut reason = None;
+    for song in tracks.iter().rev() {
+        let request = account::SaveMusic {
+            unsave: false,
+            id: input(song),
+            after_id: None,
+        };
+        match send(request).await {
+            Ok(true) => {}
+            Ok(false) => {
+                reason = Some("Telegram не подтвердил добавление записи".into());
+            }
+            Err(e)
+                if e.is("DOCUMENT_INVALID")
+                    || e.is("FILE_REFERENCE_*")
+                    || e.is("FILE_ID_INVALID") =>
+            {
+                reason = Some(format!("Недоступная запись · {e}"));
+            }
+            Err(e) => {
+                // Respect account-wide limits and never replay an ambiguous write.
+                return Some(e.to_string());
+            }
+        }
+    }
+    reason
+}
+
+fn missing_tracks<'a>(tracks: &'a [MusicTrack], profile: &[MusicTrack]) -> Vec<&'a MusicTrack> {
+    tracks
+        .iter()
+        .filter(|t| !profile.iter().any(|s| s.id == t.id))
+        .collect()
+}
+
 impl Telegram {
+    pub async fn save_music_album(
+        &self,
+        tracks: &[MusicTrack],
+    ) -> Result<(Vec<MusicTrack>, Option<String>)> {
+        ensure!(
+            (1..=MAX_ALBUM_ITEMS).contains(&tracks.len()),
+            "Некорректный альбом"
+        );
+        let issue = send_album(tracks, |request| async move {
+            self.client.invoke(&request).await
+        })
+        .await;
+        let mut profile = self
+            .profile_music()
+            .await
+            .context("Не удалось сверить плейлист после добавления. Обновите музыку профиля")?;
+        if issue.is_none() && !missing_tracks(tracks, &profile).is_empty() {
+            // Allow propagation between Telegram servers. Only retry the read.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            profile = self
+                .profile_music()
+                .await
+                .context("Не удалось повторно проверить плейлист")?;
+        }
+        let missing = missing_tracks(tracks, &profile);
+        let warning = (!missing.is_empty()).then(|| {
+            let titles = missing
+                .iter()
+                .map(|t| t.display_name())
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "В профиле {} из {}. Отсутствуют записи\n{}\n\n{}",
+                tracks.len() - missing.len(),
+                tracks.len(),
+                titles,
+                issue.unwrap_or_else(|| "Telegram не вернул их при проверке плейлиста.".into())
+            )
+        });
+        Ok((profile, warning))
+    }
+
     pub async fn profile_music(&self) -> Result<Vec<MusicTrack>> {
         let mut tracks = Vec::new();
         let mut seen = HashSet::new();
@@ -156,6 +240,81 @@ impl Telegram {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn songs() -> Vec<MusicTrack> {
+        (1..=4)
+            .map(|id| MusicTrack {
+                id,
+                title: id.to_string(),
+                artist: String::new(),
+                duration: 60,
+                access_hash: 100 + id,
+                file_reference: vec![id as u8],
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn album_prepends_every_song_without_reorder_requests() {
+        let tracks = songs();
+        let mut profile = vec![3, 9];
+        let mut calls = Vec::new();
+        let error = send_album(&tracks, |request| {
+            assert!(!request.unsave && request.after_id.is_none());
+            let enums::InputDocument::Document(doc) = request.id else {
+                panic!("missing document")
+            };
+            assert_eq!(doc.access_hash, doc.id + 100);
+            assert_eq!(doc.file_reference, [doc.id as u8]);
+            calls.push(doc.id);
+            profile.retain(|id| *id != doc.id);
+            profile.insert(0, doc.id);
+            std::future::ready(Ok(true))
+        })
+        .await;
+        assert!(error.is_none());
+        assert_eq!(calls, [4, 3, 2, 1]);
+        assert_eq!(profile, [1, 2, 3, 4, 9]);
+        assert!(missing_tracks(&tracks, &tracks).is_empty());
+        assert_eq!(missing_tracks(&tracks, &tracks[..1]).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn album_handles_individual_refusals_and_stops_on_rate_limit() {
+        let tracks = songs();
+        let mut calls = 0;
+        let issue = send_album(&tracks, |_| {
+            calls += 1;
+            std::future::ready(match calls {
+                1 => Ok(false),
+                2 => Err(InvocationError::Rpc(grammers_client::sender::RpcError {
+                    code: 400,
+                    name: "DOCUMENT_INVALID".into(),
+                    value: None,
+                    caused_by: None,
+                })),
+                _ => Ok(true),
+            })
+        })
+        .await;
+        assert!(issue.is_some());
+        assert_eq!(calls, 4);
+        calls = 0;
+        let issue = send_album(&tracks, |_| {
+            calls += 1;
+            std::future::ready(Err(InvocationError::Rpc(
+                grammers_client::sender::RpcError {
+                    code: 420,
+                    name: "FLOOD_WAIT".into(),
+                    value: Some(120),
+                    caused_by: None,
+                },
+            )))
+        })
+        .await;
+        assert!(issue.is_some());
+        assert_eq!(calls, 1);
+    }
+
     #[test]
     fn music_keeps_document_identity_and_excludes_voice_and_ephemeral() {
         let audio = |voice, ttl| {
