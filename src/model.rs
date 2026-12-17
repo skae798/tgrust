@@ -5101,6 +5101,7 @@ pub struct CallView {
 }
 
 pub enum CallAction {
+    Levels { speaker: u8, microphone: u8 },
     Answer,
     End,
     Mute(bool),

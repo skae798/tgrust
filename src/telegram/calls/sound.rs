@@ -34,7 +34,21 @@ impl Pipeline {
     }
 }
 
+// Software gains affect only this call. The remote WAV channel stays independent
+// of local listening volume. The microphone channel matches the transmitted PCM.
+fn gain(frame: &mut [u8], percent: u8) {
+    if percent == 100 {
+        return;
+    }
+    for sample in frame.as_chunks_mut::<2>().0 {
+        let value = i32::from(i16::from_le_bytes(*sample)) * i32::from(percent) / 100;
+        *sample = (value.clamp(i16::MIN.into(), i16::MAX.into()) as i16).to_le_bytes();
+    }
+}
+
 pub(super) struct Sound {
+    pub speaker_level: u8,
+    pub mic_level: u8,
     input: Pipeline,
     output: Pipeline,
     mic: AppSink,
@@ -74,6 +88,8 @@ impl Sound {
             .and_downcast::<AppSrc>()
             .context("Ошибка аудиовыхода")?;
         Ok(Self {
+            speaker_level: 100,
+            mic_level: 100,
             input,
             output,
             mic,
@@ -83,13 +99,14 @@ impl Sound {
             recording: None,
         })
     }
-    pub fn incoming(&mut self, frame: Vec<u8>) -> Result<()> {
+    pub fn incoming(&mut self, mut frame: Vec<u8>) -> Result<()> {
         if self.recording.is_some() {
             if self.remote.len() >= 25 {
                 self.remote.pop_front();
             }
             self.remote.push_back(frame.clone());
         }
+        gain(&mut frame, self.speaker_level);
         self.speaker
             .push_buffer(gst::Buffer::from_mut_slice(frame))?;
         Ok(())
@@ -112,6 +129,7 @@ impl Sound {
                     *x = b
                 }
             }
+            gain(&mut audio, self.mic_level);
             send(&audio)?;
             if let Some(w) = &mut self.recording {
                 let remote = self.remote.pop_front();
@@ -199,5 +217,19 @@ impl Recording {
             .map_err(|e| e.into_error())?
             .persist_noclobber(self.dest)?;
         Ok(())
+    }
+}
+
+#[test]
+fn gain_is_linear_and_clips_without_wrapping() {
+    for (percent, expected) in [
+        (0, [0, 0]),
+        (50, [12000, -12000]),
+        (100, [24000, -24000]),
+        (150, [32767, -32768]),
+    ] {
+        let mut pcm = [24000i16, -24000].map(i16::to_le_bytes);
+        gain(pcm.as_flattened_mut(), percent);
+        assert_eq!(pcm.map(i16::from_le_bytes), expected);
     }
 }

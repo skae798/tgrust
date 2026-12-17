@@ -4,6 +4,16 @@ use crate::model::{CallAction, CallPhase, CallView, ChatKind};
 pub(super) struct Bar {
     pub root: gtk::Box,
     pub dial: gtk::Button,
+    popup: RefCell<Option<gtk::Window>>,
+    controls: RefCell<Option<adw::Window>>,
+    toolbar: adw::ToolbarView,
+    avatar: adw::Avatar,
+    caller: gtk::Label,
+    clock: gtk::Label,
+    speaker: gtk::Scale,
+    microphone: gtk::Scale,
+    reopen: gtk::Button,
+    hangup: gtk::Button,
     title: gtk::Label,
     status: gtk::Label,
     answer: gtk::Button,
@@ -14,7 +24,57 @@ pub(super) struct Bar {
     started: Cell<Option<Instant>>,
     closing: Cell<bool>,
 }
+fn volume_row(body: &gtk::Box, name: &str) -> gtk::Scale {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let label = gtk::Label::new(Some(name));
+    label.set_hexpand(true);
+    label.set_xalign(0.);
+    let value = gtk::Label::new(Some("100%"));
+    value.add_css_class("numeric");
+    row.append(&label);
+    row.append(&value);
+    body.append(&row);
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., 150., 1.);
+    scale.set_value(100.);
+    scale.set_tooltip_text(Some(name));
+    scale.update_property(&[gtk::accessible::Property::Label(name)]);
+    scale.add_mark(100., gtk::PositionType::Bottom, None);
+    scale.connect_value_changed(move |slider| value.set_text(&format!("{:.0}%", slider.value())));
+    body.append(&scale);
+    scale
+}
+
 impl Bar {
+    fn dismiss(&self) {
+        if let Some(popup) = self.popup.take() {
+            popup.destroy()
+        }
+    }
+    pub(super) fn shutdown(&self) {
+        self.dismiss();
+        self.close_controls();
+    }
+    fn close_controls(&self) {
+        if let Some(window) = self.controls.take() {
+            if let Some(dialog) = window.visible_dialog() {
+                dialog.force_close()
+            }
+            window.set_content(None::<&gtk::Widget>);
+            window.destroy();
+        }
+    }
+    fn show_controls(&self, parent: &adw::ApplicationWindow) {
+        self.close_controls();
+        let controls = adw::Window::builder()
+            .title("Голосовой звонок")
+            .default_width(340)
+            .hide_on_close(true)
+            .build();
+        controls.set_content(Some(&self.toolbar));
+        controls.set_application(parent.application().as_ref());
+        self.controls.replace(Some(controls.clone()));
+        controls.present();
+    }
     pub fn new() -> Self {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         root.add_css_class("audio-panel");
@@ -39,12 +99,60 @@ impl Bar {
         let mute = icon_button("microphone-sensitivity-high-symbolic", "Выключить микрофон");
         let record = icon_button("media-record-symbolic", "Записать звонок");
         let end = icon_button("call-stop-symbolic", "Завершить звонок");
-        for b in [&answer, &mute, &record, &end] {
+        let reopen = gtk::Button::with_label("К звонку");
+        for b in [&answer, &reopen, &end] {
             b.set_valign(gtk::Align::Center);
-            b.add_css_class("circular");
             root.append(b);
         }
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        body.add_css_class("playback-controls");
+        body.set_margin_start(22);
+        body.set_margin_end(22);
+        body.set_margin_top(12);
+        body.set_margin_bottom(20);
+        let avatar = adw::Avatar::new(64, None, true);
+        avatar.set_halign(gtk::Align::Center);
+        body.append(&avatar);
+        let caller = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["title-2"])
+            .build();
+        body.append(&caller);
+        let clock = gtk::Label::builder()
+            .css_classes(["numeric"])
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .margin_bottom(12)
+            .build();
+        body.append(&clock);
+        let speaker = volume_row(&body, "Собеседник");
+        let microphone = volume_row(&body, "Микрофон");
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        buttons.set_halign(gtk::Align::Center);
+        buttons.set_margin_top(8);
+        let hangup = icon_button("call-stop-symbolic", "Завершить звонок");
+        hangup.add_css_class("destructive-action");
+        for button in [&mute, &hangup, &record] {
+            button.add_css_class("circular");
+            button.set_size_request(46, 46);
+            buttons.append(button);
+        }
+        body.append(&buttons);
+        toolbar.set_content(Some(&body));
+
         Self {
+            popup: Default::default(),
+            controls: Default::default(),
+            toolbar,
+            avatar,
+            caller,
+            clock,
+            speaker,
+            microphone,
+            reopen,
+            hangup,
             root,
             dial,
             title,
@@ -117,14 +225,40 @@ impl Ui {
                 }
             }
         ));
-        for button in [&bar.answer, &bar.end, &bar.mute, &bar.record] {
+        bar.reopen.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            move |_| if let Some(w) = ui.call_bar.controls.borrow().as_ref() {
+                w.present()
+            }
+        ));
+        for slider in [&bar.speaker, &bar.microphone] {
+            slider.connect_value_changed(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |_| {
+                    let b = &ui.call_bar;
+                    let v = b.view.borrow().clone();
+                    if v.phase == CallPhase::Active {
+                        ui.call_control(
+                            v.serial,
+                            CallAction::Levels {
+                                speaker: b.speaker.value().round() as u8,
+                                microphone: b.microphone.value().round() as u8,
+                            },
+                        );
+                    }
+                }
+            ));
+        }
+        for button in [&bar.answer, &bar.end, &bar.hangup, &bar.mute, &bar.record] {
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to=ui)]
                 self,
                 move |button| {
                     let bar = &ui.call_bar;
                     let v = bar.view.borrow().clone();
-                    let action = if button == &bar.end {
+                    let action = if button == &bar.end || button == &bar.hangup {
                         CallAction::End
                     } else if button == &bar.answer {
                         CallAction::Answer
@@ -195,7 +329,7 @@ impl Ui {
             self.toast("В деморежиме звук не записывается");
             return;
         }
-        let Some(window) = self.window.upgrade() else {
+        let Some(window) = self.call_bar.controls.borrow().clone() else {
             return;
         };
         let dialog = adw::AlertDialog::new(
@@ -243,12 +377,101 @@ impl Ui {
             );
             if b.status.text() != text {
                 b.status.set_text(&text);
+                b.clock.set_text(&text);
+                b.clock
+                    .set_tooltip_text(Some("Сверьте эмодзи с собеседником"));
                 b.status.set_tooltip_text(Some(&format!(
                     "Сверьте эмодзи с собеседником — {}",
                     v.emojis
                 )));
             }
         }
+    }
+    fn incoming_popup(self: &Rc<Self>, name: &str, serial: u64) {
+        let Some(parent) = self.window.upgrade() else {
+            return;
+        };
+        let popup = gtk::Window::builder()
+            .title("Входящий звонок")
+            .decorated(false)
+            .resizable(false)
+            .default_width(336)
+            .build();
+        if parent.has_css_class("tgrust-pult") {
+            popup.add_css_class("tgrust-pult")
+        }
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        panel.add_css_class("alert-banner");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        row.set_margin_start(6);
+        row.append(&adw::Avatar::new(42, Some(name), true));
+        let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        labels.set_hexpand(true);
+        labels.set_valign(gtk::Align::Center);
+        labels.append(
+            &gtk::Label::builder()
+                .label("Входящий звонок")
+                .xalign(0.)
+                .css_classes(["caption"])
+                .build(),
+        );
+        labels.append(
+            &gtk::Label::builder()
+                .label(name)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .xalign(0.)
+                .css_classes(["heading"])
+                .build(),
+        );
+        row.append(&labels);
+        let hide = icon_button("window-close-symbolic", "Скрыть уведомление");
+        hide.add_css_class("flat");
+        hide.set_valign(gtk::Align::Start);
+        row.append(&hide);
+        panel.append(&row);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        actions.set_homogeneous(true);
+        let answer = gtk::Button::with_label("Принять");
+        answer.add_css_class("suggested-action");
+        let decline = gtk::Button::with_label("Отклонить");
+        decline.add_css_class("destructive-action");
+        actions.append(&answer);
+        actions.append(&decline);
+        panel.append(&actions);
+        popup.set_child(Some(&panel));
+        for button in [&answer, &decline, &hide] {
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[weak]
+                popup,
+                #[weak]
+                answer,
+                #[weak]
+                decline,
+                move |button| {
+                    let b = &ui.call_bar;
+                    if b.popup.borrow().as_ref() != Some(&popup) {
+                        return;
+                    }
+                    b.dismiss();
+                    if button == &answer {
+                        ui.call_control(serial, CallAction::Answer)
+                    } else if button == &decline {
+                        ui.call_control(serial, CallAction::End)
+                    }
+                }
+            ));
+        }
+        self.call_bar.popup.replace(Some(popup.clone()));
+        #[cfg(windows)]
+        {
+            popup.set_focusable(false);
+            self.accounts.alerts.incoming_call(&popup, &parent);
+        }
+        #[cfg(not(windows))]
+        popup.present();
     }
     fn render_call(self: &Rc<Self>, v: CallView) {
         use CallPhase::*;
@@ -261,16 +484,16 @@ impl Ui {
         if !active {
             b.started.set(None)
         }
+        if v.phase != Incoming || v.serial != prev.serial {
+            b.dismiss();
+        }
+        b.reopen.set_visible(active);
+        b.end.set_visible(!active);
+        if !active {
+            b.close_controls();
+        }
         if v.phase == Idle {
             return;
-        }
-        if v.phase == Incoming
-            && prev.phase != Incoming
-            && let Some(window) = self.window.upgrade()
-        {
-            #[cfg(windows)]
-            self.accounts.alerts.incoming_call();
-            window.present()
         }
         if active && b.started.get().is_none() {
             self.stop_audio();
@@ -280,6 +503,20 @@ impl Ui {
             .chat_view(v.user)
             .map(|c| c.title)
             .unwrap_or_else(|| format!("Пользователь {}", v.user));
+        if v.phase == Incoming && (prev.phase != Incoming || prev.serial != v.serial) {
+            self.incoming_popup(&title, v.serial);
+        }
+        if active
+            && (prev.phase != Active || prev.serial != v.serial)
+            && let Some(parent) = self.window.upgrade()
+        {
+            b.avatar.set_text(Some(&title));
+            b.caller.set_text(&title);
+            b.caller.set_tooltip_text(Some(&title));
+            b.speaker.set_value(100.);
+            b.microphone.set_value(100.);
+            b.show_controls(&parent);
+        }
         b.title.set_text(&title);
         b.title.set_tooltip_text(Some(&title));
         b.answer.set_visible(v.phase == Incoming);
@@ -290,6 +527,7 @@ impl Ui {
         } else {
             ("microphone-sensitivity-high-symbolic", "Выключить микрофон")
         };
+        b.microphone.set_sensitive(!v.muted);
         b.mute.set_icon_name(mic);
         b.mute.set_tooltip_text(Some(hint));
         if v.recording {
@@ -356,16 +594,26 @@ fn voice_controls_follow_account_across_chats() {
         dial.emit_clicked();
         settle(|| b.root.is_mapped() && b.root.width() > 0);
         assert!(b.root.width() <= 360);
-        assert!(b.record.is_visible());
+        let controls = b.controls.borrow().clone().unwrap();
+        settle(|| controls.is_mapped() && b.record.is_visible());
+        b.speaker.set_value(70.);
+        b.microphone.set_value(115.);
         settle(|| !ui.root.is_transition_running() && !menu.is_mapped());
         super::appearance_tests::paint(&window);
-        super::menu_tests::snapshot(&window, "voice-call");
+        super::menu_tests::snapshot(&controls, "voice-call");
         gtk::prelude::ActionGroupExt::activate_action(&window.application().unwrap(), "pult", None);
         super::appearance_tests::paint(&window);
-        super::menu_tests::snapshot(&window, "voice-pult");
+        super::menu_tests::snapshot(&controls, "voice-pult");
         ui.show_chat(1, None);
         b.mute.emit_clicked();
         assert!(b.view.borrow().muted);
+        assert!(!b.microphone.is_sensitive());
+        assert_eq!(b.speaker.value(), 70.);
+        controls.close();
+        assert!(!controls.is_visible());
+        b.reopen.emit_clicked();
+        settle(|| controls.is_mapped());
+        assert_eq!(b.microphone.value(), 115.);
         assert_eq!(b.view.borrow().user, 5);
         b.end.emit_clicked();
         assert!(!b.root.is_visible());
@@ -375,11 +623,58 @@ fn voice_controls_follow_account_across_chats() {
             phase: CallPhase::Incoming,
             ..Default::default()
         });
+        let popup = b.popup.borrow().clone().unwrap();
+        settle(|| popup.is_mapped() && popup.width() > 0);
+        super::appearance_tests::paint(&window);
+        super::menu_tests::snapshot(&popup, "incoming");
+        // Outlive the ordinary six-second message banner with the main loop running.
+        let wait = glib::MainLoop::new(None, false);
+        let done = wait.clone();
+        glib::timeout_add_local_once(Duration::from_millis(6300), move || done.quit());
+        wait.run();
+        assert!(popup.is_mapped());
+        super::menu_tests::find_button(&popup, "Скрыть уведомление")
+            .unwrap()
+            .emit_clicked();
+        assert!(b.popup.borrow().is_none());
+        ui.render_call(CallView {
+            user: 5,
+            serial: 2,
+            phase: CallPhase::Incoming,
+            ..Default::default()
+        });
+        assert!(b.popup.borrow().is_none());
         ui.call_control(1, CallAction::End);
         assert!(b.answer.is_visible());
         b.answer.emit_clicked();
         assert_eq!(b.view.borrow().phase, CallPhase::Active);
         b.end.emit_clicked();
+        for (serial, label) in [(3, "Принять"), (4, "Отклонить"), (5, "")] {
+            ui.render_call(CallView {
+                user: 5,
+                serial,
+                phase: CallPhase::Incoming,
+                ..Default::default()
+            });
+            let popup = b.popup.borrow().clone().unwrap();
+            if label.is_empty() {
+                ui.render_call(CallView {
+                    serial,
+                    phase: CallPhase::Ended,
+                    ..Default::default()
+                })
+            } else {
+                super::menu_tests::find_button(&popup, label)
+                    .unwrap()
+                    .emit_clicked();
+            }
+            assert!(b.popup.borrow().is_none());
+            assert_eq!(b.controls.borrow().is_some(), serial == 3);
+            if serial == 3 {
+                assert_eq!(b.microphone.value(), 100.);
+                b.hangup.emit_clicked();
+            }
+        }
         window.close();
     })
 }

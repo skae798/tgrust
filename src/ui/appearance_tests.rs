@@ -450,6 +450,8 @@ fn pult_alerts_and_poll_cards() {
         ui.accounts.alerts.preferences(&window);
         paint(&window);
         assert_eq!(chooser().selected(), 0);
+        window.visible_dialog().unwrap().force_close();
+        settle(|| window.visible_dialog().is_none());
         let content = crate::model::NoticeContent {
             sender: "Анна Соколова".into(),
             avatar: None,

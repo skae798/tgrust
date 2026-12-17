@@ -505,6 +505,14 @@ impl<'a> Session<'a> {
     fn control(&mut self, action: CallAction) {
         let Some(sound) = &mut self.sound else { return };
         match action {
+            CallAction::Levels {
+                speaker,
+                microphone,
+            } => {
+                sound.speaker_level = speaker.min(150);
+                sound.mic_level = microphone.min(150);
+                return;
+            }
             CallAction::Mute(on) => self.view.muted = on,
             CallAction::Record(path) if sound.recording.is_none() => {
                 match sound::Recording::new(&path) {

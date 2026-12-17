@@ -1848,6 +1848,7 @@ fn build_window_sized(
             }
             #[cfg(windows)]
             ui.accounts.alerts.remove(&ui.account);
+            ui.call_bar.shutdown();
             if let Some(app) = ui.window.upgrade().and_then(|window| window.application()) {
                 for id in ui.notified_messages.borrow().keys() {
                     ui.withdraw_alert(&app, *id);

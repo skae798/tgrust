@@ -53,6 +53,7 @@ pub struct Alerts {
     counts: RefCell<HashMap<Account, HashMap<i64, u32>>>,
     badges: RefCell<HashMap<Account, Badge>>,
     popup: RefCell<Option<(String, gtk::Window)>>,
+    calls: RefCell<Vec<(u32, glib::WeakRef<gtk::Window>)>>,
     settings: Cell<AlertSettings>,
     last: Cell<Option<Instant>>,
 }
@@ -75,12 +76,26 @@ impl Alerts {
             counts: RefCell::default(),
             badges: RefCell::default(),
             popup: RefCell::default(),
+            calls: Default::default(),
             settings: Cell::new(settings),
             last: Cell::default(),
         })
     }
 
-    pub fn incoming_call(&self) {
+    fn available_corner(&self, preferred: u32) -> u32 {
+        let mut calls = self.calls.borrow_mut();
+        calls.retain(|(_, w)| w.upgrade().is_some_and(|p| p.is_visible()));
+        [preferred, preferred ^ 2, preferred ^ 1, preferred ^ 3]
+            .into_iter()
+            .find(|candidate| calls.iter().all(|(corner, _)| corner != candidate))
+            .unwrap_or(preferred)
+    }
+
+    pub fn incoming_call(&self, popup: &gtk::Window, parent: &adw::ApplicationWindow) {
+        self.dismiss();
+        let corner = self.available_corner(self.settings.get().corner);
+        self.calls.borrow_mut().push((corner, popup.downgrade()));
+        show_banner(popup, parent, corner);
         let settings = self.settings.get();
         if !self.demo && settings.enabled && unsafe { tgrust_can_notify() } != 0 {
             play(settings.volume);
@@ -212,7 +227,7 @@ impl Alerts {
             ));
         }
         self.popup.replace(Some((id, popup.clone())));
-        show_banner(&popup, parent, corner);
+        show_banner(&popup, parent, self.available_corner(corner));
         glib::timeout_add_local_once(
             Duration::from_secs(6),
             glib::clone!(
