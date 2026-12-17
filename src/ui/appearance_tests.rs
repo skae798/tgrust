@@ -2,7 +2,7 @@ use super::bot_tests::{scene_at_width, settle};
 use super::menu_tests::{find_button, snapshot};
 use super::*;
 
-fn paint(window: &adw::ApplicationWindow) {
+pub(super) fn paint(window: &adw::ApplicationWindow) {
     let done = Rc::new(Cell::new(false));
     after_layout(window, {
         let done = done.clone();
@@ -17,6 +17,7 @@ fn toggle(window: &adw::ApplicationWindow) {
     menu.popup();
     let popup = menu.popover().unwrap();
     settle(|| popup.is_mapped() && popup.width() > 0);
+    find_button(&popup, "Настройки").unwrap().emit_clicked();
     let button = find_button(&popup, "Тема «Пульт»")
         .unwrap()
         .downcast::<gtk::ToggleButton>()
@@ -290,6 +291,7 @@ fn pult_context_menus_profiles_and_preferences() {
         menu.popup();
         let popup = menu.popover().unwrap();
         settle(|| popup.is_mapped() && popup.width() > 0);
+        find_button(&popup, "Настройки").unwrap().emit_clicked();
         assert!(find_button(&popup, "Тема «Пульт»").unwrap().grab_focus());
         paint(&window);
         snapshot(&popup, "pult-app-menu");

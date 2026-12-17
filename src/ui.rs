@@ -7,6 +7,7 @@ mod bot_controls;
 mod bot_password;
 #[cfg(test)]
 mod bot_tests;
+mod calls;
 #[cfg(test)]
 mod collage_tests;
 mod download;
@@ -246,6 +247,7 @@ struct Ui {
     bot_reply_source: RefCell<Option<(Conversation, Message)>>,
     bot_reply_visibility: RefCell<HashMap<Conversation, (i32, crate::model::BotMarkup, bool)>>,
     bot_reply_request: RefCell<Option<bot_controls::Owned>>,
+    call_bar: calls::Bar,
     panel: player::Panel,
     music: music::Library,
     upload_bar: gtk::Box,
@@ -513,40 +515,97 @@ fn build_window_sized(
     menu_body.append(&contacts_button);
     menu_body.append(&refresh);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    menu_body.append(&devices_button);
+    let settings = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    settings.append(&devices_button);
     let privacy_button =
         crate::action_menu::button("Конфиденциальность", "changes-prevent-symbolic");
-    menu_body.append(&privacy_button);
+    settings.append(&privacy_button);
     let blocked_button =
         crate::action_menu::button("Заблокированные", "action-unavailable-symbolic");
-    menu_body.append(&blocked_button);
+    settings.append(&blocked_button);
     let music_button = crate::action_menu::button("Музыка профиля", "audio-x-generic-symbolic");
     menu_body.append(&music_button);
     let proxy_button = crate::action_menu::button("Прокси", "network-wired-symbolic");
-    menu_body.append(&proxy_button);
-    menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    settings.append(&proxy_button);
+    settings.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let appearance = crate::appearance::menu_button();
-    menu_body.append(&appearance);
+    settings.append(&appearance);
     #[cfg(windows)]
     let alerts_button = {
         let button = crate::action_menu::button(
             "Уведомления и звук",
             "preferences-system-notifications-symbolic",
         );
-        menu_body.append(&button);
+        settings.append(&button);
         button
     };
     #[cfg(windows)]
-    let autostart = crate::windows_session::startup_button(&menu_body);
+    let autostart = crate::windows_session::startup_button(&settings);
     let updates_button =
         crate::action_menu::button("Обновления клиента", "software-update-available-symbolic");
     updates_button.set_action_name(Some("app.updates"));
-    menu_body.append(&updates_button);
+    settings.append(&updates_button);
+
+    let preferences = crate::action_menu::button("Настройки", "preferences-system-symbolic");
+    menu_body.append(&preferences);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let logout = crate::action_menu::button("Выйти из аккаунта", "system-log-out-symbolic");
     logout.add_css_class("destructive-action");
     menu_body.append(&logout);
-    let menu_popup = crate::action_menu::popover(&menu_body);
+    let back = crate::action_menu::button("Назад", "go-previous-symbolic");
+    settings.prepend(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    settings.prepend(&back);
+    let pages = gtk::Stack::new();
+    pages.set_vhomogeneous(false);
+    pages.add_named(
+        &crate::action_menu::scroll_content(&menu_body),
+        Some("main"),
+    );
+    pages.add_named(
+        &crate::action_menu::scroll_content(&settings),
+        Some("settings"),
+    );
+    let menu_popup = gtk::Popover::builder()
+        .child(&pages)
+        .has_arrow(false)
+        .build();
+    crate::action_menu::navigation(&menu_popup);
+    preferences.connect_clicked(glib::clone!(
+        #[weak]
+        pages,
+        #[weak]
+        back,
+        #[weak]
+        menu_popup,
+        move |_| {
+            pages.set_visible_child_name("settings");
+            menu_popup.set_default_widget(Some(&back));
+            back.grab_focus();
+        }
+    ));
+    back.connect_clicked(glib::clone!(
+        #[weak]
+        pages,
+        #[weak]
+        preferences,
+        #[weak]
+        menu_popup,
+        move |_| {
+            pages.set_visible_child_name("main");
+            menu_popup.set_default_widget(Some(&preferences));
+            preferences.grab_focus();
+        }
+    ));
+    menu_popup.connect_closed(glib::clone!(
+        #[weak]
+        pages,
+        #[weak]
+        my_profile,
+        move |popup| {
+            pages.set_visible_child_name("main");
+            popup.set_default_widget(Some(&my_profile));
+        }
+    ));
     menu_popup.set_default_widget(Some(&my_profile));
     appearance.connect_clicked(glib::clone!(
         #[weak]
@@ -647,6 +706,8 @@ fn build_window_sized(
         "Выключить уведомления",
     );
     mute_chat.set_visible(false);
+    let call_bar = calls::Bar::new();
+    header_actions.append(&call_bar.dial);
     header_actions.append(&mute_chat);
     header_actions.append(&archive_chat);
     let search_in_chat = icon_button("system-search-symbolic", "Поиск в чате");
@@ -661,7 +722,7 @@ fn build_window_sized(
     let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let popover = crate::action_menu::popover(&items);
     compact.set_popover(Some(&popover));
-    for source in [&search_in_chat, &mute_chat, &archive_chat] {
+    for source in [&call_bar.dial, &search_in_chat, &mute_chat, &archive_chat] {
         let item = gtk::Button::new();
         item.add_css_class("flat");
         source
@@ -892,6 +953,7 @@ fn build_window_sized(
     download_bar.set_visible(false);
     conversation.append(&download_bar);
     let panel = player::Panel::new(demo);
+    workspace.append(&call_bar.root);
     workspace.append(&panel.root);
     conversation.append(&reply_bar);
     conversation.append(&upload_bar);
@@ -1050,6 +1112,7 @@ fn build_window_sized(
         bot_reply_source: RefCell::new(None),
         bot_reply_visibility: RefCell::new(HashMap::new()),
         bot_reply_request: RefCell::new(None),
+        call_bar,
         panel,
         music: music::Library::new(demo),
         upload_bar,
@@ -1158,6 +1221,7 @@ fn build_window_sized(
         has_older: Cell::new(false),
     });
     ui.connect_panel();
+    ui.connect_calls();
     music_button.connect_clicked(glib::clone!(
         #[weak]
         ui,
@@ -1777,6 +1841,9 @@ fn build_window_sized(
         let runtime = RefCell::new(Some(runtime));
         move |_| {
             if ui.logging_out.get() {
+                return glib::Propagation::Stop;
+            }
+            if ui.end_call_before_close() {
                 return glib::Propagation::Stop;
             }
             #[cfg(windows)]
@@ -3139,6 +3206,7 @@ impl Ui {
     }
 
     fn update_mute_button(&self) {
+        self.call_bar.dial.set_visible(self.call_target().is_some());
         let chats = self.chats.borrow();
         let chat = self.selection.get().and_then(|id| {
             chats

@@ -80,6 +80,13 @@ impl Alerts {
         })
     }
 
+    pub fn incoming_call(&self) {
+        let settings = self.settings.get();
+        if !self.demo && settings.enabled && unsafe { tgrust_can_notify() } != 0 {
+            play(settings.volume);
+        }
+    }
+
     pub fn snapshot(&self, account: &Account, counts: HashMap<i64, u32>) {
         self.counts.borrow_mut().insert(account.clone(), counts);
     }

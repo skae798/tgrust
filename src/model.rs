@@ -5076,3 +5076,34 @@ impl MusicTrack {
         }
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum CallPhase {
+    #[default]
+    Idle,
+    Incoming,
+    Dialing,
+    Ringing,
+    Connecting,
+    Active,
+    Ended,
+}
+
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct CallView {
+    pub serial: u64,
+    pub user: i64,
+    pub phase: CallPhase,
+    pub muted: bool,
+    pub recording: bool,
+    pub emojis: String,
+    pub note: String,
+}
+
+pub enum CallAction {
+    Answer,
+    End,
+    Mute(bool),
+    Record(std::path::PathBuf),
+    StopRecording,
+}

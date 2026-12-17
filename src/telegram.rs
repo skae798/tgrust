@@ -4,6 +4,7 @@ mod bot_contact;
 mod bot_controls;
 mod bot_password;
 mod bot_profiles;
+mod calls;
 mod chat_addresses;
 mod chat_export;
 mod create_chat;
@@ -129,6 +130,7 @@ struct ChatAuthor {
 }
 
 pub struct Telegram {
+    calls: calls::Hub,
     client: Client,
     session: Arc<SqliteSession>,
     sender: SenderPoolHandle,
@@ -249,6 +251,7 @@ impl Telegram {
                 privacy_settings: Mutex::new(()),
                 blocked_changes: watch::channel(0).0,
                 join_request_changes: broadcast::channel(32).0,
+                calls: Default::default(),
                 poll_answer_changes: broadcast::channel(64).0,
                 read_state: crate::read_state::ReadState::default(),
             }),
@@ -508,6 +511,7 @@ impl Telegram {
             match result {
                 Ok(update) => {
                     retry_delay = Duration::from_secs(1);
+                    self.call_update(update.raw(), own);
                     self.record_history_change(&update, own);
                     bot_controls::note_metadata_update(&self.changes, update.raw());
                     if let Update::NewMessage(message) = &update {
