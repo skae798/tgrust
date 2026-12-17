@@ -863,6 +863,8 @@ mod tests {
             ui.commit_music(ui.music.find(old[0]).unwrap(), true, None);
             assert_eq!(ids(), [old[2], old[1]]);
             assert!(ui.player().is_none());
+            ui.music.dialog.upgrade().unwrap().close();
+            settle(|| window.visible_dialog().is_none());
             window.close();
         });
     }
