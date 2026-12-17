@@ -16,7 +16,9 @@ pub(super) struct Panel {
     repeat: gtk::ToggleButton,
     volume: gtk::Scale,
     bands: [gtk::Scale; 3],
-    order: RefCell<Vec<i32>>,
+    order: RefCell<Vec<i64>>,
+    playlist: gtk::Button,
+    compact: RefCell<Vec<glib::WeakRef<adw::ToolbarView>>>,
     ended: Cell<bool>,
 }
 
@@ -56,6 +58,9 @@ impl Panel {
             .build();
         let close = action_button("window-close-symbolic", "Остановить и закрыть плеер");
         close.add_css_class("flat");
+        let playlist = action_button("view-list-symbolic", "Музыка профиля");
+        playlist.add_css_class("flat");
+        top.append(&playlist);
         top.append(&title);
         top.append(&time);
         top.append(&close);
@@ -176,6 +181,8 @@ impl Panel {
             shuffle,
             volume,
             bands,
+            playlist,
+            compact: Default::default(),
             order: Default::default(),
             ended: Cell::new(false),
         }
@@ -225,12 +232,51 @@ impl Panel {
 }
 
 impl Ui {
-    pub(super) fn stop_audio(&self) {
+    fn show_panel(self: &Rc<Self>, visible: bool) {
+        if visible == self.panel.root.is_visible() {
+            return;
+        }
+        if self.loaded.get() && self.scroll.is_mapped() && self.history_scroll.get().is_none() {
+            self.set_history_position(if self.follow_live_history() {
+                HistoryScroll::Bottom
+            } else {
+                self.history_position()
+            });
+        }
+        self.panel.root.set_visible(visible);
+    }
+    pub(super) fn stop_voice(self: &Rc<Self>) {
+        if self
+            .inline_audio
+            .borrow()
+            .as_ref()
+            .is_some_and(|a| a.media == PlayableMedia::Voice)
+        {
+            self.stop_audio();
+        }
+    }
+
+    pub(super) fn pause_for_video(self: &Rc<Self>) {
+        // Keep the profile queue available while the viewer has the audio focus.
+        if matches!(self.playing_origin(), Some(AudioOrigin::Profile(_)))
+            && let Some(player) = self.player()
+            && !player.is_loading()
+        {
+            if player.status().is_some_and(|s| s.playing) {
+                player.toggle()
+            }
+        } else {
+            self.stop_audio();
+        }
+    }
+
+    pub(super) fn stop_audio(self: &Rc<Self>) {
         self.inline_audio.take();
-        self.panel.root.set_visible(false);
+        self.show_panel(false);
+        self.mark_song();
         self.panel.order.borrow_mut().clear();
     }
-    fn player(&self) -> Option<Rc<InlinePlayer>> {
+    pub(super) fn player(&self) -> Option<Rc<InlinePlayer>> {
         self.inline_audio
             .borrow()
             .as_ref()
@@ -238,6 +284,27 @@ impl Ui {
     }
     pub(super) fn connect_panel(self: &Rc<Self>) {
         let p = &self.panel;
+        p.playlist.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            move |_| ui.open_music()
+        ));
+        if let Some(window) = self.window.upgrade() {
+            window.connect_visible_dialog_notify(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |w| {
+                    if let Some(toolbar) = w
+                        .visible_dialog()
+                        .and_then(|d| d.child())
+                        .and_downcast::<adw::ToolbarView>()
+                    {
+                        ui.compact_player(&toolbar);
+                    }
+                }
+            ));
+            self.player_keys(&window);
+        }
         p.close.connect_clicked(glib::clone!(
             #[weak(rename_to=ui)]
             self,
@@ -305,19 +372,28 @@ impl Ui {
             && self.media_visible(m)
     }
     pub(super) fn refresh_audio_order(&self) {
-        let Some(id) = self.inline_audio.borrow().as_ref().map(|a| a.id) else {
+        let Some(origin) = self.inline_audio.borrow().as_ref().map(|a| a.origin) else {
             return;
         };
-        let mut ids: Vec<_> = self
-            .messages
-            .borrow()
-            .values()
-            .filter(|m| self.audio_available(m))
-            .map(|m| m.id)
-            .collect();
+        let (id, mut ids): (i64, Vec<i64>) = match origin {
+            AudioOrigin::Profile(id) => {
+                (id, self.music.songs.borrow().iter().map(|t| t.id).collect())
+            }
+            AudioOrigin::Message(chat, id) if self.selection.get() == Some(chat) => (
+                i64::from(id),
+                self.messages
+                    .borrow()
+                    .values()
+                    .filter(|m| self.audio_available(m))
+                    .map(|m| i64::from(m.id))
+                    .collect(),
+            ),
+            AudioOrigin::Message(_, id) => (i64::from(id), vec![i64::from(id)]),
+        };
         let mut order = self.panel.order.borrow_mut();
         if self.panel.shuffle.is_active() {
-            order.retain(|old| ids.binary_search(old).is_ok());
+            let available: HashSet<_> = ids.iter().copied().collect();
+            order.retain(|old| available.contains(old));
             if order.is_empty() && ids.contains(&id) {
                 order.push(id);
             }
@@ -337,15 +413,166 @@ impl Ui {
             .next
             .set_sensitive(index.is_some_and(|i| i + 1 < order.len()));
     }
-    fn step_audio(self: &Rc<Self>, forward: bool) {
-        let Some((chat, id)) = self.inline_audio.borrow().as_ref().map(|a| (a.chat, a.id)) else {
-            return;
-        };
-        if self.selection.get() != Some(chat) {
+    pub(super) fn compact_player(self: &Rc<Self>, toolbar: &adw::ToolbarView) {
+        if self
+            .panel
+            .compact
+            .borrow()
+            .iter()
+            .any(|weak| weak.upgrade().as_ref() == Some(toolbar))
+        {
             return;
         }
+        self.panel
+            .compact
+            .borrow_mut()
+            .retain(|w| w.upgrade().is_some());
+        self.panel.compact.borrow_mut().push(toolbar.downgrade());
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        row.set_widget_name("compact-player");
+        row.add_css_class("composer");
+        row.add_css_class("audio-panel");
+        let title = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .hexpand(true)
+            .xalign(0.)
+            .single_line_mode(true)
+            .build();
+        self.panel
+            .title
+            .bind_property("label", &title, "label")
+            .sync_create()
+            .build();
+        row.append(&title);
+        for original in [
+            &self.panel.prev,
+            &self.panel.play,
+            &self.panel.next,
+            &self.panel.close,
+        ] {
+            let button = gtk::Button::new();
+            button.add_css_class("flat");
+            for prop in ["icon-name", "sensitive", "tooltip-text"] {
+                original
+                    .bind_property(prop, &button, prop)
+                    .sync_create()
+                    .build();
+            }
+            button.connect_clicked(glib::clone!(
+                #[weak]
+                original,
+                move |_| original.emit_clicked()
+            ));
+            row.append(&button);
+        }
+        let controls = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        controls.set_size_request(208, -1);
+        let time = gtk::Label::new(None);
+        self.panel
+            .time
+            .bind_property("label", &time, "label")
+            .sync_create()
+            .build();
+        controls.append(&time);
+        let position = scale("Позиция воспроизведения", 0., 1., 0., 0.001);
+        position.set_adjustment(&self.panel.position.adjustment());
+        self.panel
+            .position
+            .bind_property("sensitive", &position, "sensitive")
+            .sync_create()
+            .build();
+        position.connect_change_value(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _, v| {
+                if let Some(player) = ui.player() {
+                    player.seek(v)
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        controls.append(&position);
+        controls.append(&gtk::Label::new(Some("Громкость")));
+        let volume = scale("Громкость", 0., 1., 1., 0.01);
+        volume.set_adjustment(&self.panel.volume.adjustment());
+        controls.append(&volume);
+        for original in [&self.panel.shuffle, &self.panel.repeat] {
+            let mode = gtk::CheckButton::with_label(&original.tooltip_text().unwrap_or_default());
+            original
+                .bind_property("active", &mode, "active")
+                .bidirectional()
+                .sync_create()
+                .build();
+            controls.append(&mode);
+        }
+        let menu = gtk::MenuButton::builder()
+            .icon_name("audio-volume-high-symbolic")
+            .tooltip_text("Громкость и воспроизведение")
+            .popover(&gtk::Popover::builder().child(&controls).build())
+            .build();
+        menu.add_css_class("flat");
+        row.append(&menu);
+        self.panel
+            .root
+            .bind_property("visible", &row, "visible")
+            .sync_create()
+            .build();
+        toolbar.add_bottom_bar(&row);
+    }
+
+    fn player_keys(self: &Rc<Self>, window: &adw::ApplicationWindow) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, mods| {
+                use gtk::gdk::{Key, ModifierType};
+                if !ui.panel.root.is_visible() {
+                    return glib::Propagation::Proceed;
+                }
+                let button = match key {
+                    Key::AudioPlay | Key::AudioPause => &ui.panel.play,
+                    Key::AudioNext => &ui.panel.next,
+                    Key::AudioPrev => &ui.panel.prev,
+                    Key::AudioStop => &ui.panel.close,
+                    Key::space
+                        if mods.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK) =>
+                    {
+                        &ui.panel.play
+                    }
+                    _ => return glib::Propagation::Proceed,
+                };
+                if button.is_sensitive() {
+                    button.emit_clicked()
+                }
+                glib::Propagation::Stop
+            }
+        ));
+        window.add_controller(keys);
+    }
+
+    fn step_audio(self: &Rc<Self>, forward: bool) {
+        let Some(origin) = self.inline_audio.borrow().as_ref().map(|a| a.origin) else {
+            return;
+        };
         self.refresh_audio_order();
+        let id = match origin {
+            AudioOrigin::Message(_, id) => i64::from(id),
+            AudioOrigin::Profile(id) => id,
+        };
         let Some(target) = neighbor(&self.panel.order.borrow(), id, forward) else {
+            return;
+        };
+        let AudioOrigin::Message(chat, _) = origin else {
+            self.play_song(target);
+            return;
+        };
+        let Ok(target) = i32::try_from(target) else {
             return;
         };
         let media = self
@@ -381,6 +608,18 @@ impl Ui {
         }) else {
             return;
         };
+        self.begin_audio(context, Some(card), AudioOrigin::Message(chat, id), title);
+    }
+
+    pub(super) fn begin_audio(
+        self: &Rc<Self>,
+        context: crate::media_viewer::PlaybackContext,
+        card: Option<crate::audio::AudioCard>,
+        origin: AudioOrigin,
+        title: String,
+    ) {
+        let media = context.media;
+        self.inline_audio.take();
         self.panel.title.set_text(&title);
         self.panel.title.set_tooltip_text(Some(&title));
         self.panel.ended.set(false);
@@ -408,16 +647,16 @@ impl Ui {
             ),
         );
         self.inline_audio.replace(Some(InlineAudio {
-            chat,
-            id,
+            origin,
             media,
             player,
         }));
-        self.panel.root.set_visible(true);
+        self.show_panel(true);
+        self.mark_song();
         self.refresh_audio_order();
     }
 }
-fn neighbor(ids: &[i32], id: i32, forward: bool) -> Option<i32> {
+fn neighbor<T: Copy + Eq>(ids: &[T], id: T, forward: bool) -> Option<T> {
     let i = ids.iter().position(|x| *x == id)?;
     ids.get(if forward { i + 1 } else { i.checked_sub(1)? })
         .copied()
@@ -559,7 +798,11 @@ mod tests {
             snapshot(&window, "player-narrow");
             panel.shuffle.set_active(true);
             panel.next.emit_clicked();
-            settle(|| status().playing && ui.inline_audio.borrow().as_ref().unwrap().id == 3);
+            settle(|| {
+                status().playing
+                    && ui.inline_audio.borrow().as_ref().unwrap().origin
+                        == AudioOrigin::Message(5, 3)
+            });
             assert!(panel.prev.is_sensitive() && !panel.next.is_sensitive());
             let app = window.application().unwrap();
             gtk::prelude::ActionGroupExt::activate_action(&app, "pult", None);
@@ -572,9 +815,15 @@ mod tests {
             settle(|| status().playing && status().position < 1_000_000);
             panel.repeat.set_active(false);
             panel.prev.emit_clicked();
-            settle(|| status().playing && ui.inline_audio.borrow().as_ref().unwrap().id == 1);
+            settle(|| {
+                status().playing
+                    && ui.inline_audio.borrow().as_ref().unwrap().origin
+                        == AudioOrigin::Message(5, 1)
+            });
             ui.player().unwrap().seek(0.95);
-            settle(|| ui.inline_audio.borrow().as_ref().unwrap().id == 3);
+            settle(|| {
+                ui.inline_audio.borrow().as_ref().unwrap().origin == AudioOrigin::Message(5, 3)
+            });
             ui.show_chat(1, None);
             assert!(!panel.root.is_visible() && ui.player().is_none());
             window.close();

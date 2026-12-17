@@ -30,7 +30,8 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 - Opening a chat or topic marks its reactions as read. Click a reaction to add or remove yours. Right-click it to see who reacted when Telegram allows it.
 - Click a hashtag to search the chat, code to copy it, or a bot command to insert it into the composer.
 - Drop or paste a file into the conversation. Upload and download progress appear above the composer. You can cancel an active download.
-- Play music or a voice message to show the player above the composer. Adjust volume, use the three-band equalizer, repeat a track or shuffle the loaded history of the current chat or topic. The app remembers separate audio and video volumes across restarts.
+- **F10 → Profile music** opens your Telegram account playlist. Add songs from an audio message’s context menu, move them with the arrows or remove them. Other people may see the songs according to your Telegram privacy settings.
+- Music keeps playing as you switch chats or minimize the window. The bottom bar provides volume, equalizer, repeat and shuffle controls. Press **Ctrl+Shift+Space** to pause or resume. Voice notes stay in the current conversation. Audio and video volumes are saved separately.
 - Browse photos and videos using the viewer buttons or **Page Up / Page Down**. Arrow keys switch photos or seek five seconds in a video.
 - On Windows, reply or mark a message as read from its notification. Choose **F10 → Уведомления и звук** (Notifications and sound) to adjust volume, previews and screen position.
 

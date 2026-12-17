@@ -490,21 +490,6 @@ fn favorite_ids(documents: &[enums::Document]) -> HashSet<i64> {
         .collect()
 }
 
-fn document_media(document: enums::Document) -> Document {
-    Document::from_raw_media(types::MessageMediaDocument {
-        nopremium: false,
-        spoiler: false,
-        video: false,
-        round: false,
-        voice: false,
-        document: Some(document),
-        alt_documents: None,
-        video_cover: None,
-        video_timestamp: None,
-        ttl_seconds: None,
-    })
-}
-
 // Both image downloads and sends may retry only an explicit stale-reference rejection.
 async fn with_refreshed_sticker<T, O, F, R, G>(
     document: Document,
