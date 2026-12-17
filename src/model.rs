@@ -5089,8 +5089,38 @@ pub enum CallPhase {
     Ended,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallSettings {
+    pub microphone: u8,
+    pub speaker: u8,
+    pub input: String,
+    pub output: String,
+}
+impl Default for CallSettings {
+    fn default() -> Self {
+        Self {
+            microphone: 100,
+            speaker: 100,
+            input: String::new(),
+            output: String::new(),
+        }
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct CallDevice {
+    pub id: String,
+    pub name: String,
+    pub input: bool,
+}
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CallAudio {
+    pub settings: CallSettings,
+    pub devices: Vec<CallDevice>,
+    pub revision: u64,
+}
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct CallView {
+    pub audio: Option<Arc<CallAudio>>,
     pub serial: u64,
     pub user: i64,
     pub phase: CallPhase,
@@ -5101,6 +5131,8 @@ pub struct CallView {
 }
 
 pub enum CallAction {
+    SelectDevice { input: bool, id: String },
+    RefreshDevices,
     Levels { speaker: u8, microphone: u8 },
     Answer,
     End,

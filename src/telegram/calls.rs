@@ -1,7 +1,7 @@
 mod native;
 mod sound;
 use super::*;
-use crate::model::{CallAction, CallPhase, CallView};
+use crate::model::{CallAction, CallAudio, CallDevice, CallPhase, CallSettings, CallView};
 use enums::{PhoneCall as Call, PhoneCallDiscardReason as Reason};
 use grammers_client::tl::functions::{messages, phone};
 use native::{Engine, Event};
@@ -469,7 +469,10 @@ impl<'a> Session<'a> {
                         if *stop.borrow() {
                             return Ok("Звонок завершён".into());
                         }
-                        self.sound = Some(sound::Sound::open(false)?);
+                        let sound = sound::Sound::open(false)?;
+                        self.view.audio = Some(sound.snapshot());
+                        self.view.note.clone_from(&sound.note);
+                        self.sound = Some(sound);
                         self.started = Some(Time::now());
                         self.phase(CallPhase::Active);
                     }
@@ -482,6 +485,17 @@ impl<'a> Session<'a> {
                     _ => {}
                 },
                 Wake::Microphone => {
+                    if let Some(sound) = &self.sound
+                        && self.view.audio.as_ref().is_some_and(|a| sound.changed(a))
+                    {
+                        self.view.audio = Some(sound.snapshot());
+                        self.view.note.clone_from(&sound.note);
+                        self.publish();
+                    }
+                    if self.sound.as_mut().unwrap().flush(false).is_err() {
+                        self.view.note = "Настройки звука не сохранены".into();
+                        self.publish();
+                    }
                     let engine = self.engine.as_ref().unwrap();
                     if self
                         .sound
@@ -509,9 +523,20 @@ impl<'a> Session<'a> {
                 speaker,
                 microphone,
             } => {
-                sound.speaker_level = speaker.min(150);
-                sound.mic_level = microphone.min(150);
+                sound.levels(speaker, microphone);
                 return;
+            }
+            CallAction::SelectDevice { input, id } => {
+                self.view.note = if sound.select(input, id).is_err() {
+                    "Не удалось переключить устройство".into()
+                } else {
+                    String::new()
+                };
+                self.view.audio = Some(sound.snapshot());
+            }
+            CallAction::RefreshDevices => {
+                sound.refresh();
+                self.view.audio = Some(sound.snapshot());
             }
             CallAction::Mute(on) => self.view.muted = on,
             CallAction::Record(path) if sound.recording.is_none() => {
@@ -538,6 +563,7 @@ impl<'a> Session<'a> {
         self.publish();
     }
     async fn close(&mut self, failed: bool) -> Result<()> {
+        let prefs = self.sound.as_mut().map(|s| s.flush(true)).transpose();
         let result = self.sound.take().map(|mut s| s.finish()).transpose();
         self.engine.take();
         self.sending.take();
@@ -564,6 +590,7 @@ impl<'a> Session<'a> {
             .await;
         }
         result.context("Запись звонка не сохранена")?;
+        prefs.context("Настройки звука не сохранены")?;
         Ok(())
     }
 }

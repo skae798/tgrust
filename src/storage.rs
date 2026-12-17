@@ -197,6 +197,50 @@ fn check_session_directory(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+impl crate::model::CallSettings {
+    pub fn load(dir: &Path) -> Self {
+        let Ok(Some(file)) = read_private_settings(&dir.join("calls.conf")) else {
+            return Self::default();
+        };
+        let level = |key| file.integer("Volume", key).unwrap_or(100).clamp(0, 150) as u8;
+        let device = |key| {
+            file.string("Devices", key)
+                .map(|id| id.to_string())
+                .unwrap_or_default()
+        };
+        Self {
+            speaker: level("Speaker"),
+            microphone: level("Microphone"),
+            input: device("Input"),
+            output: device("Output"),
+        }
+    }
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        crate::platform::private_directory(dir)?;
+        let file = gtk::glib::KeyFile::new();
+        file.set_integer("Volume", "Speaker", self.speaker.into());
+        file.set_integer("Volume", "Microphone", self.microphone.into());
+        file.set_string("Devices", "Input", &self.input);
+        file.set_string("Devices", "Output", &self.output);
+        write_private_settings(&dir.join("calls.conf"), &file)
+    }
+}
+#[test]
+fn call_audio_settings_round_trip() {
+    use crate::model::CallSettings;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("config");
+    assert_eq!(CallSettings::load(&dir), CallSettings::default());
+    let settings = CallSettings {
+        speaker: 0,
+        microphone: 147,
+        input: "Гарнитура #1".into(),
+        output: "{0.0.0.00000000}.{abcd}".into(),
+    };
+    settings.save(&dir).unwrap();
+    assert_eq!(CallSettings::load(&dir), settings);
+}
+
 pub(crate) fn read_private_settings(path: &Path) -> Result<Option<gtk::glib::KeyFile>> {
     let info = match fs::symlink_metadata(path) {
         Ok(info) => info,

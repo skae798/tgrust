@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{CallAction, CallPhase, CallView, ChatKind};
+use crate::model::{CallAction, CallAudio, CallDevice, CallPhase, CallView, ChatKind};
 
 pub(super) struct Bar {
     pub root: gtk::Box,
@@ -10,6 +10,12 @@ pub(super) struct Bar {
     avatar: adw::Avatar,
     caller: gtk::Label,
     clock: gtk::Label,
+    input: gtk::DropDown,
+    output: gtk::DropDown,
+    refresh: gtk::Button,
+    syncing: Cell<bool>,
+    demo_audio: RefCell<CallAudio>,
+    note: gtk::Label,
     speaker: gtk::Scale,
     microphone: gtk::Scale,
     reopen: gtk::Button,
@@ -24,7 +30,7 @@ pub(super) struct Bar {
     started: Cell<Option<Instant>>,
     closing: Cell<bool>,
 }
-fn volume_row(body: &gtk::Box, name: &str) -> gtk::Scale {
+fn volume_row(body: &gtk::Box, name: &str) -> (gtk::Scale, gtk::DropDown) {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let label = gtk::Label::new(Some(name));
     label.set_hexpand(true);
@@ -34,6 +40,35 @@ fn volume_row(body: &gtk::Box, name: &str) -> gtk::Scale {
     row.append(&label);
     row.append(&value);
     body.append(&row);
+    let devices = gtk::DropDown::from_strings(&["Системное устройство"]);
+    devices.update_property(&[gtk::accessible::Property::Label(name)]);
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, obj| {
+        let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        item.set_child(Some(
+            &gtk::Label::builder()
+                .xalign(0.)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(28)
+                .build(),
+        ));
+    });
+    factory.connect_bind(|_, obj| {
+        let Some(item) = obj.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        if let Some(text) = item.item().and_downcast::<gtk::StringObject>()
+            && let Some(label) = item.child().and_downcast::<gtk::Label>()
+        {
+            label.set_text(&text.string());
+            label.set_tooltip_text(Some(&text.string()));
+        }
+    });
+    devices.set_factory(Some(&factory));
+    body.append(&devices);
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., 150., 1.);
     scale.set_value(100.);
     scale.set_tooltip_text(Some(name));
@@ -41,10 +76,39 @@ fn volume_row(body: &gtk::Box, name: &str) -> gtk::Scale {
     scale.add_mark(100., gtk::PositionType::Bottom, None);
     scale.connect_value_changed(move |slider| value.set_text(&format!("{:.0}%", slider.value())));
     body.append(&scale);
-    scale
+    (scale, devices)
 }
 
 impl Bar {
+    fn sync_audio(&self, audio: &CallAudio, initial: bool, rebuild: bool) {
+        self.syncing.set(true);
+        if initial {
+            self.speaker.set_value(audio.settings.speaker.into());
+            self.microphone.set_value(audio.settings.microphone.into());
+        }
+        for (input, dropdown, id) in [
+            (true, &self.input, &audio.settings.input),
+            (false, &self.output, &audio.settings.output),
+        ] {
+            let names = gtk::StringList::new(&["Системное устройство"]);
+            let mut selected = 0;
+            for device in audio.devices.iter().filter(|d| d.input == input) {
+                if &device.id == id {
+                    selected = names.n_items();
+                }
+                names.append(&device.name);
+            }
+            // Replacing a DropDown model emits a deferred selected notification.
+            // A selection acknowledgement must not rebuild its own model.
+            if rebuild {
+                dropdown.set_model(Some(&names));
+            }
+            if dropdown.selected() != selected {
+                dropdown.set_selected(selected);
+            }
+        }
+        self.syncing.set(false);
+    }
     fn dismiss(&self) {
         if let Some(popup) = self.popup.take() {
             popup.destroy()
@@ -105,7 +169,10 @@ impl Bar {
             root.append(b);
         }
         let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        let refresh = icon_button("view-refresh-symbolic", "Обновить список устройств");
+        header.pack_start(&refresh);
+        toolbar.add_top_bar(&header);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
         body.add_css_class("playback-controls");
         body.set_margin_start(22);
@@ -127,8 +194,14 @@ impl Bar {
             .margin_bottom(12)
             .build();
         body.append(&clock);
-        let speaker = volume_row(&body, "Собеседник");
-        let microphone = volume_row(&body, "Микрофон");
+        let note = gtk::Label::builder()
+            .wrap(true)
+            .max_width_chars(30)
+            .css_classes(["caption"])
+            .build();
+        body.append(&note);
+        let (speaker, output) = volume_row(&body, "Звук собеседника");
+        let (microphone, input) = volume_row(&body, "Микрофон");
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 18);
         buttons.set_halign(gtk::Align::Center);
         buttons.set_margin_top(8);
@@ -149,6 +222,26 @@ impl Bar {
             avatar,
             caller,
             clock,
+            input,
+            output,
+            refresh,
+            syncing: Cell::new(false),
+            note,
+            demo_audio: RefCell::new(CallAudio {
+                devices: vec![
+                    CallDevice {
+                        input: true,
+                        id: "demo-mic".into(),
+                        name: "Микрофон гарнитуры · Демо".into(),
+                    },
+                    CallDevice {
+                        input: false,
+                        id: "demo-out".into(),
+                        name: "Беспроводные наушники · Демо".into(),
+                    },
+                ],
+                ..Default::default()
+            }),
             speaker,
             microphone,
             reopen,
@@ -232,6 +325,45 @@ impl Ui {
                 w.present()
             }
         ));
+        bar.refresh.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            move |_| {
+                let serial = ui.call_bar.view.borrow().serial;
+                ui.call_control(serial, CallAction::RefreshDevices);
+            }
+        ));
+        for (input, dropdown) in [(true, &bar.input), (false, &bar.output)] {
+            dropdown.connect_selected_notify(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |list| {
+                    let b = &ui.call_bar;
+                    if b.syncing.get() {
+                        return;
+                    }
+                    let v = b.view.borrow().clone();
+                    let Some(audio) = v.audio.as_ref() else {
+                        return;
+                    };
+                    let index = list.selected();
+                    let id = if index == 0 {
+                        String::new()
+                    } else {
+                        let Some(device) = audio
+                            .devices
+                            .iter()
+                            .filter(|d| d.input == input)
+                            .nth((index - 1) as usize)
+                        else {
+                            return;
+                        };
+                        device.id.clone()
+                    };
+                    ui.call_control(v.serial, CallAction::SelectDevice { input, id });
+                }
+            ));
+        }
         for slider in [&bar.speaker, &bar.microphone] {
             slider.connect_value_changed(glib::clone!(
                 #[weak(rename_to=ui)]
@@ -239,7 +371,7 @@ impl Ui {
                 move |_| {
                     let b = &ui.call_bar;
                     let v = b.view.borrow().clone();
-                    if v.phase == CallPhase::Active {
+                    if v.phase == CallPhase::Active && !b.syncing.get() {
                         ui.call_control(
                             v.serial,
                             CallAction::Levels {
@@ -309,6 +441,25 @@ impl Ui {
                 return;
             }
             match action {
+                CallAction::Levels {
+                    speaker,
+                    microphone,
+                } => {
+                    let mut demo = self.call_bar.demo_audio.borrow_mut();
+                    demo.settings.microphone = microphone;
+                    demo.settings.speaker = speaker;
+                    return;
+                }
+                CallAction::SelectDevice { input, id } => {
+                    let mut demo = self.call_bar.demo_audio.borrow_mut();
+                    if input {
+                        demo.settings.input = id
+                    } else {
+                        demo.settings.output = id
+                    }
+                    demo.revision += 1;
+                }
+                CallAction::RefreshDevices => self.call_bar.demo_audio.borrow_mut().revision += 1,
                 CallAction::Mute(on) => v.muted = on,
                 CallAction::Answer => v.phase = CallPhase::Active,
                 CallAction::End => {
@@ -473,9 +624,12 @@ impl Ui {
         #[cfg(not(windows))]
         popup.present();
     }
-    fn render_call(self: &Rc<Self>, v: CallView) {
+    fn render_call(self: &Rc<Self>, mut v: CallView) {
         use CallPhase::*;
         let b = &self.call_bar;
+        if v.phase == Active && self.is_demo.get() {
+            v.audio = Some(Arc::new(b.demo_audio.borrow().clone()));
+        }
         let prev = b.view.replace(v.clone());
         let ended = v.phase == Ended;
         let active = v.phase == Active;
@@ -513,9 +667,23 @@ impl Ui {
             b.avatar.set_text(Some(&title));
             b.caller.set_text(&title);
             b.caller.set_tooltip_text(Some(&title));
-            b.speaker.set_value(100.);
-            b.microphone.set_value(100.);
+
             b.show_controls(&parent);
+        }
+        if active {
+            b.note.set_text(&v.note);
+            b.note.set_visible(!v.note.is_empty());
+            let initial = prev.phase != Active || prev.serial != v.serial;
+            if let Some(audio) = &v.audio
+                && (initial || prev.audio.as_ref().map(|a| a.revision) != Some(audio.revision))
+            {
+                let rebuild = initial
+                    || prev
+                        .audio
+                        .as_ref()
+                        .is_none_or(|a| a.devices != audio.devices);
+                b.sync_audio(audio, initial, rebuild);
+            }
         }
         b.title.set_text(&title);
         b.title.set_tooltip_text(Some(&title));
@@ -596,6 +764,10 @@ fn voice_controls_follow_account_across_chats() {
         assert!(b.root.width() <= 360);
         let controls = b.controls.borrow().clone().unwrap();
         settle(|| controls.is_mapped() && b.record.is_visible());
+        b.input.set_selected(1);
+        b.output.set_selected(1);
+        b.refresh.emit_clicked();
+        assert_eq!(b.output.selected(), 1);
         b.speaker.set_value(70.);
         b.microphone.set_value(115.);
         settle(|| !ui.root.is_transition_running() && !menu.is_mapped());
@@ -671,7 +843,10 @@ fn voice_controls_follow_account_across_chats() {
             assert!(b.popup.borrow().is_none());
             assert_eq!(b.controls.borrow().is_some(), serial == 3);
             if serial == 3 {
-                assert_eq!(b.microphone.value(), 100.);
+                assert_eq!(b.microphone.value(), 115.);
+                assert_eq!(b.speaker.value(), 70.);
+                assert_eq!(b.input.selected(), 1);
+                assert_eq!(b.output.selected(), 1);
                 b.hangup.emit_clicked();
             }
         }
