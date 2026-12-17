@@ -11,6 +11,7 @@ mod desktop_notifications;
 pub(crate) mod history_updates;
 mod history_window;
 mod message_actions;
+mod music;
 pub(crate) mod playback_chunk;
 mod poll_voters;
 mod reaction_menu;
@@ -44,7 +45,7 @@ use anyhow::{Context, Result, bail, ensure};
 use grammers_client::client::{
     GlobalSearchIter, LoginToken, PasswordToken, PhoneLogin, QrLogin, SearchIter,
 };
-use grammers_client::media::{Downloadable, InputMedia, Media, PhotoSize, Uploaded};
+use grammers_client::media::{Document, Downloadable, InputMedia, Media, PhotoSize, Uploaded};
 use grammers_client::message::{InputMessage, Message as TelegramMessage};
 use grammers_client::peer::Peer;
 use grammers_client::sender::{SenderPool, SenderPoolHandle, UpdatesConfiguration};
@@ -3148,7 +3149,18 @@ impl Telegram {
         sticker: bool,
     ) -> Result<PlaybackSource> {
         let peer = self.peer(chat).await?;
-        let mut media = self.attachment_media(peer, id).await?;
+        self.play_origin(music::Origin::Message(peer, id), progress, whole, sticker)
+            .await
+    }
+
+    async fn play_origin(
+        self: &Arc<Self>,
+        origin: music::Origin,
+        progress: watch::Sender<PlaybackProgress>,
+        whole: bool,
+        sticker: bool,
+    ) -> Result<PlaybackSource> {
+        let mut media = origin.resolve(self).await?;
         let kind = playable_media(&media).context("Это вложение нельзя воспроизвести")?;
         if sticker {
             ensure!(
@@ -3166,10 +3178,11 @@ impl Telegram {
                 kind,
                 move |index, block_size| {
                     let telegram = telegram.clone();
+                    let origin = origin.clone();
                     let cached = cached.clone();
                     Box::pin(async move {
                         telegram
-                            .playback_chunk(peer, id, index, block_size, &cached)
+                            .playback_chunk(&origin, index, block_size, &cached)
                             .await
                     })
                 },
@@ -3197,7 +3210,7 @@ impl Telegram {
                 }
                 Ok(None) => return Ok(PlaybackSource::File(output.finish(kind).await?)),
                 Err(error) if !retried && expired_file_reference(&error) => {
-                    media = self.attachment_media(peer, id).await?;
+                    media = origin.resolve(self).await?;
                     ensure!(
                         attachment_id(&media) == identity
                             && playable_media(&media) == Some(kind)
@@ -3220,8 +3233,7 @@ impl Telegram {
 
     async fn playback_chunk(
         &self,
-        peer: PeerRef,
-        id: i32,
+        origin: &music::Origin,
         index: i32,
         block_size: i32,
         cached: &Mutex<playback_chunk::Cached<Media>>,
@@ -3236,7 +3248,7 @@ impl Telegram {
                     .next()
                     .await
             },
-            || self.attachment_media(peer, id),
+            || origin.resolve(self),
             |refreshed, original| {
                 attachment_id(refreshed) == attachment_id(original)
                     && refreshed.size() == original.size()
@@ -5233,6 +5245,21 @@ fn playable_media(media: &Media) -> Option<PlayableMedia> {
                 None
             }
         })
+}
+
+fn document_media(document: enums::Document) -> Document {
+    Document::from_raw_media(types::MessageMediaDocument {
+        nopremium: false,
+        spoiler: false,
+        video: false,
+        round: false,
+        voice: false,
+        document: Some(document),
+        alt_documents: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    })
 }
 
 fn audio_info(media: &Media) -> Option<AudioInfo> {

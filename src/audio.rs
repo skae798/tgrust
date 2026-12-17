@@ -274,7 +274,7 @@ fn line(text: &str) -> gtk::Label {
 
 pub struct InlinePlayer {
     context: PlaybackContext,
-    card: RefCell<AudioCard>,
+    card: RefCell<Option<AudioCard>>,
     source: RefCell<Option<Arc<PlaybackSource>>>,
     stream: Cell<Option<Status>>,
     commands: RefCell<Option<mpsc::Sender<Command>>>,
@@ -289,7 +289,7 @@ pub struct InlinePlayer {
 impl InlinePlayer {
     pub fn open(
         context: PlaybackContext,
-        card: AudioCard,
+        card: Option<AudioCard>,
         toasts: adw::ToastOverlay,
         mix: Mix,
         changed: impl Fn(&InlinePlayer) + 'static,
@@ -312,7 +312,7 @@ impl InlinePlayer {
     }
 
     pub fn attach(&self, card: AudioCard) {
-        self.card.replace(card);
+        self.card.replace(Some(card));
         self.update();
     }
 
@@ -461,11 +461,13 @@ impl InlinePlayer {
         let stream = self.stream.get();
         let loading = self.loading.borrow();
         let failed = self.failed.get();
-        self.card.borrow().update(
-            stream.as_ref().filter(|_| !failed && loading.is_none()),
-            loading.as_deref(),
-            failed,
-        );
+        if let Some(card) = self.card.borrow().as_ref() {
+            card.update(
+                stream.as_ref().filter(|_| !failed && loading.is_none()),
+                loading.as_deref(),
+                failed,
+            );
+        }
         (self.changed)(self);
     }
 }
@@ -479,7 +481,9 @@ impl Drop for InlinePlayer {
             stream.cancel();
         }
         self.commands.take();
-        self.card.get_mut().update(None, None, false);
+        if let Some(card) = self.card.get_mut() {
+            card.update(None, None, false);
+        }
     }
 }
 
@@ -528,7 +532,7 @@ mod tests {
             let window = gtk::Window::builder().child(&toasts).build();
             window.present();
             let started = Instant::now();
-            let player = InlinePlayer::open(context, card, toasts, Mix::default(), |_| {});
+            let player = InlinePlayer::open(context, Some(card), toasts, Mix::default(), |_| {});
             let mut longest = Duration::ZERO;
             loop {
                 let tick = Instant::now();

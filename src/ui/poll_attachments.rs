@@ -452,7 +452,7 @@ impl Ui {
                 );
             }
         } else if let Some(kind) = media.playback {
-            self.stop_audio();
+            self.pause_for_video();
             let client = self.client.borrow().clone();
             let demo = self.is_demo.get();
             let selected_video = demo
@@ -484,6 +484,7 @@ impl Ui {
                 }),
             };
             let viewer = crate::media_viewer::open(&window, context, Some(save));
+            self.music_viewer_controls(&viewer);
             self.media_viewer.set(Some(&viewer));
         }
     }

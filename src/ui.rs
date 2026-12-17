@@ -22,6 +22,7 @@ mod live_history_tests;
 mod menu_tests;
 #[cfg(test)]
 mod message_actions_tests;
+mod music;
 #[cfg(windows)]
 mod notification_actions;
 #[cfg(test)]
@@ -89,9 +90,14 @@ enum ImageCacheEntry {
     Unavailable(Instant),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioOrigin {
+    Message(i64, i32),
+    Profile(i64),
+}
+
 struct InlineAudio {
-    chat: i64,
-    id: i32,
+    origin: AudioOrigin,
     media: PlayableMedia,
     player: Rc<crate::audio::InlinePlayer>,
 }
@@ -241,6 +247,7 @@ struct Ui {
     bot_reply_visibility: RefCell<HashMap<Conversation, (i32, crate::model::BotMarkup, bool)>>,
     bot_reply_request: RefCell<Option<bot_controls::Owned>>,
     panel: player::Panel,
+    music: music::Library,
     upload_bar: gtk::Box,
     upload_name: gtk::Label,
     upload_meter: gtk::ProgressBar,
@@ -485,7 +492,10 @@ fn build_window_sized(
         adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 680sp").unwrap());
     breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(breakpoint);
-    root.add_named(&split, Some("chats"));
+    let workspace = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    split.set_vexpand(true);
+    workspace.append(&split);
+    root.add_named(&workspace, Some("chats"));
 
     let sidebar = adw::ToolbarView::new();
     sidebar.add_css_class("chat-sidebar");
@@ -510,6 +520,8 @@ fn build_window_sized(
     let blocked_button =
         crate::action_menu::button("Заблокированные", "action-unavailable-symbolic");
     menu_body.append(&blocked_button);
+    let music_button = crate::action_menu::button("Музыка профиля", "audio-x-generic-symbolic");
+    menu_body.append(&music_button);
     let proxy_button = crate::action_menu::button("Прокси", "network-wired-symbolic");
     menu_body.append(&proxy_button);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -880,7 +892,7 @@ fn build_window_sized(
     download_bar.set_visible(false);
     conversation.append(&download_bar);
     let panel = player::Panel::new(demo);
-    conversation.append(&panel.root);
+    workspace.append(&panel.root);
     conversation.append(&reply_bar);
     conversation.append(&upload_bar);
     conversation.append(&slow_mode_label);
@@ -1039,6 +1051,7 @@ fn build_window_sized(
         bot_reply_visibility: RefCell::new(HashMap::new()),
         bot_reply_request: RefCell::new(None),
         panel,
+        music: music::Library::new(demo),
         upload_bar,
         upload_name,
         upload_meter,
@@ -1145,6 +1158,16 @@ fn build_window_sized(
         has_older: Cell::new(false),
     });
     ui.connect_panel();
+    music_button.connect_clicked(glib::clone!(
+        #[weak]
+        ui,
+        #[weak]
+        menu_popup,
+        move |_| {
+            menu_popup.popdown();
+            ui.open_music();
+        }
+    ));
     // Changing the timestamp font can reflow every row above the viewport.
     // Preserve any pending navigation or unread target from history loading.
     #[cfg(windows)]
@@ -1299,7 +1322,7 @@ fn build_window_sized(
         ui,
         move |split| {
             if split.is_collapsed() && !split.shows_content() {
-                ui.stop_audio();
+                ui.stop_voice();
             }
         }
     ));
@@ -5085,7 +5108,7 @@ impl Ui {
         }
         if previous != Some(target) || anchor.is_some() {
             self.cancel_bot_password();
-            self.stop_audio();
+            self.stop_voice();
             if let Some(dialog) = self
                 .sender_moderation_dialog
                 .upgrade()
@@ -6132,7 +6155,13 @@ impl Ui {
         };
         self.set_history_position(position);
         if self.inline_audio.borrow().as_ref().is_some_and(|audio| {
-            self.messages.borrow().get(&audio.id).is_none_or(|message| {
+            let AudioOrigin::Message(chat, id) = audio.origin else {
+                return false;
+            };
+            if self.selection.get() != Some(chat) || !self.loaded.get() {
+                return false;
+            }
+            self.messages.borrow().get(&id).is_none_or(|message| {
                 message.ephemeral
                     || message.playback != Some(audio.media)
                     || !self.media_visible(message)
@@ -6853,8 +6882,7 @@ impl Ui {
                 self,
                 move |fraction| {
                     if let Some(audio) = ui.inline_audio.borrow().as_ref()
-                        && audio.chat == chat
-                        && audio.id == id
+                        && audio.origin == AudioOrigin::Message(chat, id)
                     {
                         audio.player.seek(fraction);
                     }
@@ -6862,8 +6890,7 @@ impl Ui {
             ));
             content.set_widget_name(&format!("attachment-{id}"));
             if let Some(audio) = self.inline_audio.borrow().as_ref()
-                && audio.chat == chat
-                && audio.id == id
+                && audio.origin == AudioOrigin::Message(chat, id)
             {
                 audio.player.attach(card.clone());
             }
@@ -7440,6 +7467,32 @@ impl Ui {
                     #[weak(rename_to = ui)]
                     self,
                     move || ui.open_playback(chat, id, media)
+                ),
+            );
+        }
+        if self.music_eligible(message) {
+            add_menu_button(
+                &menu,
+                "Добавить в музыку профиля",
+                "list-add-symbolic",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.add_music(chat, id)
+                ),
+            );
+        }
+        if let Some(album) = message.album
+            && self.album_song_ids(message, album).len() > 1
+        {
+            add_menu_button(
+                &menu,
+                "Добавить все треки в профиль",
+                "list-add-symbolic",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.add_album_music(chat, id, album)
                 ),
             );
         }
@@ -9637,7 +9690,9 @@ impl Ui {
                     }
                     match (chat, id) {
                         (1, 83) => Some(demo::FILE_CONTENT.as_bytes().to_vec()),
-                        (5, 1) => Some(include_bytes!("../data/demo-audio.wav").to_vec()),
+                        (5, 1) | (2, 3..=5) => {
+                            Some(include_bytes!("../data/demo-audio.wav").to_vec())
+                        }
                         (5, 2) => Some(include_bytes!("../data/demo-video.webm").to_vec()),
                         (5, 3) => Some(include_bytes!("../data/demo-voice.ogg").to_vec()),
                         (1, 84) | (3, 1) | (6, 2) | (6, demo::SAMPLE_QUIZ_ID) => Some(
@@ -9780,7 +9835,7 @@ impl Ui {
                 .inline_audio
                 .borrow()
                 .as_ref()
-                .filter(|audio| audio.chat == chat && audio.id == id)
+                .filter(|audio| audio.origin == AudioOrigin::Message(chat, id))
                 .map(|audio| audio.player.clone());
             if let Some(player) = active {
                 if player.is_loading() {
@@ -9792,7 +9847,7 @@ impl Ui {
             }
         }
         if matches!(media, PlayableMedia::Video { .. }) {
-            self.stop_audio();
+            self.pause_for_video();
             self.preview_generation(reuse.is_some());
         } else if self.inline_audio.take().is_none() {
             // Moving through the queue must not close a photo opened during playback.
@@ -9846,6 +9901,7 @@ impl Ui {
                 reuse,
                 |window, header| self.gallery(window, header, chat, id),
             );
+            self.music_viewer_controls(&viewer);
             self.media_viewer.set(Some(&viewer));
         }
     }
@@ -9966,6 +10022,7 @@ impl Ui {
         header.pack_start(&copy_button);
         toolbar.add_top_bar(&header);
         toasts.set_child(Some(&toolbar));
+        self.compact_player(&toolbar);
         viewer.set_content(Some(&toasts));
         if let Some((chat, id)) = item {
             self.gallery(&viewer, &header, chat, id);

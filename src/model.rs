@@ -5055,3 +5055,24 @@ mod tests {
         assert!(!poll.can_vote_at(1_799_999_999));
     }
 }
+
+/// Account-scoped Telegram document. File references stay in memory.
+#[derive(Clone)]
+pub struct MusicTrack {
+    pub id: i64,
+    pub title: String,
+    pub artist: String,
+    pub duration: u32,
+    pub access_hash: i64,
+    pub file_reference: Vec<u8>,
+}
+
+impl MusicTrack {
+    pub fn display_name(&self) -> String {
+        if self.artist.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{} · {}", self.artist, self.title)
+        }
+    }
+}
