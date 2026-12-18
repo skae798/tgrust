@@ -2449,6 +2449,8 @@ pub struct Message {
     pub can_edit: bool,
     pub can_moderate_sender: bool,
     pub can_delete: bool,
+    pub unread_reaction: bool,
+    pub unread_mention: bool,
     pub can_close_poll: bool,
     pub can_forward: bool,
     pub forwarded: bool,
@@ -3314,6 +3316,8 @@ pub enum HistoryScroll {
 
 #[derive(Clone, Copy, Default)]
 pub struct HistoryView {
+    /// Highest cursor already accounted for when leaving this viewport.
+    pub seen_through: i32,
     pub position: HistoryScroll,
     pub has_newer: bool,
     pub unread_boundary: Option<i32>,
@@ -4334,6 +4338,8 @@ mod tests {
                 can_edit: false,
                 can_moderate_sender: false,
                 can_delete: false,
+                unread_reaction: false,
+                unread_mention: false,
                 can_close_poll: false,
                 can_forward: false,
                 forwarded: false,

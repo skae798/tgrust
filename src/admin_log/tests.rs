@@ -62,6 +62,7 @@ fn affected_author_and_actor_are_visible_before_expanding_the_event() {
         open(
             &anchor,
             AdminLogContext {
+                thumbnail: Box::new(|_, _| {}),
                 file: Box::new(|_, _, _| {}),
                 runtime: runtime.handle().clone(),
                 copy: None,
@@ -266,6 +267,7 @@ fn deleted_text_exposes_a_confirmed_copy_action() {
         open(
             &anchor,
             AdminLogContext {
+                thumbnail: Box::new(|_, _| {}),
                 file: Box::new(|_, _, _| {}),
                 runtime: runtime.handle().clone(),
                 avatar: Box::new(|_, _| {}),
@@ -422,6 +424,7 @@ fn open_pending_copy(
     open(
         anchor,
         AdminLogContext {
+            thumbnail: Box::new(|_, _| {}),
             file: Box::new(|_, _, _| {}),
             runtime: runtime.handle().clone(),
             avatar: Box::new(|_, _| {}),

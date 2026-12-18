@@ -606,7 +606,8 @@ fn files(
         let (media, name) = super::attachment_from_raw(m.media.as_ref()?, m.id)?;
         let file = super::attachment_id(&media)?;
         let playback = super::playable_media(&media);
-        let preview = matches!(media, Media::Photo(_)) || super::thumbnail(&media).is_some();
+        let preview = super::thumbnail(&media).is_some()
+            || matches!(&media, Media::Photo(p) if !p.is_spoiler());
         Some((
             LogFile {
                 chat,
@@ -720,6 +721,10 @@ impl Telegram {
         self.play_origin(super::music::Origin::Journal(file), progress, whole, false)
             .await
     }
+    pub async fn log_thumbnail(&self, file: &LogFile) -> Result<Vec<u8>> {
+        self.media_thumbnail(self.log_media(file).await?).await
+    }
+
     pub async fn log_photo(&self, file: &LogFile) -> Result<Vec<u8>> {
         self.photo_preview_at(file.chat, file.message, None, Some(file))
             .await
@@ -745,6 +750,22 @@ mod tests {
         let mut message = types::Message::from_bytes(&bytes).unwrap();
         message.from_id = Some(types::PeerUser { user_id: 7 }.into());
         message
+    }
+
+    #[test]
+    fn retained_pins_keep_text_without_exposing_journal_content() {
+        let mut m = synthetic_message();
+        m.noforwards = true;
+        m.ttl_period = Some(86400);
+        m.message = "  План\n  встречи ☀️".into();
+        let chat = raw_peer_id(&m.peer_id)
+            .unwrap()
+            .bot_api_dialog_id()
+            .unwrap();
+        let raw = m.into();
+        assert!(message_excerpt(&raw).is_none());
+        let page = super::super::chat_tools::pin_page(vec![raw], chat.into(), 0);
+        assert_eq!(page.rows[0].1, "План встречи ☀️");
     }
 
     #[test]

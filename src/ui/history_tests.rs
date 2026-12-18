@@ -998,3 +998,76 @@ fn deep_history_reopens_at_the_same_pixel_and_can_page_both_ways() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn unread_cursor_advanced_inside_cached_page() {
+    gtk::test_synced(|| {
+        let (window, ui) = scene("io.github.skae798.tgrust.CursorInside", 160);
+        assert!(ui.messages.borrow().contains_key(&110));
+        ui.show_chat(2, None);
+        settle("away", || ui.history_scroll.get().is_none());
+        {
+            let mut chats = ui.chats.borrow_mut();
+            let chat = chats.iter_mut().find(|c| c.id == 1).unwrap();
+            chat.read_inbox_max_id = 110;
+            chat.unread = 130;
+        }
+        ui.show_chat(1, None);
+        settle("new boundary", || ui.history_scroll.get().is_none());
+        assert_eq!(ui.unread_boundary.get(), Some(110));
+        let bounds = ui
+            .message_bubble(111)
+            .unwrap()
+            .compute_bounds(&ui.scroll)
+            .unwrap();
+        assert!(bounds.y() >= 0. && bounds.y() < 100.);
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn activity_jumps_only_read_visible_rows() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            scene_with_count_at_width("io.github.skae798.tgrust.ActivityJump", 0, 240, 360);
+        let target = ui.conversation().unwrap();
+        ui.activity.show(true, (1..=50).collect());
+        ui.messages
+            .borrow_mut()
+            .get_mut(&240)
+            .unwrap()
+            .unread_reaction = true;
+        ui.read_visible_activity(target);
+        assert!(!ui.messages.borrow()[&240].unread_reaction);
+        assert!(ui.activity.buttons[1].is_visible());
+        ui.activity.show(true, vec![210, 240]);
+        ui.activity.show(false, vec![220]);
+        ui.read_visible_activity(target);
+        assert!(ui.activity.buttons.iter().all(|b| b.is_visible()));
+        ui.input.buffer().set_text("Мой черновик");
+        settle("transition", || !ui.root.is_transition_running());
+        super::appearance_tests::paint(&window);
+        super::menu_tests::snapshot(&window, "activity-jump");
+        ui.activity.buttons[1].emit_clicked();
+        settle("reaction", || ui.history_scroll.get().is_none());
+        ui.read_visible_activity(target);
+        assert!(!ui.activity.buttons[1].is_visible());
+        assert!(ui.activity.buttons[0].is_visible());
+        ui.activity.buttons[0].emit_clicked();
+        settle("mention", || ui.history_scroll.get().is_none());
+        ui.read_visible_activity(target);
+        assert!(!ui.activity.buttons[0].is_visible());
+        assert_eq!(editor_text(&ui.input.buffer()).text, "Мой черновик");
+        ui.activity.show(false, vec![10]);
+        ui.activity.buttons[0].emit_clicked();
+        settle("uncached", || {
+            ui.history_scroll.get().is_none() && ui.message_bubble(10).is_some()
+        });
+        assert_eq!(ui.search_anchor.get(), Some(10));
+        ui.show_chat(2, None);
+        assert!(!ui.activity.buttons[0].is_visible());
+        window.close();
+    });
+}

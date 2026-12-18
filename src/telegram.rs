@@ -773,11 +773,7 @@ impl Telegram {
                     ReceivedChange::Reactions {
                         chat: chat.unwrap(),
                         message: value.msg_id,
-                        unread: raw
-                            .recent_reactions
-                            .iter()
-                            .flatten()
-                            .any(|enums::MessagePeerReaction::Reaction(item)| item.unread),
+                        unread: has_unread_reaction(raw),
                         reactions: project_reactions(raw),
                         minimal: raw.min,
                     }
@@ -3416,17 +3412,20 @@ impl Telegram {
                     attachment_id(&attachment) == Some(media),
                     "Вложение в сообщении изменилось"
                 );
-                let (sizes, dc) = match attachment {
-                    Media::Photo(photo) if !photo.is_spoiler() => (photo.thumbs(), photo.dc_id()),
-                    Media::Document(document) if !document.is_spoiler() => {
-                        (document.thumbs(), document.dc_id())
-                    }
-                    _ => bail!("Миниатюра недоступна"),
-                };
-                let thumbnail = pick_thumbnail(sizes).context("Миниатюра недоступна")?;
-                self.load_image(&PhotoPreview { thumbnail, dc }).await
+                self.media_thumbnail(attachment).await
             }
         }
+    }
+    async fn media_thumbnail(&self, attachment: Media) -> Result<Vec<u8>> {
+        let (sizes, dc) = match attachment {
+            Media::Photo(photo) if !photo.is_spoiler() => (photo.thumbs(), photo.dc_id()),
+            Media::Document(document) if !document.is_spoiler() => {
+                (document.thumbs(), document.dc_id())
+            }
+            _ => bail!("Миниатюра недоступна"),
+        };
+        let thumbnail = pick_thumbnail(sizes).context("Миниатюра недоступна")?;
+        self.load_image(&PhotoPreview { thumbnail, dc }).await
     }
 
     async fn load_image(&self, source: &impl Downloadable) -> Result<Vec<u8>> {
@@ -4440,6 +4439,13 @@ fn update_retry_delay(error: &InvocationError, backoff: Duration) -> Duration {
     backoff
 }
 
+fn has_unread_reaction(raw: &types::MessageReactions) -> bool {
+    raw.recent_reactions
+        .iter()
+        .flatten()
+        .any(|enums::MessagePeerReaction::Reaction(item)| item.unread)
+}
+
 fn message_view(
     message: &TelegramMessage,
     self_id: Option<PeerId>,
@@ -4541,6 +4547,8 @@ fn message_view(
         playback,
         audio,
         thumbnail,
+        unread_reaction: matches!(&message.raw,enums::Message::Message(m) if m.reactions.as_ref().is_some_and(|enums::MessageReactions::Reactions(r)|has_unread_reaction(r))),
+        unread_mention: matches!(&message.raw,enums::Message::Message(m) if m.mentioned && m.media_unread),
         can_close_poll: poll.is_some() && poll_management::can_close_poll(message),
         poll,
         sticker,

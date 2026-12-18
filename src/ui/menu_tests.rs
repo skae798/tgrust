@@ -814,11 +814,11 @@ fn reaction_people_filter_toggle_and_chat_switch() {
         ui.add_demo_messages(1.into(), vec![item.clone()]);
         settle(|| ui.history_scroll.get().is_none());
         let target = ui.conversation().unwrap();
-        ui.reaction_read_pending.set(true);
-        ui.acknowledge_reactions(2.into());
-        assert!(ui.reaction_read_pending.get());
-        ui.acknowledge_reactions(target);
-        assert!(!ui.reaction_read_pending.get());
+        ui.activity.show(true, vec![241]);
+        ui.read_visible_activity(2.into());
+        assert!(ui.activity.buttons[1].is_visible());
+        ui.read_visible_activity(target);
+        assert!(!ui.activity.buttons[1].is_visible());
         let chip = button(&ui.message_bubble(241).unwrap(), "👍 3");
         chip.emit_clicked();
         assert!(ui.messages.borrow()[&241].reactions[0].chosen);

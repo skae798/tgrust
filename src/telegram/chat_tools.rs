@@ -98,10 +98,35 @@ pub(super) fn pin_page(
         {
             continue;
         }
-        rows.push((
-            m.id,
-            admin_log::message_excerpt(&raw).unwrap_or_else(|| "Закреплённое сообщение".into()),
-        ));
+        rows.push((m.id, pin_text(m)));
     }
     PinPage { rows, next }
+}
+
+// Pin captions are part of the current chat. A retention period or a forwarding
+// restriction does not make an accessible message a self-destructing attachment.
+fn pin_text(m: &types::Message) -> String {
+    use enums::MessageMedia as M;
+    let media = m.media.as_ref();
+    if matches!(media,Some(M::Photo(p)) if p.ttl_seconds.is_some())
+        || matches!(media,Some(M::Document(d)) if d.ttl_seconds.is_some())
+    {
+        return "Вложение с таймером".into();
+    }
+    let text = quote_preview(&m.message, m.entities.as_deref().unwrap_or_default());
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !clean.is_empty() {
+        return clean.chars().take(500).collect();
+    }
+    match media {
+        Some(M::Photo(_)) => "Фото".into(),
+        Some(M::Poll(p)) => {
+            let enums::Poll::Poll(poll) = &p.poll;
+            poll_question(&poll.question)
+        }
+        Some(raw) => attachment_from_raw(raw, m.id)
+            .map(|(media, name)| playable_media(&media).map_or(name, |kind| kind.title().into()))
+            .unwrap_or_else(|| "Вложение".into()),
+        None => "Закреплённое сообщение".into(),
+    }
 }

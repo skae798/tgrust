@@ -1,3 +1,4 @@
+mod activity;
 mod admin_log_copy;
 #[cfg(test)]
 mod appearance_tests;
@@ -211,8 +212,7 @@ struct Ui {
     force_latest: Cell<bool>,
     unread_boundary: Cell<Option<i32>>,
     unread_position_pending: Cell<bool>,
-    reaction_read_pending: Cell<bool>,
-    reaction_read_busy: Cell<bool>,
+    activity: activity::Activity,
     reaction_dialog: glib::WeakRef<adw::Dialog>,
     read_timer: RefCell<Option<glib::SourceId>>,
     read_receipts: RefCell<HashMap<Conversation, (u64, i32)>>,
@@ -816,6 +816,7 @@ fn build_window_sized(
     history_overlay.add_css_class("chat-history");
     history_overlay.set_vexpand(true);
     history_overlay.set_child(Some(&scroll));
+    let activity = activity::Activity::new(&history_overlay);
     let message_menu = gtk::Popover::new();
     crate::action_menu::navigation(&message_menu);
     message_menu.set_has_arrow(false);
@@ -1080,8 +1081,7 @@ fn build_window_sized(
         force_latest: Cell::new(false),
         unread_boundary: Cell::new(None),
         unread_position_pending: Cell::new(false),
-        reaction_read_pending: Cell::new(false),
-        reaction_read_busy: Cell::new(false),
+        activity,
         reaction_dialog: glib::WeakRef::new(),
         read_timer: RefCell::new(None),
         read_receipts: RefCell::new(HashMap::new()),
@@ -1229,6 +1229,7 @@ fn build_window_sized(
     });
     ui.connect_panel();
     ui.connect_calls();
+    ui.connect_activity();
     ui.connect_pins();
     music_button.connect_clicked(glib::clone!(
         #[weak]
@@ -1798,6 +1799,11 @@ fn build_window_sized(
                 ui.focus_chat_row(id);
             }
         }
+    ));
+    window.connect_visible_dialog_notify(glib::clone!(
+        #[weak]
+        ui,
+        move |_| ui.schedule_visible_read()
     ));
     window.connect_is_active_notify(glib::clone!(
         #[weak]
@@ -4683,6 +4689,15 @@ impl Ui {
         admin_log::open(
             anchor,
             AdminLogContext {
+                thumbnail: Box::new(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |picture, file| {
+                        if file.chat == chat {
+                            ui.log_thumbnail(picture, file.clone());
+                        }
+                    }
+                )),
                 runtime: self.runtime.clone(),
                 file: Box::new(glib::clone!(
                     #[weak(rename_to=ui)]
@@ -5272,7 +5287,7 @@ impl Ui {
             self.set_chat_writability(chat.can_write);
             if visible {
                 if reveal {
-                    self.reaction_read_pending.set(true);
+                    self.refresh_activity();
                 }
                 if self.received_render_pending.get() {
                     if let Some((boundary, _)) = self.deferred_unread(target) {
@@ -5305,6 +5320,15 @@ impl Ui {
             if self.search_anchor.get().is_none() && self.loaded.get() {
                 let refreshed = self.history_refreshed.get().unwrap_or(now);
                 let mut view = HistoryView {
+                    seen_through: self
+                        .known_read_cursor(previous)
+                        .max(self.visible_history_max(true).unwrap_or_default())
+                        .max(
+                            self.read_receipts
+                                .borrow()
+                                .get(&previous)
+                                .map_or(0, |(_, id)| *id),
+                        ),
                     position: self.history_scroll.get().unwrap_or_else(|| {
                         if !self.has_newer.get() && self.history_at_bottom() {
                             HistoryScroll::Bottom
@@ -5347,8 +5371,12 @@ impl Ui {
         if let Some(dialog) = self.reaction_dialog.upgrade() {
             dialog.force_close();
         }
-        self.reaction_read_pending.set(!overview);
-        self.reaction_read_busy.set(false);
+        // End kinetic scrolling before reusing the viewport for another chat.
+        if self.scroll.is_kinetic_scrolling() {
+            self.scroll.set_kinetic_scrolling(false);
+            self.scroll.set_kinetic_scrolling(true);
+        }
+        self.activity.reset();
         self.cancel_visible_read();
         let unread = topic.as_ref().map_or(chat.unread, |topic| topic.unread);
         let read_max = topic
@@ -5399,6 +5427,9 @@ impl Ui {
         self.content
             .set_visible_child_name(if overview { "forum" } else { "conversation" });
         self.refresh_pins();
+        if !overview {
+            self.refresh_activity();
+        }
         let buffer = self.input.buffer();
         if overview {
             buffer.set_text("");
@@ -5424,9 +5455,13 @@ impl Ui {
                     // A stale partial window can no longer locate the first unread message
                     // after a different client has read beyond the loaded range.
                     let last = cached.messages.last_key_value().map_or(0, |(&id, _)| id);
-                    let advanced = cached.view.has_newer
-                        && cached.view.unread_boundary.is_some()
-                        && (unread == 0 || read_max >= last);
+                    // The server cursor can also advance *inside* this cached page
+                    // while another client is reading it. A new unread boundary
+                    // then supersedes the old one even if the last row is unchanged.
+                    let advanced = cached.view.unread_boundary.is_some()
+                        && ((cached.view.has_newer && (unread == 0 || read_max >= last))
+                            || (read_max > cached.view.seen_through
+                                && !matches!(cached.view.position, HistoryScroll::Bottom)));
                     let new_unread = matches!(cached.view.position, HistoryScroll::Bottom)
                         && !cached.view.has_newer
                         && unread > 0
@@ -6819,7 +6854,7 @@ impl Ui {
                     // On Wayland the initial configure can reflow rows during
                     // this frame's layout, after the tick. Keep the anchor
                     // pending through that layout before enabling read tracking.
-                    if frame.get() == 2 && matches!(position, HistoryScroll::Message { .. }) {
+                    if frame.get() == 2 && !matches!(position, HistoryScroll::Value(_)) {
                         return glib::ControlFlow::Continue;
                     }
                 }
@@ -8999,6 +9034,8 @@ impl Ui {
                 can_edit: uploads.is_empty(),
                 can_moderate_sender: false,
                 can_delete: true,
+                unread_reaction: false,
+                unread_mention: false,
                 can_close_poll: false,
                 can_forward: true,
                 forwarded: false,
@@ -9385,6 +9422,8 @@ impl Ui {
                     can_edit: false,
                     can_moderate_sender: false,
                     can_delete: true,
+                    unread_reaction: false,
+                    unread_mention: false,
                     can_close_poll: false,
                     forwarded: true,
                     pinned: false,

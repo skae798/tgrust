@@ -21,7 +21,9 @@ use crate::profile::AvatarLoader;
 type LoadFuture = Pin<Box<dyn Future<Output = Result<AdminLogPage>> + Send>>;
 
 type FileAction = Box<dyn Fn(&gtk::Button, &crate::model::LogFile, bool)>;
+type Thumbnail = Box<dyn Fn(&gtk::Picture, &crate::model::LogFile)>;
 pub struct AdminLogContext {
+    pub thumbnail: Thumbnail,
     pub file: FileAction,
     pub runtime: Handle,
     pub load: Box<dyn Fn(AdminLogQuery, Option<i64>) -> LoadFuture>,
@@ -263,6 +265,103 @@ impl Log {
         self.status.set_visible(!message.is_empty());
     }
 
+    fn watch_thumbnail(self: &Rc<Self>, picture: &gtk::Picture, source: crate::model::LogFile) {
+        let pending = Rc::new(Cell::new(true));
+        let signals = Rc::new(RefCell::new(
+            None::<(
+                gtk::Adjustment,
+                glib::SignalHandlerId,
+                glib::SignalHandlerId,
+            )>,
+        ));
+        picture.connect_unmap(glib::clone!(
+            #[strong]
+            signals,
+            move |_| {
+                if let Some((adj, a, b)) = signals.take() {
+                    adj.disconnect(a);
+                    adj.disconnect(b);
+                }
+            }
+        ));
+        picture.connect_map(glib::clone!(
+            #[weak(rename_to=state)]
+            self,
+            move |pic| {
+                if !pending.get() {
+                    return;
+                }
+                let Some(scroll) = pic
+                    .ancestor(gtk::ScrolledWindow::static_type())
+                    .and_downcast::<gtk::ScrolledWindow>()
+                else {
+                    return;
+                };
+                // The adjustment changes before GTK lays out the new viewport.
+                // Coalesce changes and measure the card after allocation.
+                let queued = Rc::new(Cell::new(false));
+                let schedule = glib::clone!(
+                    #[weak]
+                    state,
+                    #[weak]
+                    scroll,
+                    #[weak]
+                    pic,
+                    #[strong]
+                    pending,
+                    #[strong]
+                    source,
+                    move || {
+                        if !pending.get() || queued.replace(true) {
+                            return;
+                        }
+                        glib::timeout_add_local_once(
+                            Duration::from_millis(60),
+                            glib::clone!(
+                                #[strong]
+                                queued,
+                                #[weak]
+                                state,
+                                #[weak]
+                                pic,
+                                #[weak]
+                                scroll,
+                                #[strong]
+                                pending,
+                                #[strong]
+                                source,
+                                move || {
+                                    queued.set(false);
+                                    if pending.get()
+                                        && pic.is_mapped()
+                                        && pic.compute_bounds(&scroll).is_some_and(|r| {
+                                            r.y() < scroll.height() as f32 + 160.
+                                                && r.y() + r.height() > -160.
+                                        })
+                                    {
+                                        pending.set(false);
+                                        (state.context.thumbnail)(&pic, &source);
+                                    }
+                                }
+                            ),
+                        );
+                    }
+                );
+                let adj = scroll.vadjustment();
+                let a = adj.connect_value_changed({
+                    let schedule = schedule.clone();
+                    move |_| schedule()
+                });
+                let b = adj.connect_changed({
+                    let schedule = schedule.clone();
+                    move |_| schedule()
+                });
+                signals.replace(Some((adj, a, b)));
+                schedule();
+            }
+        ));
+    }
+
     fn row(self: &Rc<Self>, entry: AdminLogEntry) -> gtk::Widget {
         let author = &entry.actor;
         let subtitle = glib::DateTime::from_unix_local(i64::from(entry.date))
@@ -339,15 +438,64 @@ impl Log {
                 label.set_text(&details);
                 body.append(&label);
             }
+            row.set_expanded(!entry.files.is_empty());
             for file in entry.files {
+                let can_open = file.preview || file.playback.is_some();
+                let card = gtk::Button::builder().hexpand(true).build();
+                let stack = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                card.set_child(Some(&stack));
+                let icon = gtk::Image::from_icon_name(if file.playback.is_some() {
+                    "media-playback-start-symbolic"
+                } else if file.preview {
+                    "image-x-generic-symbolic"
+                } else {
+                    "document-save-symbolic"
+                });
+                icon.set_pixel_size(28);
+                if file.preview {
+                    let frame = gtk::Overlay::new();
+                    frame.set_height_request(152);
+                    frame.set_child(Some(&icon));
+                    let picture = gtk::Picture::builder().can_shrink(true).build();
+                    picture.set_widget_name(&format!(
+                        "log-thumbnail-{}-{}",
+                        file.event, file.previous
+                    ));
+                    frame.add_overlay(&picture);
+                    stack.append(&frame);
+                    self.watch_thumbnail(&picture, file.clone());
+                    if file.playback.is_some() {
+                        let play = gtk::Image::from_icon_name("media-playback-start-symbolic");
+                        play.set_pixel_size(24);
+                        play.set_halign(gtk::Align::Center);
+                        play.set_valign(gtk::Align::Center);
+                        play.add_css_class("osd");
+                        frame.add_overlay(&play);
+                    }
+                } else {
+                    stack.append(&icon);
+                }
+                let source = file.clone();
+                card.connect_clicked(glib::clone!(
+                    #[weak(rename_to=state)]
+                    self,
+                    move |b| (state.context.file)(b, &source, can_open)
+                ));
+                card.set_tooltip_text(Some(if can_open {
+                    "Открыть вложение"
+                } else {
+                    "Сохранить вложение"
+                }));
                 let description = if file.previous {
                     format!("До изменения · {}", file.name)
                 } else {
                     file.name.clone()
                 };
-                let name = text(true);
+                let name = text(false);
                 name.set_text(&description);
-                body.append(&name);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                stack.append(&name);
+                body.append(&card);
                 let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 actions.set_homogeneous(true);
                 for (preview, title) in [(true, "Открыть"), (false, "Сохранить")] {

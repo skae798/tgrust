@@ -49,8 +49,9 @@ impl Pins {
             .valign(gtk::Align::Center)
             .build();
         let list = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        list.set_width_request(256);
         let scroll = gtk::ScrolledWindow::builder()
-            .min_content_width(242)
+            .width_request(256)
             .max_content_height(310)
             .propagate_natural_height(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -148,6 +149,11 @@ impl Ui {
         }
         for (id, text) in page.rows {
             let preview = label();
+            preview.set_single_line_mode(false);
+            preview.set_wrap(true);
+            preview.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            preview.set_lines(3);
+            preview.set_max_width_chars(30);
             preview.set_text(&text);
             let button = gtk::Button::builder()
                 .child(&preview)
@@ -183,6 +189,14 @@ impl Ui {
         let rows = pins.rows.borrow();
         if let Some((_, text)) = rows.first() {
             pins.label.set_text(text)
+        }
+        let resizing = pins.root.is_visible() == rows.is_empty();
+        if resizing && self.loaded.get() && self.history_scroll.get().is_none() {
+            self.set_history_position(if self.follow_live_history() {
+                HistoryScroll::Bottom
+            } else {
+                self.history_position()
+            });
         }
         pins.root.set_visible(!rows.is_empty());
         pins.menu.set_visible(rows.len() > 1 || page.next.is_some());
@@ -304,6 +318,31 @@ pub(super) fn demo_file(file: &LogFile) -> Option<Vec<u8>> {
     })
 }
 impl Ui {
+    pub(super) fn log_thumbnail(self: &Rc<Self>, picture: &gtk::Picture, file: LogFile) {
+        let weak = picture.downgrade();
+        let client = self.client.borrow().clone();
+        let demo = self.is_demo.get();
+        self.job(
+            async move {
+                if demo {
+                    return Ok(include_bytes!("../../data/demo-sticker.png").to_vec());
+                }
+                client
+                    .context("Нет подключения")?
+                    .log_thumbnail(&file)
+                    .await
+            },
+            move |_, result| {
+                if let Some(pic) = weak.upgrade()
+                    && let Ok(bytes) = result
+                    && let Ok(texture) =
+                        gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
+                {
+                    pic.set_paintable(Some(&texture));
+                }
+            },
+        );
+    }
     pub(super) fn log_file_action(
         self: &Rc<Self>,
         button: &gtk::Button,
@@ -409,6 +448,41 @@ mod tests {
     use super::super::bot_tests::{named, scene_at_width, settle};
     use super::super::menu_tests::{find_button, menu, snapshot};
     use super::*;
+    #[test]
+    #[ignore = "requires an isolated graphical display"]
+    fn late_pins_keep_the_bottom_in_a_narrow_chat() {
+        gtk::test_synced(|| {
+            let (window, ui) = super::super::history_tests::scene_with_count_at_width(
+                "io.github.skae798.tgrust.LatePins",
+                0,
+                240,
+                360,
+            );
+            assert!(ui.history_at_bottom());
+            ui.show_pins(
+                1.into(),
+                0,
+                PinPage {
+                    rows: vec![
+                        (209, "Важное сообщение".into()),
+                        (208, "Встреча в пятницу".into()),
+                    ],
+                    next: None,
+                },
+            );
+            settle(|| ui.history_scroll.get().is_none());
+            paint(&window);
+            assert!(ui.history_at_bottom());
+            assert_eq!(ui.pins.label.text(), "Важное сообщение");
+            ui.pins.menu.popup();
+            settle(|| ui.pins.list.is_mapped());
+            paint(&window);
+            assert!(ui.pins.list.width() >= 242);
+            snapshot(&ui.pins.list, "pin-list");
+            ui.pins.menu.popdown();
+            window.close();
+        });
+    }
     #[test]
     fn log_fixture_rejects_mismatched_message_and_file() {
         let mut file = demo::demo_log_file(demo::MODERATION_GROUP, 35).unwrap();
@@ -518,6 +592,12 @@ mod tests {
             assert!(!ui.messages.borrow().contains_key(&1037));
             paint(&window);
             assert!(open.grab_focus());
+            paint(&window);
+            settle(|| {
+                named(&widget, "log-thumbnail-37-false")
+                    .and_downcast::<gtk::Picture>()
+                    .is_some_and(|p| p.paintable().is_some())
+            });
             paint(&window);
             snapshot(&window, "journal-file");
             open.emit_clicked();

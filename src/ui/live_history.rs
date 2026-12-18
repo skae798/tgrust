@@ -132,9 +132,10 @@ pub(super) fn apply_change(
             message,
             reactions,
             minimal,
-            ..
+            unread,
         } if *chat == target.chat => {
             if let Some(message) = messages.get_mut(message) {
+                message.unread_reaction = *unread;
                 message.reactions = if *minimal {
                     merge_partial_reactions(&message.reactions, reactions.clone())
                 } else {
@@ -372,19 +373,22 @@ impl Ui {
         // Cache/answer-list effects are processed even when an RPC already replayed
         // these events into the selected conversation.
         for update in &batch.updates {
-            if let ReceivedChange::Reactions {
-                chat: source,
-                message,
-                unread: true,
-                ..
-            } = &update.change
-                && *source == chat
-                && self.conversation().is_some_and(|target| {
-                    target.topic.is_none() || self.messages.borrow().contains_key(message)
-                })
-            {
-                self.reaction_read_pending.set(true);
-                self.schedule_visible_read();
+            match &update.change {
+                ReceivedChange::Reactions {
+                    chat: source,
+                    unread: true,
+                    ..
+                } if *source == chat => self.refresh_activity_kind(true),
+                ReceivedChange::Message {
+                    chat: source,
+                    message,
+                    ..
+                } if *source == chat && message.unread_mention => self.refresh_activity_kind(false),
+                ReceivedChange::Delete {
+                    chat: Some(source),
+                    messages,
+                } if *source == chat => self.activity.remove(messages),
+                _ => {}
             }
             if let ReceivedChange::Poll(poll) = &update.change {
                 self.apply_poll_update_at(poll.as_ref().clone(), Some(update.cursor), false, false);
