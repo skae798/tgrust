@@ -591,13 +591,27 @@ mod tests {
             assert!(named(&widget, "event-35-false-false").is_some());
             assert!(!ui.messages.borrow().contains_key(&1037));
             paint(&window);
-            assert!(open.grab_focus());
-            paint(&window);
+            // Focusing the action below a tall card does not necessarily reveal
+            // its lazy thumbnail. Scroll to the picture itself on every backend.
+            let picture = named(&widget, "log-thumbnail-37-false")
+                .unwrap()
+                .downcast::<gtk::Picture>()
+                .unwrap();
+            let scroll = picture
+                .ancestor(gtk::ScrolledWindow::static_type())
+                .unwrap()
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap();
+            let adj = scroll.vadjustment();
+            settle(|| picture.is_mapped() && picture.height() > 0 && adj.page_size() > 0.);
+            let bounds = picture.compute_bounds(&scroll).unwrap();
+            adj.set_value(adj.value() + f64::from(bounds.y()) - 12.);
             settle(|| {
-                named(&widget, "log-thumbnail-37-false")
-                    .and_downcast::<gtk::Picture>()
-                    .is_some_and(|p| p.paintable().is_some())
+                picture
+                    .compute_bounds(&scroll)
+                    .is_some_and(|r| r.y() < scroll.height() as f32 && r.y() + r.height() > 0.)
             });
+            settle(|| picture.paintable().is_some());
             paint(&window);
             snapshot(&window, "journal-file");
             open.emit_clicked();
