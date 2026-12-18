@@ -604,14 +604,14 @@ mod tests {
                 .unwrap();
             let adj = scroll.vadjustment();
             settle(|| picture.is_mapped() && picture.height() > 0 && adj.page_size() > 0.);
-            let bounds = picture.compute_bounds(&scroll).unwrap();
-            adj.set_value(adj.value() + f64::from(bounds.y()) - 12.);
             settle(|| {
-                picture
-                    .compute_bounds(&scroll)
-                    .is_some_and(|r| r.y() < scroll.height() as f32 && r.y() + r.height() > 0.)
+                let r = picture.compute_bounds(&scroll).unwrap();
+                if r.y() >= scroll.height() as f32 || r.y() + r.height() <= 0. {
+                    adj.set_value(adj.value() + f64::from(r.y()) - 12.);
+                    return false;
+                }
+                picture.paintable().is_some()
             });
-            settle(|| picture.paintable().is_some());
             paint(&window);
             snapshot(&window, "journal-file");
             open.emit_clicked();

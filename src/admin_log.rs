@@ -100,6 +100,8 @@ pub fn open(anchor: &gtk::Button, context: AdminLogContext) {
         more,
         rows,
         widgets: RefCell::new(Vec::new()),
+        thumbnails: Default::default(),
+        watching: Cell::new(false),
         actor: Cell::new(None),
         search_query: RefCell::new(String::new()),
         next: Cell::new(None),
@@ -166,6 +168,8 @@ struct Log {
     more: gtk::Button,
     rows: adw::PreferencesGroup,
     widgets: RefCell<Vec<gtk::Widget>>,
+    thumbnails: RefCell<Vec<(glib::WeakRef<gtk::Picture>, crate::model::LogFile)>>,
+    watching: Cell<bool>,
     actor: Cell<Option<i64>>,
     search_query: RefCell<String>,
     next: Cell<Option<i64>>,
@@ -187,6 +191,7 @@ impl Log {
         self.search_query
             .replace(self.search.text().trim().to_owned());
         self.next.set(None);
+        self.thumbnails.borrow_mut().clear();
         for row in self.widgets.take() {
             self.rows.remove(&row);
         }
@@ -266,100 +271,56 @@ impl Log {
     }
 
     fn watch_thumbnail(self: &Rc<Self>, picture: &gtk::Picture, source: crate::model::LogFile) {
-        let pending = Rc::new(Cell::new(true));
-        let signals = Rc::new(RefCell::new(
-            None::<(
-                gtk::Adjustment,
-                glib::SignalHandlerId,
-                glib::SignalHandlerId,
-            )>,
-        ));
-        picture.connect_unmap(glib::clone!(
-            #[strong]
-            signals,
-            move |_| {
-                if let Some((adj, a, b)) = signals.take() {
-                    adj.disconnect(a);
-                    adj.disconnect(b);
-                }
-            }
-        ));
-        picture.connect_map(glib::clone!(
-            #[weak(rename_to=state)]
-            self,
-            move |pic| {
-                if !pending.get() {
-                    return;
-                }
-                let Some(scroll) = pic
-                    .ancestor(gtk::ScrolledWindow::static_type())
-                    .and_downcast::<gtk::ScrolledWindow>()
-                else {
-                    return;
-                };
-                // The adjustment changes before GTK lays out the new viewport.
-                // Coalesce changes and measure the card after allocation.
-                let queued = Rc::new(Cell::new(false));
-                let schedule = glib::clone!(
-                    #[weak]
-                    state,
-                    #[weak]
-                    scroll,
-                    #[weak]
-                    pic,
-                    #[strong]
-                    pending,
-                    #[strong]
-                    source,
-                    move || {
-                        if !pending.get() || queued.replace(true) {
-                            return;
-                        }
-                        glib::timeout_add_local_once(
-                            Duration::from_millis(60),
-                            glib::clone!(
-                                #[strong]
-                                queued,
-                                #[weak]
-                                state,
-                                #[weak]
-                                pic,
-                                #[weak]
-                                scroll,
-                                #[strong]
-                                pending,
-                                #[strong]
-                                source,
-                                move || {
-                                    queued.set(false);
-                                    if pending.get()
-                                        && pic.is_mapped()
-                                        && pic.compute_bounds(&scroll).is_some_and(|r| {
-                                            r.y() < scroll.height() as f32 + 160.
-                                                && r.y() + r.height() > -160.
-                                        })
-                                    {
-                                        pending.set(false);
-                                        (state.context.thumbnail)(&pic, &source);
-                                    }
-                                }
-                            ),
-                        );
+        self.thumbnails
+            .borrow_mut()
+            .push((picture.downgrade(), source));
+        if self.watching.replace(true) {
+            return;
+        }
+        // Layout and adjustment callbacks can precede the final allocation.
+        // Keep one weak watcher per dialog, only while cards are waiting.
+        glib::timeout_add_local(
+            Duration::from_millis(180),
+            glib::clone!(
+                #[weak(rename_to=state)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if state.closed.get() {
+                        return glib::ControlFlow::Break;
                     }
-                );
-                let adj = scroll.vadjustment();
-                let a = adj.connect_value_changed({
-                    let schedule = schedule.clone();
-                    move |_| schedule()
-                });
-                let b = adj.connect_changed({
-                    let schedule = schedule.clone();
-                    move |_| schedule()
-                });
-                signals.replace(Some((adj, a, b)));
-                schedule();
-            }
-        ));
+                    let mut queue = state.thumbnails.borrow_mut();
+                    queue.retain(|(weak, source)| {
+                        let Some(pic) = weak.upgrade() else {
+                            return false;
+                        };
+                        if !pic.is_mapped() || pic.height() <= 0 {
+                            return true;
+                        }
+                        let Some(scroll) = pic
+                            .ancestor(gtk::ScrolledWindow::static_type())
+                            .and_downcast::<gtk::ScrolledWindow>()
+                        else {
+                            return true;
+                        };
+                        let visible = pic.compute_bounds(&scroll).is_some_and(|r| {
+                            r.y() < scroll.height() as f32 + 160. && r.y() + r.height() > -160.
+                        });
+                        if visible {
+                            (state.context.thumbnail)(&pic, source);
+                        }
+                        !visible
+                    });
+                    if queue.is_empty() {
+                        state.watching.set(false);
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
+                }
+            ),
+        );
     }
 
     fn row(self: &Rc<Self>, entry: AdminLogEntry) -> gtk::Widget {
