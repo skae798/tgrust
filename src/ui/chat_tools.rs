@@ -317,6 +317,29 @@ pub(super) fn demo_file(file: &LogFile) -> Option<Vec<u8>> {
         _ => return None,
     })
 }
+// Journal photos and thumbnails use the same bounded decoder on all backends.
+// Only turn the decoded pixels into a GDK object on the main thread.
+fn decode_log_image(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1600);
+    limits.max_image_height = Some(1600);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader.decode()?.into_rgba8())
+}
+
+fn log_texture(image: image::RgbaImage) -> gtk::gdk::MemoryTexture {
+    let (w, h) = image.dimensions();
+    gtk::gdk::MemoryTexture::new(
+        w as i32,
+        h as i32,
+        gtk::gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(image.into_raw()),
+        w as usize * 4,
+    )
+}
+
 impl Ui {
     pub(super) fn log_thumbnail(self: &Rc<Self>, picture: &gtk::Picture, file: LogFile) {
         let weak = picture.downgrade();
@@ -324,21 +347,22 @@ impl Ui {
         let demo = self.is_demo.get();
         self.job(
             async move {
-                if demo {
-                    return Ok(include_bytes!("../../data/demo-sticker.png").to_vec());
-                }
-                client
-                    .context("Нет подключения")?
-                    .log_thumbnail(&file)
-                    .await
+                let bytes = if demo {
+                    include_bytes!("../../data/demo-sticker.png").to_vec()
+                } else {
+                    client
+                        .context("Нет подключения")?
+                        .log_thumbnail(&file)
+                        .await?
+                };
+                tokio::task::spawn_blocking(move || decode_log_image(&bytes)).await?
             },
             move |_, result| {
-                if let Some(pic) = weak.upgrade()
-                    && let Ok(bytes) = result
-                    && let Ok(texture) =
-                        gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
-                {
-                    pic.set_paintable(Some(&texture));
+                if let Some(pic) = weak.upgrade() {
+                    match result {
+                        Ok(image) => pic.set_paintable(Some(&log_texture(image))),
+                        Err(_) => pic.set_tooltip_text(Some("Не удалось загрузить миниатюру")),
+                    }
                 }
             },
         );
@@ -413,13 +437,15 @@ impl Ui {
             button.set_sensitive(false);
             self.job(
                 async move {
-                    if demo {
-                        return demo_file(&file).context("Нет изображения");
-                    }
-                    client
-                        .context("Нет подключения к Telegram")?
-                        .log_photo(&file)
-                        .await
+                    let bytes = if demo {
+                        demo_file(&file).context("Нет изображения")?
+                    } else {
+                        client
+                            .context("Нет подключения к Telegram")?
+                            .log_photo(&file)
+                            .await?
+                    };
+                    tokio::task::spawn_blocking(move || decode_log_image(&bytes)).await?
                 },
                 move |ui, result| {
                     let Some(button) = alive.upgrade() else {
@@ -429,11 +455,10 @@ impl Ui {
                     if !button.is_mapped() || generation != ui.media_generation.get() {
                         return;
                     }
-                    match result.and_then(|bytes| {
-                        gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
-                            .map_err(anyhow::Error::from)
-                    }) {
-                        Ok(texture) => ui.present_photo(&texture, save, None, None),
+                    match result {
+                        Ok(image) => {
+                            ui.present_photo(log_texture(image).upcast_ref(), save, None, None)
+                        }
                         Err(e) => ui.toast(&format!("Не удалось открыть вложение. {e}")),
                     }
                 },
@@ -482,6 +507,12 @@ mod tests {
             ui.pins.menu.popdown();
             window.close();
         });
+    }
+    #[test]
+    fn journal_preview_decodes_the_fixture_and_rejects_truncated_input() {
+        let bytes = include_bytes!("../../data/demo-sticker.png");
+        assert_eq!(decode_log_image(bytes).unwrap().dimensions(), (160, 160));
+        assert!(decode_log_image(&bytes[..48]).is_err());
     }
     #[test]
     fn log_fixture_rejects_mismatched_message_and_file() {
@@ -604,8 +635,19 @@ mod tests {
                 .unwrap();
             let adj = scroll.vadjustment();
             settle(|| picture.is_mapped() && picture.height() > 0 && adj.page_size() > 0.);
+            let deadline = Instant::now() + Duration::from_secs(4);
             settle(|| {
                 let r = picture.compute_bounds(&scroll).unwrap();
+                assert!(
+                    Instant::now() < deadline,
+                    "Journal preview timeout: bounds {r:?}, viewport {}, value {}, upper {}, mapped {}, decoded {}, error {:?}",
+                    scroll.height(),
+                    adj.value(),
+                    adj.upper(),
+                    picture.is_mapped(),
+                    picture.paintable().is_some(),
+                    picture.tooltip_text()
+                );
                 if r.y() >= scroll.height() as f32 || r.y() + r.height() <= 0. {
                     adj.set_value(adj.value() + f64::from(r.y()) - 12.);
                     return false;
