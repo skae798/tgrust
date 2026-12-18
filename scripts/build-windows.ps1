@@ -179,6 +179,7 @@ if defined XDG_CACHE_HOME (
 set "GIO_MODULE_DIR=%~dp0lib\gio\modules"
 start "" "%~dp0bin\tgrust.exe" %*
 '@ | Set-Content -LiteralPath (Join-Path $OutputDirectory 'tgrust.cmd') -Encoding ascii
+    & (Join-Path $root 'scripts/stage-windows-calls.ps1') -Package $OutputDirectory
     $manifest = [ordered]@{ revision=$(if (-not $SkipBuild) { $revision }); sourceDirty=$(if (-not $SkipBuild) { $dirty }); reusedBinary=[bool]$SkipBuild; updateBuild=$(if (-not $SkipBuild -and $env:TGRUST_WINDOWS_UPDATE_BUILD) { [uint64]$env:TGRUST_WINDOWS_UPDATE_BUILD }); profile=$Profile; target='x86_64-pc-windows-gnu'; runtime='MSYS2 UCRT64'; files=@() }
     $manifest.files = @(Get-ChildItem -LiteralPath $OutputDirectory -Recurse -File | ForEach-Object {
         @{ path=[IO.Path]::GetRelativePath($OutputDirectory, $_.FullName); sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }

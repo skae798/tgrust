@@ -2,7 +2,7 @@ use super::bot_tests::{scene_at_width, settle};
 use super::menu_tests::{find_button, snapshot};
 use super::*;
 
-fn paint(window: &adw::ApplicationWindow) {
+pub(super) fn paint(window: &adw::ApplicationWindow) {
     let done = Rc::new(Cell::new(false));
     after_layout(window, {
         let done = done.clone();
@@ -17,6 +17,7 @@ fn toggle(window: &adw::ApplicationWindow) {
     menu.popup();
     let popup = menu.popover().unwrap();
     settle(|| popup.is_mapped() && popup.width() > 0);
+    find_button(&popup, "Настройки").unwrap().emit_clicked();
     let button = find_button(&popup, "Тема «Пульт»")
         .unwrap()
         .downcast::<gtk::ToggleButton>()
@@ -290,6 +291,7 @@ fn pult_context_menus_profiles_and_preferences() {
         menu.popup();
         let popup = menu.popover().unwrap();
         settle(|| popup.is_mapped() && popup.width() > 0);
+        find_button(&popup, "Настройки").unwrap().emit_clicked();
         assert!(find_button(&popup, "Тема «Пульт»").unwrap().grab_focus());
         paint(&window);
         snapshot(&popup, "pult-app-menu");
@@ -448,6 +450,8 @@ fn pult_alerts_and_poll_cards() {
         ui.accounts.alerts.preferences(&window);
         paint(&window);
         assert_eq!(chooser().selected(), 0);
+        window.visible_dialog().unwrap().force_close();
+        settle(|| window.visible_dialog().is_none());
         let content = crate::model::NoticeContent {
             sender: "Анна Соколова".into(),
             avatar: None,

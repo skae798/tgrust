@@ -427,6 +427,12 @@ fn application_menu_groups_actions_and_preserves_safe_keyboard_navigation() {
         settle(|| dialog.root().is_none());
         app_menu.popup();
         settle(|| popover.is_mapped());
+        assert!(!button(&popover, "Устройства").is_mapped());
+        button(&popover, "Настройки").emit_clicked();
+        settle(|| button(&popover, "Устройства").is_mapped());
+        button(&popover, "Назад").emit_clicked();
+        settle(|| button(&popover, "Настройки").is_mapped());
+        button(&popover, "Настройки").emit_clicked();
         let devices = button(&popover, "Устройства");
         assert!(devices.grab_focus());
         assert!(devices.activate());
