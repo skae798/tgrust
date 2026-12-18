@@ -298,14 +298,21 @@ impl Log {
                         if !pic.is_mapped() || pic.height() <= 0 {
                             return true;
                         }
-                        let Some(scroll) = pic
-                            .ancestor(gtk::ScrolledWindow::static_type())
-                            .and_downcast::<gtk::ScrolledWindow>()
+                        let Some(viewport) = pic
+                            .ancestor(gtk::Viewport::static_type())
+                            .and_downcast::<gtk::Viewport>()
                         else {
                             return true;
                         };
-                        let visible = pic.compute_bounds(&scroll).is_some_and(|r| {
-                            r.y() < scroll.height() as f32 + 160. && r.y() + r.height() > -160.
+                        let Some(body) = viewport.child() else {
+                            return true;
+                        };
+                        let Some(adj) = viewport.vadjustment() else {
+                            return true;
+                        };
+                        let visible = pic.compute_bounds(&body).is_some_and(|r| {
+                            let top = f64::from(r.y()) + f64::from(body.margin_top()) - adj.value();
+                            top < adj.page_size() + 160. && top + f64::from(r.height()) > -160.
                         });
                         if visible {
                             (state.context.thumbnail)(&pic, source);

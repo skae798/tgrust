@@ -635,24 +635,31 @@ mod tests {
                 .unwrap();
             let adj = scroll.vadjustment();
             settle(|| picture.is_mapped() && picture.height() > 0 && adj.page_size() > 0.);
+            // An adjustment change can precede its frame allocation. Never
+            // add a relative position from that stale frame to the new value.
+            let viewport = picture
+                .ancestor(gtk::Viewport::static_type())
+                .and_downcast::<gtk::Viewport>()
+                .unwrap();
+            let body = viewport.child().unwrap();
             let deadline = Instant::now() + Duration::from_secs(4);
             settle(|| {
+                let content = picture.compute_bounds(&body).unwrap();
+                let destination = f64::from(content.y()) + f64::from(body.margin_top()) - 12.;
+                if (destination - adj.value()).abs() > 1. {
+                    adj.set_value(destination);
+                }
                 let r = picture.compute_bounds(&scroll).unwrap();
                 assert!(
                     Instant::now() < deadline,
-                    "Journal preview timeout: bounds {r:?}, viewport {}, value {}, upper {}, mapped {}, decoded {}, error {:?}",
-                    scroll.height(),
+                    "Journal preview timeout: {r:?}, destination {destination}, value {}, decoded {}, error {:?}",
                     adj.value(),
-                    adj.upper(),
-                    picture.is_mapped(),
                     picture.paintable().is_some(),
                     picture.tooltip_text()
                 );
-                if r.y() >= scroll.height() as f32 || r.y() + r.height() <= 0. {
-                    adj.set_value(adj.value() + f64::from(r.y()) - 12.);
-                    return false;
-                }
-                picture.paintable().is_some()
+                r.y() < scroll.height() as f32
+                    && r.y() + r.height() > 0.
+                    && picture.paintable().is_some()
             });
             paint(&window);
             snapshot(&window, "journal-file");
