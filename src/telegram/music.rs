@@ -4,6 +4,7 @@ use grammers_client::tl::functions::{account, users};
 
 #[derive(Clone)]
 pub(super) enum Origin {
+    Journal(crate::model::LogFile),
     Message(PeerRef, i32),
     Profile(MusicTrack),
 }
@@ -11,6 +12,7 @@ pub(super) enum Origin {
 impl Origin {
     pub(super) async fn resolve(&self, tg: &Telegram) -> Result<Media> {
         match self {
+            Self::Journal(file) => tg.log_media(file).await,
             Self::Message(peer, id) => tg.attachment_media(*peer, *id).await,
             Self::Profile(track) => {
                 let response = tg

@@ -187,7 +187,8 @@ pub fn peer_profile(id: i64) -> Option<PeerProfile> {
         },
         kind: chat.kind,
         is_self: chat.saved_messages,
-        blocked: matches!(chat.kind, ChatKind::Broadcast | ChatKind::Bot).then_some(false),
+        blocked: (id == 5 || matches!(chat.kind, ChatKind::Broadcast | ChatKind::Bot))
+            .then_some(false),
         avatar: if chat.saved_messages {
             Some(OWN_AVATAR)
         } else {
@@ -233,7 +234,7 @@ pub fn peer_profile(id: i64) -> Option<PeerProfile> {
         admin_policy: demo_admin_policy(id),
         can_manage_invites: matches!(id, 1 | 3),
         can_add_members: matches!(id, 1 | 3),
-        can_read_admin_log: id == 3,
+        can_read_admin_log: matches!(id, MODERATION_GROUP | 3),
         addresses: (id == 3).then(|| crate::model::ChatAddresses {
             primary: "demo_tgrust_news".into(),
             aliases: vec![
@@ -685,7 +686,9 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>, epoch: i6
     let now = epoch;
     let entries = (1..=43)
         .rev()
-        .filter(|&id| chat == 3 && before.is_none_or(|before| id < before))
+        .filter(|&id| {
+            matches!(chat, MODERATION_GROUP | 3) && before.is_none_or(|before| id < before)
+        })
         .filter_map(|id| {
             let (filter, actor, action, details) = match id {
                 43 => (
@@ -717,6 +720,12 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>, epoch: i6
                     1,
                     "Тема создана",
                     Some("Подготовка мероприятия".to_owned()),
+                ),
+                35..=37 => (
+                    F::Messages,
+                    1,
+                    "Сообщение удалено",
+                    Some("Вложение из журнала группы".into()),
                 ),
                 38 => (F::Calls, 2, "Начат видеочат", None),
                 2 => (F::Members, 4, "Участник вступил в чат", None),
@@ -767,6 +776,7 @@ pub fn admin_log(chat: i64, query: AdminLogQuery, before: Option<i64>, epoch: i6
                     }
                 });
                 AdminLogEntry {
+                    files: demo_log_file(chat, id).into_iter().collect(),
                     id,
                     date,
                     actor: AdminLogActor {
@@ -1480,7 +1490,7 @@ pub fn history(chat: i64) -> Vec<Message> {
             can_close_poll: false,
             can_forward: true,
             forwarded: false,
-            pinned: false,
+            pinned: chat == 5 && index < 2,
             reactions: Vec::new(),
             edited: false,
             ephemeral: false,
@@ -2281,4 +2291,33 @@ mod poll_voter_tests {
         let empty = poll_voter_page(&poll, Some(&[2]), None);
         assert!(empty.voters.is_empty() && empty.next.is_none());
     }
+}
+
+pub fn demo_log_file(chat: i64, event: i64) -> Option<crate::model::LogFile> {
+    use crate::model::AttachmentThumbnail;
+    let (file, name, playback) = match event {
+        37 => (AttachmentThumbnail::Photo(event), "Пример.png", None),
+        36 => (
+            AttachmentThumbnail::Document(event),
+            "Видео.webm",
+            Some(PlayableMedia::Video {
+                width: 960,
+                height: 540,
+                duration: Some(8),
+                size: include_bytes!("../data/demo-video.webm").len() as u64,
+            }),
+        ),
+        35 => (AttachmentThumbnail::Document(event), "Документ.txt", None),
+        _ => return None,
+    };
+    Some(crate::model::LogFile {
+        chat,
+        event,
+        message: event as i32 + 1000,
+        previous: false,
+        file,
+        name: name.into(),
+        playback,
+        preview: event == 37,
+    })
 }

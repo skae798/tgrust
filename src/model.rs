@@ -909,7 +909,20 @@ pub struct AdminLogActor {
     pub avatar: Option<Avatar>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogFile {
+    pub chat: i64,
+    pub event: i64,
+    pub message: i32,
+    pub previous: bool,
+    pub file: AttachmentThumbnail,
+    pub name: String,
+    pub playback: Option<PlayableMedia>,
+    pub preview: bool,
+}
+
 pub struct AdminLogEntry {
+    pub files: Vec<LogFile>,
     pub id: i64,
     pub date: i32,
     pub actor: AdminLogActor,
@@ -3775,6 +3788,7 @@ mod tests {
             },
             action: "Изменено название".into(),
             subject: None,
+            files: vec![],
             deleted_text: None,
             details: None,
         };
@@ -5139,4 +5153,32 @@ pub enum CallAction {
     Mute(bool),
     Record(std::path::PathBuf),
     StopRecording,
+}
+
+#[derive(Default)]
+pub struct PinPage {
+    pub rows: Vec<(i32, String)>,
+    pub next: Option<i32>,
+}
+
+pub fn contact_name(first: &str, last: &str) -> anyhow::Result<(String, String)> {
+    let first = first.trim();
+    let last = last.trim();
+    anyhow::ensure!(!first.is_empty(), "Введите имя");
+    anyhow::ensure!(
+        [first, last]
+            .iter()
+            .all(|s| s.chars().count() <= 64 && !s.chars().any(char::is_control)),
+        "Введите имя и фамилию без переносов, до 64 символов каждое"
+    );
+    Ok((first.into(), last.into()))
+}
+#[test]
+fn contact_requires_a_name() {
+    assert!(contact_name("  ", "Котов").is_err());
+    assert!(contact_name("Ник\nнейм", "").is_err());
+    assert_eq!(
+        contact_name(" Анна ", " Котова ").unwrap(),
+        ("Анна".to_owned(), "Котова".to_owned())
+    );
 }

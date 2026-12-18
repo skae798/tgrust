@@ -8,6 +8,7 @@ mod bot_password;
 #[cfg(test)]
 mod bot_tests;
 mod calls;
+mod chat_tools;
 #[cfg(test)]
 mod collage_tests;
 mod download;
@@ -215,6 +216,8 @@ struct Ui {
     reaction_dialog: glib::WeakRef<adw::Dialog>,
     read_timer: RefCell<Option<glib::SourceId>>,
     read_receipts: RefCell<HashMap<Conversation, (u64, i32)>>,
+    pins: chat_tools::Pins,
+    added_contacts: Rc<RefCell<HashMap<i64, String>>>,
     latest: gtk::Button,
     input: gtk::TextView,
     input_placeholder: gtk::Label,
@@ -794,6 +797,8 @@ fn build_window_sized(
     let latest = gtk::Button::with_label("К последним");
     latest.add_css_class("flat");
     latest.set_visible(false);
+    let pins = chat_tools::Pins::new();
+    conversation.append(&pins.root);
     conversation.append(&latest);
     let history = gtk::Box::new(gtk::Orientation::Vertical, 4);
     history.set_valign(gtk::Align::End);
@@ -1080,6 +1085,8 @@ fn build_window_sized(
         reaction_dialog: glib::WeakRef::new(),
         read_timer: RefCell::new(None),
         read_receipts: RefCell::new(HashMap::new()),
+        pins,
+        added_contacts: Default::default(),
         latest,
         input,
         input_placeholder,
@@ -1222,6 +1229,7 @@ fn build_window_sized(
     });
     ui.connect_panel();
     ui.connect_calls();
+    ui.connect_pins();
     music_button.connect_clicked(glib::clone!(
         #[weak]
         ui,
@@ -3709,15 +3717,17 @@ impl Ui {
         };
         let demo = self.is_demo.get();
         let client = self.client.borrow().clone();
+        let demo_list = demo.then(|| Arc::new(self.demo_contact_list()));
         let dialog = crate::contacts::open(
             &window,
             crate::contacts::ContactContext {
                 runtime: self.runtime.clone(),
                 load: Box::new(move |refresh| {
+                    let demo_list = demo_list.clone();
                     let client = client.clone();
                     Box::pin(async move {
-                        if demo {
-                            Ok(Arc::new(demo::contacts()))
+                        if let Some(list) = demo_list {
+                            Ok(list)
                         } else {
                             client
                                 .context("Нет подключения к Telegram")?
@@ -4166,8 +4176,16 @@ impl Ui {
         let dialog = crate::profile::open(
             &window,
             crate::profile::ProfileContext {
+                add_contact: Box::new(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |button, id, title| ui.add_contact(button, id, title)
+                )),
                 runtime: self.runtime.clone(),
                 load: Box::new(move || {
+                    let added_name = profile_ui
+                        .upgrade()
+                        .and_then(|ui| ui.added_contacts.borrow().get(&id).cloned());
                     let blocked = demo && demo_blocked.borrow().contains(&id);
                     let own = demo.then(|| demo_profile.borrow().clone());
                     let client = client.clone();
@@ -4229,6 +4247,10 @@ impl Ui {
                                     .then(|| format!("@{}", own.username))
                                     .into_iter()
                                     .collect();
+                            }
+                            if let Some(name) = added_name {
+                                profile.title = name;
+                                profile.kind = crate::model::ChatKind::Contact
                             }
                             Ok(profile)
                         } else {
@@ -4662,6 +4684,15 @@ impl Ui {
             anchor,
             AdminLogContext {
                 runtime: self.runtime.clone(),
+                file: Box::new(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |button, file, preview| {
+                        if file.chat == chat {
+                            ui.log_file_action(button, file.clone(), preview)
+                        }
+                    }
+                )),
                 copy: Some(self.admin_log_copy_context(chat, epoch)),
                 load: Box::new(move |query, before| {
                     let client = client.clone();
@@ -5367,6 +5398,7 @@ impl Ui {
         self.received_render_pending.set(false);
         self.content
             .set_visible_child_name(if overview { "forum" } else { "conversation" });
+        self.refresh_pins();
         let buffer = self.input.buffer();
         if overview {
             buffer.set_text("");
@@ -9434,6 +9466,9 @@ impl Ui {
             message.edited = true;
         }
         if self.selection.get() == Some(chat) {
+            if self.pins.contains_any(&[id]) {
+                self.refresh_pins()
+            }
             self.render_history(false);
         }
     }
@@ -9560,6 +9595,9 @@ impl Ui {
             .retain(|target, reply| target.chat != chat || reply.id != id);
         if self.selection.get() == Some(chat) {
             self.messages.borrow_mut().remove(&id);
+            if self.pins.contains_any(&[id]) {
+                self.refresh_pins()
+            }
             self.update_send_button();
             self.render_history(false);
         }
@@ -9601,6 +9639,7 @@ impl Ui {
         if let Some(message) = self.messages.borrow_mut().get_mut(&id) {
             message.pinned = pinned;
         }
+        self.refresh_pins();
         self.render_history(false);
     }
 
@@ -9692,7 +9731,7 @@ impl Ui {
     }
 
     fn save_file_from(self: &Rc<Self>, window: gtk::Window, chat: i64, id: i32, name: String) {
-        self.save_file_source_from(window, chat, id, name, None);
+        self.save_file_source_from(window, chat, id, name, None, None);
     }
 
     fn save_file_source_from(
@@ -9702,6 +9741,7 @@ impl Ui {
         id: i32,
         name: String,
         poll_media: Option<crate::model::PollMediaRequest>,
+        log: Option<(crate::model::LogFile, Option<adw::ToolbarView>)>,
     ) {
         #[cfg(test)]
         if let Some(request) = poll_media.as_ref()
@@ -9713,7 +9753,9 @@ impl Ui {
         let viewer = window
             .downcast_ref::<adw::Window>()
             .and_then(|window| window.content().and_downcast::<adw::ToastOverlay>())
-            .and_then(|overlay| overlay.child().and_downcast::<adw::ToolbarView>());
+            .and_then(|overlay| overlay.child().and_downcast::<adw::ToolbarView>())
+            .or_else(|| log.as_ref().and_then(|(_, t)| t.clone()));
+        let journal = log.map(|(f, _)| f);
         if self.downloading.replace(true) {
             if let Some(transfer) = self.download.borrow().as_ref() {
                 transfer.show_in(viewer.as_ref());
@@ -9743,7 +9785,8 @@ impl Ui {
                 .get()
                 .then(|| match poll_media.as_ref() {
                     Some(request) => ui.demo_poll_slot_attachment(request).ok().flatten(),
-                    None => ui.demo_poll_attachment(chat, id),
+                    None if journal.is_none() => ui.demo_poll_attachment(chat, id),
+                    None => None,
                 })
                 .flatten()
                 .and_then(|media| media.as_video().cloned());
@@ -9751,6 +9794,9 @@ impl Ui {
                 .is_demo
                 .get()
                 .then(|| {
+                    if let Some(file) = &journal {
+                        return chat_tools::demo_file(file);
+                    }
                     if let Some(request) = poll_media.as_ref() {
                         return ui.demo_poll_media_bytes(request).ok();
                     }
@@ -9792,7 +9838,8 @@ impl Ui {
                 .flatten();
             let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or(&name);
             let (progress, cancelled) = ui.begin_download(filename, viewer.as_ref());
-            let document = (poll_media.is_none()
+            let document = (journal.is_none()
+                && poll_media.is_none()
                 && ui.selection.get() == Some(chat)
                 && ui.messages.borrow().get(&id).is_some_and(|m| {
                     !m.ephemeral && m.playback.is_none() && !m.photo_preview && m.sticker.is_none()
@@ -9803,7 +9850,9 @@ impl Ui {
                     if let Some(request) = poll_media {
                         client.save_poll_media(&request, path, progress).await
                     } else {
-                        client.save(chat, id, path, progress).await
+                        client
+                            .save(chat, id, journal.as_ref(), path, progress)
+                            .await
                     }
                 } else if let Some(video) = selected_video {
                     video.save(path, progress).await

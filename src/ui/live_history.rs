@@ -334,11 +334,28 @@ impl Ui {
             self.received_cursor.set(self.received_stamp(chat).cursor);
             self.history_cache.replace(HistoryCache::default());
             self.reset_received_history(chat);
+            self.refresh_pins();
             if self.selection.get().is_some() {
                 self.load_history(None);
             }
             return;
         };
+        if batch.updates.iter().any(|update| match &update.change {
+            ReceivedChange::Pinned { chat: source, .. } => *source == chat,
+            ReceivedChange::Delete {
+                chat: source,
+                messages,
+            } => source.is_none_or(|id| id == chat) && self.pins.contains_any(messages),
+            ReceivedChange::Message {
+                chat: source,
+                message,
+                is_new: false,
+                ..
+            } => *source == chat && self.pins.contains_any(&[message.id]),
+            _ => false,
+        }) {
+            self.refresh_pins()
+        }
         let was_bottom = self.follow_live_history();
         let prior = batch
             .updates

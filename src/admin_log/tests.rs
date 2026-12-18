@@ -62,6 +62,7 @@ fn affected_author_and_actor_are_visible_before_expanding_the_event() {
         open(
             &anchor,
             AdminLogContext {
+                file: Box::new(|_, _, _| {}),
                 runtime: runtime.handle().clone(),
                 copy: None,
                 avatar: Box::new(|_, _| {}),
@@ -71,6 +72,7 @@ fn affected_author_and_actor_are_visible_before_expanding_the_event() {
                         Ok(AdminLogPage::new(
                             vec![
                                 AdminLogEntry {
+                                    files: vec![],
                                     id: 50,
                                     date: 1_800_000_000,
                                     actor: AdminLogActor {
@@ -84,6 +86,7 @@ fn affected_author_and_actor_are_visible_before_expanding_the_event() {
                                     details: Some("Вымышленный текст".into()),
                                 },
                                 AdminLogEntry {
+                                    files: vec![],
                                     id: 49,
                                     date: 1_800_000_000,
                                     actor: AdminLogActor {
@@ -263,6 +266,7 @@ fn deleted_text_exposes_a_confirmed_copy_action() {
         open(
             &anchor,
             AdminLogContext {
+                file: Box::new(|_, _, _| {}),
                 runtime: runtime.handle().clone(),
                 avatar: Box::new(|_, _| {}),
                 copy: Some(CopyContext {
@@ -311,6 +315,7 @@ fn deleted_text_exposes_a_confirmed_copy_action() {
                     Box::pin(async move {
                         Ok(AdminLogPage::new(
                             vec![AdminLogEntry {
+                                files: vec![],
                                 id: 50,
                                 date: source.date,
                                 actor: AdminLogActor {
@@ -417,6 +422,7 @@ fn open_pending_copy(
     open(
         anchor,
         AdminLogContext {
+            file: Box::new(|_, _, _| {}),
             runtime: runtime.handle().clone(),
             avatar: Box::new(|_, _| {}),
             copy: Some(copy),
@@ -425,6 +431,7 @@ fn open_pending_copy(
                 Box::pin(async move {
                     Ok(AdminLogPage::new(
                         vec![AdminLogEntry {
+                            files: vec![],
                             id: 50,
                             date: source.date,
                             actor: AdminLogActor {

@@ -20,7 +20,9 @@ use crate::profile::AvatarLoader;
 
 type LoadFuture = Pin<Box<dyn Future<Output = Result<AdminLogPage>> + Send>>;
 
+type FileAction = Box<dyn Fn(&gtk::Button, &crate::model::LogFile, bool)>;
 pub struct AdminLogContext {
+    pub file: FileAction,
     pub runtime: Handle,
     pub load: Box<dyn Fn(AdminLogQuery, Option<i64>) -> LoadFuture>,
     pub avatar: AvatarLoader,
@@ -274,6 +276,23 @@ impl Log {
             || subtitle.clone(),
             |subject| format!("{subject}\n{subtitle}"),
         );
+        let subtitle = if let Some((last, others)) = entry.files.split_last() {
+            let kind = if let Some(playback) = last.playback {
+                playback.title()
+            } else if matches!(last.file, crate::model::AttachmentThumbnail::Photo(_)) {
+                "Фото"
+            } else {
+                "Файл"
+            };
+            let count = if others.is_empty() {
+                ""
+            } else {
+                " · две версии"
+            };
+            format!("{subtitle}\n{kind}{count}")
+        } else {
+            subtitle
+        };
         let avatar = adw::Avatar::new(30, Some(&author.name), true);
         if let Some(photo) = author.avatar {
             (self.context.avatar)(&avatar, photo);
@@ -298,7 +317,7 @@ impl Log {
                 button
             });
         let copy = self.copy_button(entry.deleted_text);
-        if entry.details.is_some() || copy.is_some() {
+        if entry.details.is_some() || copy.is_some() || !entry.files.is_empty() {
             let row = adw::ExpanderRow::builder()
                 .use_markup(false)
                 .title(&entry.action)
@@ -319,6 +338,36 @@ impl Log {
                 let label = text(true);
                 label.set_text(&details);
                 body.append(&label);
+            }
+            for file in entry.files {
+                let description = if file.previous {
+                    format!("До изменения · {}", file.name)
+                } else {
+                    file.name.clone()
+                };
+                let name = text(true);
+                name.set_text(&description);
+                body.append(&name);
+                let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                actions.set_homogeneous(true);
+                for (preview, title) in [(true, "Открыть"), (false, "Сохранить")] {
+                    if preview && !(file.preview || file.playback.is_some()) {
+                        continue;
+                    }
+                    let button = gtk::Button::with_label(title);
+                    button.set_widget_name(&format!(
+                        "event-{}-{}-{}",
+                        file.event, file.previous, preview
+                    ));
+                    let source = file.clone();
+                    button.connect_clicked(glib::clone!(
+                        #[weak(rename_to=state)]
+                        self,
+                        move |b| (state.context.file)(b, &source, preview)
+                    ));
+                    actions.append(&button);
+                }
+                body.append(&actions);
             }
             if let Some(copy) = copy {
                 body.append(&copy);
