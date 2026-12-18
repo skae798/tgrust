@@ -7,6 +7,7 @@ mod bot_profiles;
 mod calls;
 mod chat_addresses;
 mod chat_export;
+mod chat_tools;
 mod create_chat;
 mod desktop_notifications;
 pub(crate) mod history_updates;
@@ -772,11 +773,7 @@ impl Telegram {
                     ReceivedChange::Reactions {
                         chat: chat.unwrap(),
                         message: value.msg_id,
-                        unread: raw
-                            .recent_reactions
-                            .iter()
-                            .flatten()
-                            .any(|enums::MessagePeerReaction::Reaction(item)| item.unread),
+                        unread: has_unread_reaction(raw),
                         reactions: project_reactions(raw),
                         minimal: raw.min,
                     }
@@ -3092,12 +3089,24 @@ impl Telegram {
         &self,
         chat: i64,
         id: i32,
+        journal: Option<&crate::model::LogFile>,
         destination: PathBuf,
         progress: watch::Sender<crate::model::DownloadProgress>,
     ) -> Result<()> {
         let mut output = PendingSave::new(destination)?;
         let peer = self.peer(chat).await?;
-        let mut media = self.save_attachment_media(peer, id).await?;
+        let resolve = || async {
+            if let Some(file) = journal {
+                ensure!(
+                    file.chat == chat && file.message == id,
+                    "Вложение не соответствует событию"
+                );
+                self.log_media(file).await
+            } else {
+                self.save_attachment_media(peer, id).await
+            }
+        };
+        let mut media = resolve().await?;
         let identity = attachment_id(&media);
         let expected = media.size();
         output.track(progress, expected);
@@ -3108,7 +3117,7 @@ impl Telegram {
                 Ok(Some(chunk)) => output.write(&chunk).await?,
                 Ok(None) => return output.finish(media.size()).await,
                 Err(error) if !retried && expired_file_reference(&error) => {
-                    media = self.save_attachment_media(peer, id).await?;
+                    media = resolve().await?;
                     ensure!(
                         attachment_id(&media) == identity && media.size() == expected,
                         "Вложение в сообщении изменилось"
@@ -3263,14 +3272,14 @@ impl Telegram {
     }
 
     pub async fn photo_preview(&self, chat: i64, id: i32) -> Result<Vec<u8>> {
-        self.photo_preview_at(chat, id, None).await
+        self.photo_preview_at(chat, id, None, None).await
     }
 
     pub async fn poll_photo_preview(
         &self,
         request: &crate::model::PollMediaRequest,
     ) -> Result<Vec<u8>> {
-        self.photo_preview_at(request.target.chat, request.message, Some(request))
+        self.photo_preview_at(request.target.chat, request.message, Some(request), None)
             .await
     }
 
@@ -3279,31 +3288,37 @@ impl Telegram {
         chat: i64,
         id: i32,
         request: Option<&crate::model::PollMediaRequest>,
+        journal: Option<&crate::model::LogFile>,
     ) -> Result<Vec<u8>> {
         let peer = self.peer(chat).await?;
         let mut previous = None;
         for attempt in 0..2 {
-            let message = self
-                .message_by_id(peer, id)
-                .await?
-                .context("Сообщение больше недоступно")?;
-            let selected = match request {
-                Some(request) => poll_attachments::select(&message.raw, request, true)?,
-                None => attachment(&message)
-                    .map(|(media, _)| media)
-                    .context("Фотография больше недоступна")?,
+            let selected = if let Some(file) = journal {
+                self.log_media(file).await?
+            } else {
+                let message = self
+                    .message_by_id(peer, id)
+                    .await?
+                    .context("Сообщение больше недоступно")?;
+                match request {
+                    Some(request) => poll_attachments::select(&message.raw, request, true)?,
+                    None => attachment(&message)
+                        .map(|(media, _)| media)
+                        .context("Фотография больше недоступна")?,
+                }
             };
-            let Media::Photo(photo) = selected else {
-                bail!("Фотография больше недоступна");
+            let (thumbs, dc, identity) = match selected {
+                Media::Photo(photo) => (photo.thumbs(), photo.dc_id(), photo.id()),
+                Media::Document(doc) if journal.is_some() => (doc.thumbs(), doc.dc_id(), doc.id()),
+                _ => bail!("Предпросмотр больше недоступен"),
             };
-            let identity = photo.id();
+
             ensure!(
                 previous.is_none_or(|previous| previous == identity),
                 "Фотография в сообщении изменилась"
             );
             previous = Some(identity);
-            let thumbnail = photo
-                .thumbs()
+            let thumbnail = thumbs
                 .into_iter()
                 .filter(|thumb| match thumb {
                     PhotoSize::Size(size) => {
@@ -3321,10 +3336,7 @@ impl Telegram {
                 .max_by_key(PhotoSize::size)
                 .context("Нет доступного размера для предпросмотра")?;
             let expected = thumbnail.size();
-            let mut download = self.client.iter_download(&PhotoPreview {
-                thumbnail,
-                dc: photo.dc_id(),
-            });
+            let mut download = self.client.iter_download(&PhotoPreview { thumbnail, dc });
             let mut bytes = Vec::with_capacity(expected);
             loop {
                 match download.next().await {
@@ -3400,17 +3412,20 @@ impl Telegram {
                     attachment_id(&attachment) == Some(media),
                     "Вложение в сообщении изменилось"
                 );
-                let (sizes, dc) = match attachment {
-                    Media::Photo(photo) if !photo.is_spoiler() => (photo.thumbs(), photo.dc_id()),
-                    Media::Document(document) if !document.is_spoiler() => {
-                        (document.thumbs(), document.dc_id())
-                    }
-                    _ => bail!("Миниатюра недоступна"),
-                };
-                let thumbnail = pick_thumbnail(sizes).context("Миниатюра недоступна")?;
-                self.load_image(&PhotoPreview { thumbnail, dc }).await
+                self.media_thumbnail(attachment).await
             }
         }
+    }
+    async fn media_thumbnail(&self, attachment: Media) -> Result<Vec<u8>> {
+        let (sizes, dc) = match attachment {
+            Media::Photo(photo) if !photo.is_spoiler() => (photo.thumbs(), photo.dc_id()),
+            Media::Document(document) if !document.is_spoiler() => {
+                (document.thumbs(), document.dc_id())
+            }
+            _ => bail!("Миниатюра недоступна"),
+        };
+        let thumbnail = pick_thumbnail(sizes).context("Миниатюра недоступна")?;
+        self.load_image(&PhotoPreview { thumbnail, dc }).await
     }
 
     async fn load_image(&self, source: &impl Downloadable) -> Result<Vec<u8>> {
@@ -4424,6 +4439,13 @@ fn update_retry_delay(error: &InvocationError, backoff: Duration) -> Duration {
     backoff
 }
 
+fn has_unread_reaction(raw: &types::MessageReactions) -> bool {
+    raw.recent_reactions
+        .iter()
+        .flatten()
+        .any(|enums::MessagePeerReaction::Reaction(item)| item.unread)
+}
+
 fn message_view(
     message: &TelegramMessage,
     self_id: Option<PeerId>,
@@ -4525,6 +4547,8 @@ fn message_view(
         playback,
         audio,
         thumbnail,
+        unread_reaction: matches!(&message.raw,enums::Message::Message(m) if m.reactions.as_ref().is_some_and(|enums::MessageReactions::Reactions(r)|has_unread_reaction(r))),
+        unread_mention: matches!(&message.raw,enums::Message::Message(m) if m.mentioned && m.media_unread),
         can_close_poll: poll.is_some() && poll_management::can_close_poll(message),
         poll,
         sticker,

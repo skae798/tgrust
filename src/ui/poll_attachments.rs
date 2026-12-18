@@ -343,6 +343,7 @@ impl Ui {
                     request.message,
                     media.name,
                     Some(request.clone()),
+                    None,
                 );
             }
         ));
@@ -400,7 +401,8 @@ impl Ui {
                 request.target.chat,
                 request.message,
                 name.clone(),
-                Some(request.clone())
+                Some(request.clone()),
+                None
             )
         ))
     }

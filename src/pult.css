@@ -300,3 +300,5 @@
 
 .tgrust-pult .music-row { border-radius: 5px; border: 1px solid #343f49; background: #1b222a; }
 .tgrust-pult .music-row.active-song { border-color: var(--accent-bg-color); background: #342c22; }
+.tgrust-pult .pin-strip { background: #191f25; box-shadow: inset 3px 0 #ffb653, inset 0 -1px #36404a; }
+.tgrust-pult .pin-strip image, .tgrust-pult .pin-strip .accent { color: #ffcb80; }

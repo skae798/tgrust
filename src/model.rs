@@ -909,7 +909,20 @@ pub struct AdminLogActor {
     pub avatar: Option<Avatar>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogFile {
+    pub chat: i64,
+    pub event: i64,
+    pub message: i32,
+    pub previous: bool,
+    pub file: AttachmentThumbnail,
+    pub name: String,
+    pub playback: Option<PlayableMedia>,
+    pub preview: bool,
+}
+
 pub struct AdminLogEntry {
+    pub files: Vec<LogFile>,
     pub id: i64,
     pub date: i32,
     pub actor: AdminLogActor,
@@ -2436,6 +2449,8 @@ pub struct Message {
     pub can_edit: bool,
     pub can_moderate_sender: bool,
     pub can_delete: bool,
+    pub unread_reaction: bool,
+    pub unread_mention: bool,
     pub can_close_poll: bool,
     pub can_forward: bool,
     pub forwarded: bool,
@@ -3301,6 +3316,8 @@ pub enum HistoryScroll {
 
 #[derive(Clone, Copy, Default)]
 pub struct HistoryView {
+    /// Highest cursor already accounted for when leaving this viewport.
+    pub seen_through: i32,
     pub position: HistoryScroll,
     pub has_newer: bool,
     pub unread_boundary: Option<i32>,
@@ -3775,6 +3792,7 @@ mod tests {
             },
             action: "Изменено название".into(),
             subject: None,
+            files: vec![],
             deleted_text: None,
             details: None,
         };
@@ -4320,6 +4338,8 @@ mod tests {
                 can_edit: false,
                 can_moderate_sender: false,
                 can_delete: false,
+                unread_reaction: false,
+                unread_mention: false,
                 can_close_poll: false,
                 can_forward: false,
                 forwarded: false,
@@ -5139,4 +5159,32 @@ pub enum CallAction {
     Mute(bool),
     Record(std::path::PathBuf),
     StopRecording,
+}
+
+#[derive(Default)]
+pub struct PinPage {
+    pub rows: Vec<(i32, String)>,
+    pub next: Option<i32>,
+}
+
+pub fn contact_name(first: &str, last: &str) -> anyhow::Result<(String, String)> {
+    let first = first.trim();
+    let last = last.trim();
+    anyhow::ensure!(!first.is_empty(), "Введите имя");
+    anyhow::ensure!(
+        [first, last]
+            .iter()
+            .all(|s| s.chars().count() <= 64 && !s.chars().any(char::is_control)),
+        "Введите имя и фамилию без переносов, до 64 символов каждое"
+    );
+    Ok((first.into(), last.into()))
+}
+#[test]
+fn contact_requires_a_name() {
+    assert!(contact_name("  ", "Котов").is_err());
+    assert!(contact_name("Ник\nнейм", "").is_err());
+    assert_eq!(
+        contact_name(" Анна ", " Котова ").unwrap(),
+        ("Анна".to_owned(), "Котова".to_owned())
+    );
 }

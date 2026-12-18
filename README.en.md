@@ -27,9 +27,12 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 
 ## In a chat
 
-- Opening a chat or topic marks its reactions as read. Click a reaction to add or remove yours. Right-click it to see who reacted when Telegram allows it.
+- Use **@** to jump to unread replies and mentions or **♥** for new reactions. Viewing the corresponding message in the active chat marks them as read. Click a reaction to add or remove yours. Right-click it to see who reacted when Telegram allows it.
 - Click a hashtag to search the chat, code to copy it, or a bot command to insert it into the composer.
 - Drop or paste a file into the conversation. Upload and download progress appear above the composer. You can cancel an active download.
+- Click the pinned message above the conversation to jump to it. Use the list on the right to browse pinned message excerpts. Forum pins are scoped to the current topic.
+- In a user profile, choose **⋮ → Добавить в контакты** (Add to contacts). You can edit their name without changing phone number visibility.
+- In a group’s **Recent actions**, click a thumbnail to preview the attachment or choose **Сохранить** (Save) while Telegram still provides access. Preview photos, video, audio and document thumbnails. The log excludes timed media and protected messages.
 - **Voice calls** (experimental). In a private chat, use the phone icon or **⋮ → Позвонить**. The incoming call stays on screen until answered, declined, ended or dismissed. Closing the notification does not decline the call. Choose the microphone, output device and both levels (0–150%) in the call window. The client remembers them on this computer. Refresh the list from the header after plugging in a device. If a saved device is unavailable at the next call, the system default is used. Use **К звонку** to reopen it. Compare the emoji with the other person. Get their consent before recording both voices to a new local WAV file. Telegram will not notify them about recording.
 - Calls use Telegram relays and require [NTgCalls 3.0.7](https://github.com/pytgcalls/ntgcalls/releases/tag/v3.0.7). Windows packages include the library. On Linux, place a compatible `libntgcalls.so` beside the executable. Group and video calls are unsupported.
 - **F10 → Profile music** opens your Telegram account playlist. Use an audio message’s context menu to add a single track or the entire album in message order. In the playlist, move them with the arrows or remove them. Other people may see the songs according to your Telegram privacy settings.

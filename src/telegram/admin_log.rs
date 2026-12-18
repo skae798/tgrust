@@ -1,3 +1,4 @@
+use super::Media;
 use super::{
     PeerId, PeerKind, Telegram, channel_member, enums, model_admin_rights, peer_author,
     poll_question, quote_preview, raw_peer_id, types,
@@ -71,6 +72,10 @@ impl Telegram {
                 };
                 let description = describe(&event.action, &lookup);
                 AdminLogEntry {
+                    files: files(chat, event.id, &event.action)
+                        .into_iter()
+                        .map(|(f, _)| f)
+                        .collect(),
                     id: event.id,
                     date: event.date,
                     actor,
@@ -539,7 +544,7 @@ fn snippet(text: &str) -> Option<String> {
     Some(text)
 }
 
-fn message_excerpt(message: &enums::Message) -> Option<String> {
+pub(super) fn message_excerpt(message: &enums::Message) -> Option<String> {
     let enums::Message::Message(message) = message else {
         return None;
     };
@@ -578,6 +583,154 @@ fn excerpt(
     }
 }
 
+use crate::model::LogFile;
+use anyhow::Context;
+
+fn files(
+    chat: i64,
+    event: i64,
+    action: &enums::ChannelAdminLogEventAction,
+) -> Vec<(LogFile, Media)> {
+    use enums::ChannelAdminLogEventAction as A;
+    let file = |raw: &enums::Message, previous: bool| {
+        let enums::Message::Message(m) = raw else {
+            return None;
+        };
+        if m.id <= 0
+            || m.noforwards
+            || m.ttl_period.is_some()
+            || raw_peer_id(&m.peer_id)?.bot_api_dialog_id() != Some(chat)
+        {
+            return None;
+        }
+        let (media, name) = super::attachment_from_raw(m.media.as_ref()?, m.id)?;
+        let file = super::attachment_id(&media)?;
+        let playback = super::playable_media(&media);
+        let preview = super::thumbnail(&media).is_some()
+            || matches!(&media, Media::Photo(p) if !p.is_spoiler());
+        Some((
+            LogFile {
+                chat,
+                event,
+                message: m.id,
+                previous,
+                file,
+                name,
+                playback,
+                preview,
+            },
+            media,
+        ))
+    };
+    let mut result = Vec::new();
+    let current = match action {
+        A::ChangePhoto(change) => {
+            for (previous, photo) in [(true, &change.prev_photo), (false, &change.new_photo)] {
+                let enums::Photo::Photo(p) = photo else {
+                    continue;
+                };
+                let raw = types::MessageMediaPhoto {
+                    spoiler: false,
+                    live_photo: false,
+                    photo: Some(photo.clone()),
+                    ttl_seconds: None,
+                    video: None,
+                };
+                if let Some((media, _)) = super::attachment_from_raw(&raw.into(), 0) {
+                    result.push((
+                        LogFile {
+                            chat,
+                            event,
+                            message: 0,
+                            previous,
+                            file: crate::model::AttachmentThumbnail::Photo(p.id),
+                            name: format!("photo-{}.jpg", p.id),
+                            preview: true,
+                            playback: None,
+                        },
+                        media,
+                    ));
+                }
+            }
+            return result;
+        }
+        A::DeleteMessage(v) => &v.message,
+        A::SendMessage(v) => &v.message,
+        A::UpdatePinned(v) => &v.message,
+        A::StopPoll(v) => &v.message,
+        A::EditMessage(v) => {
+            if let Some(before) = file(&v.prev_message, true) {
+                result.push(before)
+            }
+            &v.new_message
+        }
+        _ => return result,
+    };
+    if let Some(after) = file(current, false) {
+        if result.first().is_some_and(|(f, _)| f.file == after.0.file) {
+            result.clear()
+        }
+        result.push(after);
+    }
+    result
+}
+
+impl Telegram {
+    // A deleted message is not in normal history. Re-read the exact log event on
+    // each operation (including expired-reference retries) with this account.
+    pub(super) async fn log_media(&self, source: &LogFile) -> Result<Media> {
+        let peer = self.peer(source.chat).await?;
+        ensure!(
+            peer.id.kind() == PeerKind::Channel
+                && peer.id.bot_api_dialog_id() == Some(source.chat)
+                && (1..i64::MAX).contains(&source.event),
+            "Неверное событие"
+        );
+        let enums::channels::AdminLogResults::Results(page) = self
+            .client
+            .invoke(&GetAdminLog {
+                channel: peer.into(),
+                q: String::new(),
+                events_filter: None,
+                admins: None,
+                max_id: source.event + 1,
+                min_id: source.event - 1,
+                limit: 3,
+            })
+            .await
+            .context("Нет доступа к журналу группы")?;
+        page.events
+            .iter()
+            .find_map(|enums::ChannelAdminLogEvent::Event(e)| {
+                if e.id != source.event {
+                    return None;
+                }
+                files(source.chat, e.id, &e.action)
+                    .into_iter()
+                    .find(|(f, _)| f == source)
+                    .map(|(_, m)| m)
+            })
+            .context("Вложение больше недоступно в журнале")
+    }
+    pub async fn log_playback(
+        self: &std::sync::Arc<Self>,
+        file: LogFile,
+        progress: tokio::sync::watch::Sender<crate::model::PlaybackProgress>,
+        whole: bool,
+    ) -> Result<crate::model::PlaybackSource> {
+        self.play_origin(super::music::Origin::Journal(file), progress, whole, false)
+            .await
+    }
+    pub async fn log_thumbnail(&self, file: &LogFile) -> Result<Vec<u8>> {
+        self.media_thumbnail(self.log_media(file).await?).await
+    }
+
+    pub async fn log_photo(&self, file: &LogFile) -> Result<Vec<u8>> {
+        self.photo_preview_at(file.chat, file.message, None, Some(file))
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,6 +750,95 @@ mod tests {
         let mut message = types::Message::from_bytes(&bytes).unwrap();
         message.from_id = Some(types::PeerUser { user_id: 7 }.into());
         message
+    }
+
+    #[test]
+    fn retained_pins_keep_text_without_exposing_journal_content() {
+        let mut m = synthetic_message();
+        m.noforwards = true;
+        m.ttl_period = Some(86400);
+        m.message = "  План\n  встречи ☀️".into();
+        let chat = raw_peer_id(&m.peer_id)
+            .unwrap()
+            .bot_api_dialog_id()
+            .unwrap();
+        let raw = m.into();
+        assert!(message_excerpt(&raw).is_none());
+        let page = super::super::chat_tools::pin_page(vec![raw], chat.into(), 0);
+        assert_eq!(page.rows[0].1, "План встречи ☀️");
+    }
+
+    #[test]
+    fn pinned_page_is_scoped_to_chat_and_topic() {
+        let m = synthetic_message();
+        let chat = raw_peer_id(&m.peer_id)
+            .unwrap()
+            .bot_api_dialog_id()
+            .unwrap();
+        let page = |id, topic, before| {
+            super::super::chat_tools::pin_page(
+                vec![m.clone().into()],
+                crate::model::Conversation { chat: id, topic },
+                before,
+            )
+        };
+        assert_eq!(page(chat, None, 0).rows[0].0, 10);
+        assert!(page(chat - 1, None, 0).rows.is_empty());
+        assert!(page(chat, Some(22), 0).rows.is_empty());
+        assert!(page(chat, None, 10).rows.is_empty());
+    }
+    #[test]
+    fn journal_media_requires_the_original_group_and_available_non_timed_file() {
+        let mut m = synthetic_message();
+        let chat = raw_peer_id(&m.peer_id)
+            .unwrap()
+            .bot_api_dialog_id()
+            .unwrap();
+        let mut photo = types::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo: Some(
+                types::Photo {
+                    has_stickers: false,
+                    id: 111,
+                    access_hash: 2,
+                    file_reference: vec![3],
+                    date: 0,
+                    sizes: vec![
+                        types::PhotoSize {
+                            r#type: "m".into(),
+                            w: 64,
+                            h: 64,
+                            size: 40,
+                        }
+                        .into(),
+                    ],
+                    video_sizes: None,
+                    dc_id: 2,
+                }
+                .into(),
+            ),
+            ttl_seconds: None,
+            video: None,
+        };
+
+        let deleted = |m: types::Message| {
+            enums::ChannelAdminLogEventAction::from(
+                types::ChannelAdminLogEventActionDeleteMessage { message: m.into() },
+            )
+        };
+        m.media = Some(photo.clone().into());
+        let entries = files(chat, 42, &deleted(m.clone()));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0.event, 42);
+        assert!(entries[0].0.preview);
+        assert!(files(chat - 1, 42, &deleted(m.clone())).is_empty());
+        m.noforwards = true;
+        assert!(files(chat, 42, &deleted(m.clone())).is_empty());
+        m.noforwards = false;
+        photo.ttl_seconds = Some(3);
+        m.media = Some(photo.into());
+        assert!(files(chat, 42, &deleted(m)).is_empty());
     }
 
     #[test]

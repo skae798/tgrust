@@ -20,7 +20,9 @@ use crate::model::{
 type ProfileFuture = Pin<Box<dyn Future<Output = Result<PeerProfile>> + Send>>;
 pub(crate) type AvatarLoader = Box<dyn Fn(&adw::Avatar, Avatar)>;
 
+pub type AddContact = Box<dyn Fn(&gtk::Button, i64, &str)>;
 pub struct ProfileContext {
+    pub add_contact: AddContact,
     pub runtime: Handle,
     pub load: Box<dyn Fn() -> ProfileFuture>,
     pub avatar: AvatarLoader,
@@ -308,6 +310,16 @@ impl ProfileDialog {
                     state.edit_requested.set(true);
                     dialog.close();
                 }
+            ));
+        }
+        if profile.kind == ChatKind::User && !profile.is_self && profile.blocked.is_some() {
+            let add = self.action(0, "Добавить в контакты", "contact-new-symbolic");
+            let name = profile.title.clone();
+            let id = profile.id;
+            add.connect_clicked(glib::clone!(
+                #[weak(rename_to=state)]
+                self,
+                move |button| (state.context.add_contact)(button, id, &name)
             ));
         }
         if let Some(value) = profile.blocked {

@@ -111,13 +111,17 @@ impl Ui {
         let Some(target) = self.conversation() else {
             return;
         };
-        let active = self.conversation_in_foreground(target);
+        let active = self.conversation_in_foreground(target)
+            && self
+                .window
+                .upgrade()
+                .is_some_and(|w| w.visible_dialog().is_none());
         if active
             && self.scroll.is_mapped()
             && self.loaded.get()
             && self.history_scroll.get().is_none()
         {
-            self.acknowledge_reactions(target);
+            self.read_visible_activity(target);
         }
         let Some(max_id) = self.visible_history_max(active) else {
             return;

@@ -20,7 +20,11 @@ use crate::profile::AvatarLoader;
 
 type LoadFuture = Pin<Box<dyn Future<Output = Result<AdminLogPage>> + Send>>;
 
+type FileAction = Box<dyn Fn(&gtk::Button, &crate::model::LogFile, bool)>;
+type Thumbnail = Box<dyn Fn(&gtk::Picture, &crate::model::LogFile)>;
 pub struct AdminLogContext {
+    pub thumbnail: Thumbnail,
+    pub file: FileAction,
     pub runtime: Handle,
     pub load: Box<dyn Fn(AdminLogQuery, Option<i64>) -> LoadFuture>,
     pub avatar: AvatarLoader,
@@ -96,6 +100,8 @@ pub fn open(anchor: &gtk::Button, context: AdminLogContext) {
         more,
         rows,
         widgets: RefCell::new(Vec::new()),
+        thumbnails: Default::default(),
+        watching: Cell::new(false),
         actor: Cell::new(None),
         search_query: RefCell::new(String::new()),
         next: Cell::new(None),
@@ -162,6 +168,8 @@ struct Log {
     more: gtk::Button,
     rows: adw::PreferencesGroup,
     widgets: RefCell<Vec<gtk::Widget>>,
+    thumbnails: RefCell<Vec<(glib::WeakRef<gtk::Picture>, crate::model::LogFile)>>,
+    watching: Cell<bool>,
     actor: Cell<Option<i64>>,
     search_query: RefCell<String>,
     next: Cell<Option<i64>>,
@@ -183,6 +191,7 @@ impl Log {
         self.search_query
             .replace(self.search.text().trim().to_owned());
         self.next.set(None);
+        self.thumbnails.borrow_mut().clear();
         for row in self.widgets.take() {
             self.rows.remove(&row);
         }
@@ -261,6 +270,66 @@ impl Log {
         self.status.set_visible(!message.is_empty());
     }
 
+    fn watch_thumbnail(self: &Rc<Self>, picture: &gtk::Picture, source: crate::model::LogFile) {
+        self.thumbnails
+            .borrow_mut()
+            .push((picture.downgrade(), source));
+        if self.watching.replace(true) {
+            return;
+        }
+        // Layout and adjustment callbacks can precede the final allocation.
+        // Keep one weak watcher per dialog, only while cards are waiting.
+        glib::timeout_add_local(
+            Duration::from_millis(180),
+            glib::clone!(
+                #[weak(rename_to=state)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if state.closed.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    let mut queue = state.thumbnails.borrow_mut();
+                    queue.retain(|(weak, source)| {
+                        let Some(pic) = weak.upgrade() else {
+                            return false;
+                        };
+                        if !pic.is_mapped() || pic.height() <= 0 {
+                            return true;
+                        }
+                        let Some(viewport) = pic
+                            .ancestor(gtk::Viewport::static_type())
+                            .and_downcast::<gtk::Viewport>()
+                        else {
+                            return true;
+                        };
+                        let Some(body) = viewport.child() else {
+                            return true;
+                        };
+                        let Some(adj) = viewport.vadjustment() else {
+                            return true;
+                        };
+                        let visible = pic.compute_bounds(&body).is_some_and(|r| {
+                            let top = f64::from(r.y()) + f64::from(body.margin_top()) - adj.value();
+                            top < adj.page_size() + 160. && top + f64::from(r.height()) > -160.
+                        });
+                        if visible {
+                            (state.context.thumbnail)(&pic, source);
+                        }
+                        !visible
+                    });
+                    if queue.is_empty() {
+                        state.watching.set(false);
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
+                }
+            ),
+        );
+    }
+
     fn row(self: &Rc<Self>, entry: AdminLogEntry) -> gtk::Widget {
         let author = &entry.actor;
         let subtitle = glib::DateTime::from_unix_local(i64::from(entry.date))
@@ -274,6 +343,23 @@ impl Log {
             || subtitle.clone(),
             |subject| format!("{subject}\n{subtitle}"),
         );
+        let subtitle = if let Some((last, others)) = entry.files.split_last() {
+            let kind = if let Some(playback) = last.playback {
+                playback.title()
+            } else if matches!(last.file, crate::model::AttachmentThumbnail::Photo(_)) {
+                "Фото"
+            } else {
+                "Файл"
+            };
+            let count = if others.is_empty() {
+                ""
+            } else {
+                " · две версии"
+            };
+            format!("{subtitle}\n{kind}{count}")
+        } else {
+            subtitle
+        };
         let avatar = adw::Avatar::new(30, Some(&author.name), true);
         if let Some(photo) = author.avatar {
             (self.context.avatar)(&avatar, photo);
@@ -298,7 +384,7 @@ impl Log {
                 button
             });
         let copy = self.copy_button(entry.deleted_text);
-        if entry.details.is_some() || copy.is_some() {
+        if entry.details.is_some() || copy.is_some() || !entry.files.is_empty() {
             let row = adw::ExpanderRow::builder()
                 .use_markup(false)
                 .title(&entry.action)
@@ -319,6 +405,85 @@ impl Log {
                 let label = text(true);
                 label.set_text(&details);
                 body.append(&label);
+            }
+            row.set_expanded(!entry.files.is_empty());
+            for file in entry.files {
+                let can_open = file.preview || file.playback.is_some();
+                let card = gtk::Button::builder().hexpand(true).build();
+                let stack = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                card.set_child(Some(&stack));
+                let icon = gtk::Image::from_icon_name(if file.playback.is_some() {
+                    "media-playback-start-symbolic"
+                } else if file.preview {
+                    "image-x-generic-symbolic"
+                } else {
+                    "document-save-symbolic"
+                });
+                icon.set_pixel_size(28);
+                if file.preview {
+                    let frame = gtk::Overlay::new();
+                    frame.set_height_request(152);
+                    frame.set_child(Some(&icon));
+                    let picture = gtk::Picture::builder().can_shrink(true).build();
+                    picture.set_widget_name(&format!(
+                        "log-thumbnail-{}-{}",
+                        file.event, file.previous
+                    ));
+                    frame.add_overlay(&picture);
+                    stack.append(&frame);
+                    self.watch_thumbnail(&picture, file.clone());
+                    if file.playback.is_some() {
+                        let play = gtk::Image::from_icon_name("media-playback-start-symbolic");
+                        play.set_pixel_size(24);
+                        play.set_halign(gtk::Align::Center);
+                        play.set_valign(gtk::Align::Center);
+                        play.add_css_class("osd");
+                        frame.add_overlay(&play);
+                    }
+                } else {
+                    stack.append(&icon);
+                }
+                let source = file.clone();
+                card.connect_clicked(glib::clone!(
+                    #[weak(rename_to=state)]
+                    self,
+                    move |b| (state.context.file)(b, &source, can_open)
+                ));
+                card.set_tooltip_text(Some(if can_open {
+                    "Открыть вложение"
+                } else {
+                    "Сохранить вложение"
+                }));
+                let description = if file.previous {
+                    format!("До изменения · {}", file.name)
+                } else {
+                    file.name.clone()
+                };
+                let name = text(false);
+                name.set_text(&description);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                stack.append(&name);
+                body.append(&card);
+                let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                actions.set_homogeneous(true);
+                for (preview, title) in [(true, "Открыть"), (false, "Сохранить")] {
+                    if preview && !(file.preview || file.playback.is_some()) {
+                        continue;
+                    }
+                    let button = gtk::Button::with_label(title);
+                    button.set_widget_name(&format!(
+                        "event-{}-{}-{}",
+                        file.event, file.previous, preview
+                    ));
+                    let source = file.clone();
+                    button.connect_clicked(glib::clone!(
+                        #[weak(rename_to=state)]
+                        self,
+                        move |b| (state.context.file)(b, &source, preview)
+                    ));
+                    actions.append(&button);
+                }
+                body.append(&actions);
             }
             if let Some(copy) = copy {
                 body.append(&copy);

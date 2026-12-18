@@ -16,42 +16,6 @@ struct People {
 }
 
 impl Ui {
-    pub(super) fn acknowledge_reactions(self: &Rc<Self>, target: Conversation) {
-        if !self.reaction_read_pending.get()
-            || self.reaction_read_busy.get()
-            || self.conversation() != Some(target)
-        {
-            return;
-        }
-        if self.is_demo.get() {
-            self.reaction_read_pending.set(false);
-            return;
-        }
-        let Some(client) = self.client.borrow().clone() else {
-            return;
-        };
-        self.reaction_read_busy.set(true);
-        self.reaction_read_pending.set(false);
-        let generation = self.generation.get();
-        self.job(
-            async move {
-                tokio::time::timeout(Duration::from_secs(12), client.read_reactions(target)).await?
-            },
-            move |ui, result| {
-                if ui.generation.get() != generation || ui.conversation() != Some(target) {
-                    return;
-                }
-                ui.reaction_read_busy.set(false);
-                if result.is_err() {
-                    // Retry on the next focus or scroll, never in a tight loop.
-                    ui.reaction_read_pending.set(true);
-                } else if ui.reaction_read_pending.get() {
-                    ui.schedule_visible_read();
-                }
-            },
-        );
-    }
-
     pub(super) fn can_show_reactors(&self, target: Conversation, item: &Message) -> bool {
         !item.ephemeral
             && item.reactions.iter().any(|r| r.can_list)
