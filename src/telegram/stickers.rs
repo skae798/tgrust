@@ -35,6 +35,50 @@ enum Origin {
 }
 
 impl Telegram {
+    // Picker entries have a document and a set/search origin, but no message ID.
+    pub async fn picker_animation(
+        &self,
+        id: i64,
+        kind: StickerKind,
+    ) -> Result<crate::model::StickerAnimationSource> {
+        use crate::model::{PlaybackSource, StickerAnimationSource};
+        let cached = self.cached_sticker(id)?;
+        with_refreshed_sticker(
+            cached.document,
+            |document| async move {
+                ensure!(
+                    document.id() == id && sticker_view(&document).is_some_and(|s| s.kind == kind),
+                    "Стикер изменился"
+                );
+                match kind {
+                    StickerKind::Static => bail!("Статичный стикер"),
+                    StickerKind::Animated => {
+                        ensure!(
+                            document
+                                .size()
+                                .is_some_and(|size| (1..=64 * 1024).contains(&size)),
+                            "Неверный размер TGS"
+                        );
+                        Ok(StickerAnimationSource::Tgs(
+                            self.load_image(&document).await?,
+                        ))
+                    }
+                    StickerKind::Video => {
+                        let media = video_document(&document).context("Недоступный видеостикер")?;
+                        let bytes = self.load_image(&document).await?;
+                        let mut output = crate::storage::PlaybackDownload::new(bytes.len() as u64)?;
+                        output.write(&bytes).await?;
+                        Ok(StickerAnimationSource::Video(PlaybackSource::File(
+                            output.finish(media).await?,
+                        )))
+                    }
+                }
+            },
+            || self.refresh_sticker(id, cached.origin.clone()),
+        )
+        .await
+    }
+
     pub async fn sticker_tgs_preview(&self, chat: i64, message: i32) -> Result<Vec<u8>> {
         let peer = self.peer(chat).await?;
         let fresh = || async {
@@ -405,7 +449,10 @@ pub(super) fn message_sticker(message: &TelegramMessage) -> Option<Sticker> {
 }
 
 pub(super) fn video_playback(sticker: &TelegramSticker) -> Option<crate::model::PlayableMedia> {
-    let document = &sticker.document;
+    video_document(&sticker.document)
+}
+
+fn video_document(document: &Document) -> Option<crate::model::PlayableMedia> {
     if sticker_view(document)?.kind != StickerKind::Video {
         return None;
     }

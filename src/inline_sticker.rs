@@ -18,7 +18,7 @@ mod frame {
     use gtk::gdk::subclass::prelude::*;
 
     #[derive(Default)]
-    pub struct SizedFrame(pub std::cell::OnceCell<gtk::gdk::Paintable>);
+    pub struct SizedFrame(pub RefCell<Option<gtk::gdk::Texture>>);
 
     #[glib::object_subclass]
     impl ObjectSubclass for SizedFrame {
@@ -31,7 +31,8 @@ mod frame {
 
     impl SizedFrame {
         fn size(&self) -> (i32, i32) {
-            let Some(source) = self.0.get() else {
+            let slot = self.0.borrow();
+            let Some(source) = slot.as_ref() else {
                 return (160, 160);
             };
             let width = source.intrinsic_width().max(1);
@@ -59,7 +60,7 @@ mod frame {
             gtk::gdk::PaintableFlags::empty()
         }
         fn snapshot(&self, snapshot: &gtk::gdk::Snapshot, width: f64, height: f64) {
-            if let Some(source) = self.0.get() {
+            if let Some(source) = self.0.borrow().as_ref() {
                 source.snapshot(snapshot, width, height);
             }
         }
@@ -74,29 +75,20 @@ impl StickerFrame {
     #[cfg(test)]
     fn image(&self) -> gtk::gdk::Texture {
         use glib::subclass::prelude::ObjectSubclassIsExt;
-        self.imp()
-            .0
-            .get()
-            .unwrap()
-            .clone()
-            .downcast::<gtk::gdk::Texture>()
-            .unwrap()
+        self.imp().0.borrow().clone().unwrap()
     }
-    fn new(source: &impl IsA<gtk::gdk::Paintable>) -> Self {
+
+    fn new(source: &gtk::gdk::Texture) -> Self {
         use glib::subclass::prelude::ObjectSubclassIsExt;
         let frame: Self = glib::Object::new();
-        frame.imp().0.set(source.as_ref().clone()).unwrap();
-        source.connect_invalidate_contents(glib::clone!(
-            #[weak]
-            frame,
-            move |_| frame.invalidate_contents()
-        ));
-        source.connect_invalidate_size(glib::clone!(
-            #[weak]
-            frame,
-            move |_| frame.invalidate_size()
-        ));
+        frame.imp().0.replace(Some(source.clone()));
         frame
+    }
+
+    fn update(&self, source: &gtk::gdk::Texture) {
+        use glib::subclass::prelude::ObjectSubclassIsExt;
+        self.imp().0.replace(Some(source.clone()));
+        self.invalidate_contents();
     }
 }
 
@@ -147,7 +139,41 @@ fn load_animation(source: &StickerAnimationSource, scale: i32) -> Result<Animati
     }
 }
 
+pub(crate) struct Preview(Rc<Player>);
+
+impl Preview {
+    pub fn set_playing(&self, playing: bool) {
+        let player = &self.0;
+        if player.active.replace(playing) != playing {
+            if playing {
+                player.activate()
+            } else {
+                player.suspend()
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pause_for_snapshot(&self, paused: bool) {
+        self.0.paused.set(paused);
+    }
+    #[cfg(test)]
+    pub fn frame(&self) -> Option<usize> {
+        self.0.frame_index.get()
+    }
+}
+
+pub(crate) fn preview(
+    thumbnail: &gtk::Stack,
+    runtime: Handle,
+    load: Load,
+) -> (gtk::Button, Preview) {
+    let (button, state) = make_player(thumbnail, runtime, load, true);
+    (button, Preview(state))
+}
+
 struct Player {
+    preview: bool,
     button: glib::WeakRef<gtk::Button>,
     stack: gtk::Stack,
     picture: gtk::Picture,
@@ -174,6 +200,15 @@ pub fn build(thumbnail: &gtk::Stack, runtime: Handle, load: Load) -> gtk::Button
 }
 
 fn build_player(thumbnail: &gtk::Stack, runtime: Handle, load: Load) -> (gtk::Button, Rc<Player>) {
+    make_player(thumbnail, runtime, load, false)
+}
+
+fn make_player(
+    thumbnail: &gtk::Stack,
+    runtime: Handle,
+    load: Load,
+    preview: bool,
+) -> (gtk::Button, Rc<Player>) {
     let stack = gtk::Stack::new();
     stack.add_named(thumbnail, Some("thumbnail"));
     let picture = gtk::Picture::builder()
@@ -182,7 +217,13 @@ fn build_player(thumbnail: &gtk::Stack, runtime: Handle, load: Load) -> (gtk::Bu
         .build();
     stack.add_named(&picture, Some("animation"));
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&stack));
+    if preview {
+        // Ignore the natural 160px frame size when measuring the grid.
+        overlay.set_size_request(92, 94);
+        overlay.add_overlay(&stack);
+    } else {
+        overlay.set_child(Some(&stack));
+    }
     let indicator = gtk::Image::builder()
         .icon_name("media-playback-start-symbolic")
         .halign(gtk::Align::End)
@@ -193,6 +234,7 @@ fn build_player(thumbnail: &gtk::Stack, runtime: Handle, load: Load) -> (gtk::Bu
     let button = gtk::Button::builder().child(&overlay).build();
     button.add_css_class("flat");
     let state = Rc::new(Player {
+        preview,
         button: button.downgrade(),
         stack,
         picture,
@@ -213,6 +255,14 @@ fn build_player(thumbnail: &gtk::Stack, runtime: Handle, load: Load) -> (gtk::Bu
         paused: Cell::new(false),
         failed: Cell::new(false),
     });
+    state.picture.connect_scale_factor_notify(glib::clone!(
+        #[weak]
+        state,
+        move |_| state.scale_changed()
+    ));
+    if preview {
+        return (button, state);
+    }
     state.hint(None);
     button.connect_map(glib::clone!(
         #[strong]
@@ -256,11 +306,6 @@ fn build_player(thumbnail: &gtk::Stack, runtime: Handle, load: Load) -> (gtk::Bu
             }
         }
     ));
-    state.picture.connect_scale_factor_notify(glib::clone!(
-        #[weak]
-        state,
-        move |_| state.scale_changed()
-    ));
     (button, state)
 }
 
@@ -293,6 +338,13 @@ impl Player {
         let Some(button) = self.button.upgrade().filter(WidgetExt::is_mapped) else {
             return false;
         };
+        if button
+            .root()
+            .and_downcast::<adw::ApplicationWindow>()
+            .is_some_and(|w| w.visible_dialog().is_some())
+        {
+            return false;
+        }
         if button.width() <= 0 || button.height() <= 0 {
             return false;
         }
@@ -398,13 +450,15 @@ impl Player {
                         state.last_tick.set(Instant::now());
                         state.frame_tick();
                         let weak = Rc::downgrade(&state);
-                        let timer = glib::timeout_add_local(Duration::from_millis(16), move || {
-                            let Some(state) = weak.upgrade() else {
-                                return glib::ControlFlow::Break;
-                            };
-                            state.frame_tick();
-                            glib::ControlFlow::Continue
-                        });
+                        let interval = if state.preview { 33 } else { 16 };
+                        let timer =
+                            glib::timeout_add_local(Duration::from_millis(interval), move || {
+                                let Some(state) = weak.upgrade() else {
+                                    return glib::ControlFlow::Break;
+                                };
+                                state.frame_tick();
+                                glib::ControlFlow::Continue
+                            });
                         state.frame_timer.replace(Some(timer));
                         state.hint(None);
                     }
@@ -456,9 +510,18 @@ impl Player {
                             &glib::Bytes::from_owned(bytes),
                             timing.width * 4,
                         );
-                        state
-                            .picture
-                            .set_paintable(Some(&StickerFrame::new(&texture)));
+                        // The grid has several simultaneous animations. Repaint
+                        // their pixels without renegotiating cell size on every frame.
+                        if state.preview
+                            && let Some(frame) =
+                                state.picture.paintable().and_downcast::<StickerFrame>()
+                        {
+                            frame.update(texture.upcast_ref());
+                        } else {
+                            state
+                                .picture
+                                .set_paintable(Some(&StickerFrame::new(texture.upcast_ref())));
+                        }
                         state.stack.set_visible_child_name("animation");
                         state.frame_index.set(Some(frame));
                     }
@@ -492,6 +555,10 @@ impl Player {
     }
 
     fn hint(&self, status: Option<&str>) {
+        // A click in the picker always sends, even if animation decoding fails.
+        if self.preview {
+            return;
+        }
         let hint = if self.failed.get() {
             self.indicator.set_icon_name(Some("view-refresh-symbolic"));
             "Повторить воспроизведение стикера"
