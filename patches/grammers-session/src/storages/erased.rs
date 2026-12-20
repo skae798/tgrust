@@ -105,6 +105,18 @@ where
         })
     }
 
+    fn set_channel_states(
+        &self,
+        channels: Vec<crate::types::ChannelState>,
+    ) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            self.0
+                .set_channel_states(channels)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn set_update_state(&self, update: UpdateState) -> BoxFuture<'_, Result<(), Self::Error>> {
         Box::pin(async {
             Arc::clone(&self.0)

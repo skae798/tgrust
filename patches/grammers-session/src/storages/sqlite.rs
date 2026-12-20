@@ -537,6 +537,31 @@ impl Session for SqliteSession {
         })
     }
 
+    fn set_channel_states(
+        &self,
+        channels: Vec<ChannelState>,
+    ) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
+        Box::pin(async move {
+            if channels.is_empty() {
+                return Ok(());
+            }
+            let db = self.database.lock().await;
+            let transaction = db.begin_transaction().await?;
+            for channel in channels {
+                transaction
+                    .execute(
+                        "INSERT INTO channel_state (peer_id, pts) VALUES (:peer_id, :pts)
+                     ON CONFLICT(peer_id) DO UPDATE SET pts = excluded.pts
+                     WHERE channel_state.pts != excluded.pts",
+                        named_params! { ":peer_id": channel.id, ":pts": channel.pts },
+                    )
+                    .await?;
+            }
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
     fn set_update_state(
         &self,
         update: UpdateState,
@@ -661,6 +686,44 @@ mod tests {
     use {DcOption, KNOWN_DC_OPTIONS, PeerInfo, Session, UpdateState};
 
     use super::*;
+
+    #[test]
+    fn dialog_pages_preserve_other_channel_positions() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let session = crate::storages::erase(std::sync::Arc::new(
+                    SqliteSession::open(":memory:").await.unwrap(),
+                ));
+                session
+                    .set_channel_states(vec![
+                        ChannelState { id: 1, pts: 4 },
+                        ChannelState { id: 2, pts: 9 },
+                    ])
+                    .await
+                    .unwrap();
+                session
+                    .set_channel_states(vec![
+                        ChannelState { id: 1, pts: 7 },
+                        ChannelState { id: 3, pts: 6 },
+                    ])
+                    .await
+                    .unwrap();
+                session.set_channel_states(vec![]).await.unwrap();
+                let mut positions: Vec<_> = session
+                    .updates_state()
+                    .await
+                    .unwrap()
+                    .channels
+                    .into_iter()
+                    .map(|c| (c.id, c.pts))
+                    .collect();
+                positions.sort_unstable();
+                assert_eq!(positions, [(1, 7), (2, 9), (3, 6)]);
+            });
+    }
 
     #[test]
     fn exercise_sqlite_session() {
