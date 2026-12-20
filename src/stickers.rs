@@ -1,3 +1,4 @@
+mod grid;
 mod packs;
 
 use std::cell::{Cell, RefCell};
@@ -39,6 +40,7 @@ struct Picker {
     notice: RefCell<Option<String>>,
     pending_pack: RefCell<Option<String>>,
     flow: gtk::FlowBox,
+    grid: grid::Grid,
     status: gtk::Label,
     retry: gtk::Button,
     request: RefCell<Option<tokio::task::AbortHandle>>,
@@ -58,8 +60,8 @@ pub fn open(window: &adw::ApplicationWindow, context: ContextData) -> adw::Dialo
 fn build(window: &adw::ApplicationWindow, context: ContextData) -> (adw::Dialog, Rc<Picker>) {
     let dialog = adw::Dialog::builder()
         .title("Стикеры")
-        .content_width(420)
-        .content_height(480)
+        .content_width(520)
+        .content_height(640)
         .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -72,7 +74,9 @@ fn build(window: &adw::ApplicationWindow, context: ContextData) -> (adw::Dialog,
     let source = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
     source.set_enable_search(true);
     source.update_property(&[gtk::accessible::Property::Label("Набор стикеров")]);
-    let open_pack = gtk::Button::with_label("Открыть набор по ссылке");
+    let open_pack = gtk::Button::from_icon_name("insert-link-symbolic");
+    open_pack.set_tooltip_text(Some("Открыть набор по ссылке"));
+    open_pack.update_property(&[gtk::accessible::Property::Label("Открыть набор по ссылке")]);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Поиск по эмодзи")
         .build();
@@ -80,18 +84,25 @@ fn build(window: &adw::ApplicationWindow, context: ContextData) -> (adw::Dialog,
     search.set_tooltip_text(Some(
         "Поиск стикеров Telegram по эмодзи; очистите поле, чтобы вернуться к набору",
     ));
-    body.append(&search);
-    body.append(&open_pack);
-    body.append(&source);
-    let pack_action = gtk::Button::with_label("Добавить набор");
+    let pack_action = gtk::Button::new();
     pack_action.set_visible(false);
-    body.append(&pack_action);
+    for (entry, button) in [
+        (search.upcast_ref::<gtk::Widget>(), &open_pack),
+        (source.upcast_ref(), &pack_action),
+    ] {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        entry.set_hexpand(true);
+        row.append(entry);
+        row.append(button);
+        body.append(&row);
+    }
     let status = gtk::Label::builder()
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(0.0)
         .build();
     status.add_css_class("dim-label");
+    status.connect_label_notify(|label| label.set_visible(!label.text().is_empty()));
     body.append(&status);
     let retry = gtk::Button::with_label("Повторить загрузку");
     retry.set_visible(false);
@@ -99,10 +110,11 @@ fn build(window: &adw::ApplicationWindow, context: ContextData) -> (adw::Dialog,
     let flow = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .min_children_per_line(2)
-        .max_children_per_line(4)
-        .row_spacing(6)
-        .column_spacing(6)
+        .min_children_per_line(3)
+        .max_children_per_line(5)
+        .row_spacing(3)
+        .column_spacing(3)
+        .css_classes(["sticker-grid"])
         .valign(gtk::Align::Start)
         .build();
     let scroll = gtk::ScrolledWindow::builder()
@@ -127,6 +139,7 @@ fn build(window: &adw::ApplicationWindow, context: ContextData) -> (adw::Dialog,
         notice: RefCell::new(None),
         pending_pack: RefCell::new(None),
         flow,
+        grid: grid::Grid::new(scroll),
         status,
         retry,
         request: RefCell::new(None),
@@ -190,9 +203,11 @@ fn build(window: &adw::ApplicationWindow, context: ContextData) -> (adw::Dialog,
         let state = state.clone();
         move |_| {
             state.closed.set(true);
+            state.grid.clear();
             state.cancel_loading();
         }
     });
+    state.watch_grid();
     state.load_collections();
     dialog.present(Some(window));
     (dialog, state)
@@ -317,15 +332,20 @@ impl Picker {
             .and_then(|item| item.installed);
         self.pack_action
             .set_visible(installed.is_some() && query.is_none());
-        self.pack_action.set_label(if installed == Some(true) {
-            "Убрать набор"
+        let (icon, title) = if installed == Some(true) {
+            ("list-remove-symbolic", "Убрать набор")
         } else {
-            "Добавить набор"
-        });
+            ("list-add-symbolic", "Добавить набор")
+        };
+        self.pack_action.set_icon_name(icon);
+        self.pack_action.set_tooltip_text(Some(title));
+        self.pack_action
+            .update_property(&[gtk::accessible::Property::Label(title)]);
         self.pending_pack.take();
         self.cancel_loading();
         self.status.set_text("Загрузка стикеров…");
         self.retry.set_visible(false);
+        self.grid.clear();
         while let Some(child) = self.flow.first_child() {
             self.flow.remove(&child);
         }
@@ -373,6 +393,7 @@ impl Picker {
         self.pending_pack.take();
         self.retry.set_visible(false);
         self.pack_action.set_visible(false);
+        self.grid.clear();
         while let Some(child) = self.flow.first_child() {
             self.flow.remove(&child);
         }
@@ -406,18 +427,19 @@ impl Picker {
                         "Стикеры не найдены"
                     }
                 } else {
-                    "Выберите стикер для отправки"
+                    ""
                 }),
         );
         for sticker in stickers {
             let image = gtk::Stack::new();
-            image.set_size_request(80, 80);
+
             let fallback = gtk::Label::new(Some(if sticker.emoji.is_empty() {
                 "✦"
             } else {
                 &sticker.emoji
             }));
             fallback.add_css_class("title-1");
+            fallback.set_ellipsize(gtk::pango::EllipsizeMode::End);
             fallback.set_tooltip_text(Some("Изображение стикера недоступно"));
             image.add_named(&fallback, Some("fallback"));
             let picture = gtk::Picture::builder()
@@ -425,28 +447,12 @@ impl Picker {
                 .content_fit(gtk::ContentFit::Contain)
                 .build();
             image.add_named(&picture, Some("image"));
-            let button = gtk::Button::builder()
-                .child(&image)
-                .tooltip_text(sticker.label())
-                .build();
+            let button = self.tile(&sticker, &image, &picture);
             button.add_css_class("flat");
+            button.add_css_class("sticker-send");
+            button.set_tooltip_text(Some(&sticker.label()));
             button.update_property(&[gtk::accessible::Property::Label(&sticker.label())]);
             button.set_widget_name(&format!("sticker-{}", sticker.id));
-            let id = sticker.id;
-            let loaded = Cell::new(false);
-            button.connect_map(glib::clone!(
-                #[weak(rename_to = state)]
-                self,
-                #[weak]
-                image,
-                #[weak]
-                picture,
-                move |_| {
-                    if !loaded.replace(true) {
-                        state.load_image(id, &image, &picture);
-                    }
-                }
-            ));
             let sent_sticker = sticker.clone();
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = state)]
@@ -464,8 +470,13 @@ impl Picker {
                 } else {
                     "В избранные стикеры"
                 })
-                .halign(gtk::Align::Center)
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::End)
                 .build();
+            favorite.add_css_class("sticker-star");
+            if sticker.favorite {
+                favorite.add_css_class("accent");
+            }
             favorite.add_css_class("flat");
             favorite.update_property(&[gtk::accessible::Property::Label(if sticker.favorite {
                 "Убрать из избранных стикеров"
@@ -488,9 +499,9 @@ impl Picker {
                 self,
                 move |_| state.change_favorite(sticker.clone())
             ));
-            let item = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            item.append(&button);
-            item.append(&favorite);
+            let item = gtk::Overlay::new();
+            item.set_child(Some(&button));
+            item.add_overlay(&favorite);
             self.flow.insert(&item, -1);
         }
         if focus.is_some() && !restored {
@@ -703,10 +714,9 @@ mod tests {
     #[ignore = "requires a graphical display"]
     fn emoji_search_discards_completed_old_results_and_restores_the_selected_collection() {
         gtk::test_synced(|| {
-            let app = adw::Application::builder()
-                .application_id("io.github.skae798.tgrust.StickerSearchTest")
-                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
-                .build();
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.StickerSearchTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
             app.register(None::<&gtk::gio::Cancellable>).unwrap();
             let window = adw::ApplicationWindow::builder()
                 .application(&app)
@@ -847,10 +857,9 @@ mod tests {
     #[ignore = "requires a graphical display"]
     fn pack_lookup_installs_and_confirms_removal_without_sending_messages() {
         gtk::test_synced(|| {
-            let app = adw::Application::builder()
-                .application_id("io.github.skae798.tgrust.StickerPackTest")
-                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
-                .build();
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.StickerPackTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
             app.register(None::<&gtk::gio::Cancellable>).unwrap();
             let window = adw::ApplicationWindow::builder()
                 .application(&app)
@@ -913,9 +922,15 @@ mod tests {
                     .iter()
                     .any(|item| item.source == StickerSource::Set(2))
             });
-            assert_eq!(state.pack_action.label().as_deref(), Some("Добавить набор"));
+            assert_eq!(
+                state.pack_action.tooltip_text().as_deref(),
+                Some("Добавить набор")
+            );
             state.pack_action.emit_clicked();
-            assert_eq!(state.pack_action.label().as_deref(), Some("Убрать набор"));
+            assert_eq!(
+                state.pack_action.tooltip_text().as_deref(),
+                Some("Убрать набор")
+            );
             assert!(
                 packs
                     .borrow()
@@ -965,7 +980,7 @@ mod tests {
             settle(|| remove.is_mapped());
             assert!(remove.grab_focus());
             assert!(gtk::prelude::WidgetExt::activate(&remove));
-            settle(|| state.pack_action.label().as_deref() == Some("Добавить набор"));
+            settle(|| state.pack_action.tooltip_text().as_deref() == Some("Добавить набор"));
             assert!(
                 !packs
                     .borrow()
@@ -1049,10 +1064,9 @@ mod tests {
     #[ignore = "requires a graphical display"]
     fn picker_retries_keep_the_same_operation_and_other_choices_get_a_new_id() {
         gtk::test_synced(|| {
-            let app = adw::Application::builder()
-                .application_id("io.github.skae798.tgrust.StickerTest")
-                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
-                .build();
+            let app = crate::application(true);
+            app.set_application_id(Some("io.github.skae798.tgrust.StickerTest"));
+            app.set_flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
             app.register(None::<&gtk::gio::Cancellable>).unwrap();
             let window = adw::ApplicationWindow::builder()
                 .application(&app)

@@ -261,3 +261,13 @@ button.reaction-chip:focus-visible { outline: 2px solid var(--accent-color); }
 .pin-strip > button { padding: 4px 8px; }
 
 .activity-jump { font-size: 17px; font-weight: 700; min-width: 36px; min-height: 36px; padding: 0; }
+
+.sticker-grid > flowboxchild { padding: 0; margin: 0; }
+.sticker-grid button.sticker-send { padding: 2px; border-radius: 12px; }
+.sticker-grid button.sticker-star {
+    min-height: 24px; min-width: 24px; padding: 1px; border-radius: 50%;
+    background: alpha(var(--window-bg-color), .88);
+}
+.sticker-grid button.sticker-star:hover { background: var(--headerbar-bg-color); }
+.sticker-grid button.sticker-send:hover { background: alpha(var(--accent-bg-color), .13); }
+.sticker-grid button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
