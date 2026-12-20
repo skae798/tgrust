@@ -431,23 +431,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a local directory of WebM sticker samples"]
-    fn local_webm_sticker_loops() {
-        let dir = std::env::var_os("TGRUST_STICKER_FIXTURES").unwrap();
-        let mut tested = 0;
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "webm") {
-                eprintln!("Testing {:?}", path.file_name().unwrap());
-                let count = assert_loop(&std::fs::read(path).unwrap());
-                eprintln!("{count} frames");
-                tested += 1;
-            }
-        }
-        assert!(tested > 0);
-    }
-
-    #[test]
     fn rapid_cancellation_stops_streaming_before_releasing_native_elements() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
