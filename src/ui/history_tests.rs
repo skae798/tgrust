@@ -1071,3 +1071,28 @@ fn activity_jumps_only_read_visible_rows() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn cached_latest_tracks_late_layout_but_respects_manual_scroll() {
+    gtk::test_synced(|| {
+        let (window, ui) = scene("io.github.skae798.tgrust.LateLayout", 0);
+        ui.show_chat(2, None);
+        settle("away", || ui.history_scroll.get().is_none());
+        ui.show_chat(1, None);
+        settle("back", || ui.history_scroll.get().is_none());
+        assert!(ui.history_at_bottom());
+        let adjustment = ui.scroll.vadjustment();
+        let old = adjustment.upper();
+        let row = ui.message_bubble(239).unwrap();
+        row.set_height_request(row.height() + 180);
+        settle("delayed content", || adjustment.upper() > old + 100.);
+        assert!(ui.history_at_bottom(), "lost tail after late allocation");
+        adjustment.set_value(adjustment.value() - 450.);
+        let old = adjustment.upper();
+        row.set_height_request(row.height() + 120);
+        settle("second allocation", || adjustment.upper() > old + 50.);
+        assert!(!ui.history_at_bottom(), "returned to tail while reading");
+        window.close();
+    });
+}

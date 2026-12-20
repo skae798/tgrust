@@ -27,6 +27,7 @@ tgrust follows your system theme by default. From the chat list, choose **F10 â†
 
 ## In a chat
 
+- At the end of a focused chat, the client checks for delayed messages every three seconds. This check pauses in the background and while reading older history.
 - Use **@** to jump to unread replies and mentions or **â™¥** for new reactions. Viewing the corresponding message in the active chat marks them as read. Click a reaction to add or remove yours. Right-click it to see who reacted when Telegram allows it.
 - Click a hashtag to search the chat, code to copy it, or a bot command to insert it into the composer.
 - Drop or paste a file into the conversation. Upload and download progress appear above the composer. You can cancel an active download.

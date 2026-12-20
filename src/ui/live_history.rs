@@ -193,6 +193,115 @@ impl ReceivedBatch {
 }
 
 impl Ui {
+    pub(super) fn reconcile_dialog_tail(self: &Rc<Self>, chat: &Chat) {
+        // Dialog metadata can reach us before the corresponding push. A
+        // forum's top message alone cannot identify the selected topic.
+        if self.conversation() == Some(Conversation::from(chat.id))
+            && self.loaded.get()
+            && !self.has_newer.get()
+            && self.search_anchor.get().is_none()
+            && !self.history_refresh.get()
+            && self.scroll.is_mapped()
+            && chat.last_message_id > self.last_loaded_id()
+        {
+            self.load_history(None);
+        }
+    }
+
+    fn last_loaded_id(&self) -> i32 {
+        self.messages
+            .borrow()
+            .last_key_value()
+            .map_or(0, |(&id, _)| id)
+    }
+
+    pub(super) fn at_live_tail(&self, target: Conversation) -> bool {
+        self.conversation() == Some(target)
+            && self.loaded.get()
+            && self.scroll.is_mapped()
+            && self.follow_live_history()
+            && !self.received_gap.get()
+            && !self.unread_position_pending.get()
+    }
+
+    pub(super) fn watch_live_tail(self: &Rc<Self>) {
+        // Push remains primary. Check only a visible, focused live chat,
+        // never a search result, an unread window or an inactive account.
+        glib::timeout_add_local(
+            Duration::from_secs(3),
+            glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if let Some(target) = ui.conversation()
+                        && ui
+                            .tail_check
+                            .get()
+                            .is_some_and(|deadline| deadline <= Instant::now())
+                        && ui.conversation_in_foreground(target)
+                        && ui.at_live_tail(target)
+                        && ui
+                            .window
+                            .upgrade()
+                            .is_some_and(|window| window.visible_dialog().is_none())
+                        && let Some(client) = ui.client.borrow().clone()
+                    {
+                        ui.check_live_tail(client, target);
+                    }
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
+
+    fn check_live_tail(self: &Rc<Self>, client: Arc<Telegram>, target: Conversation) {
+        let generation = self.generation.get();
+        let after = self.last_loaded_id();
+        let stamp = client.history_stamp(target.chat);
+        if stamp.revision != self.history_revision.get() {
+            self.refresh_received_history();
+            return;
+        }
+        let owner = Arc::downgrade(&client);
+        self.tail_check.set(None);
+        self.job(
+            async move {
+                tokio::time::timeout(Duration::from_secs(6), client.live_tail(target, after))
+                    .await?
+            },
+            move |ui, result| {
+                let delay = result
+                    .as_ref()
+                    .err()
+                    .map_or(Duration::ZERO, Telegram::tail_retry_delay);
+                ui.tail_check.set(Some(Instant::now() + delay));
+                let Some(client) = owner.upgrade().filter(|client| {
+                    ui.client
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(client, current))
+                }) else {
+                    return;
+                };
+                if generation != ui.generation.get()
+                    || !ui.at_live_tail(target)
+                    || after != ui.last_loaded_id()
+                {
+                    return;
+                }
+                match result {
+                    Ok(Some(messages)) => {
+                        client.publish_live_tail(target.chat, stamp.revision, messages)
+                    }
+                    Ok(None) if !ui.history_refresh.get() => ui.load_history(None),
+                    _ => {}
+                }
+            },
+        );
+    }
+
     pub(super) fn has_received_source(&self) -> bool {
         #[cfg(test)]
         if self.received_source.borrow().is_some() {
@@ -398,6 +507,11 @@ impl Ui {
         self.received_cursor.set(batch.through);
         let visible = !self.split.is_collapsed() || self.split.shows_content();
         if applied.changed {
+            // A working live stream needs no extra request on the next tick.
+            if let Some(deadline) = self.tail_check.get() {
+                self.tail_check
+                    .set(Some(deadline.max(Instant::now() + Duration::from_secs(3))));
+            }
             if visible {
                 self.render_history_update(was_bottom, prior.as_ref());
             } else {

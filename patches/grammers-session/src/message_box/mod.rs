@@ -784,12 +784,24 @@ impl MessageBoxes {
     /// channels is behind, synchronize that channel first. Never split a seq
     /// envelope or force-apply a live pts while its difference is pending.
     pub fn prioritize_live_packet(&mut self, packet: &UpdatesLike) -> bool {
+        self.live_packet_ready(packet, true)
+    }
+
+    /// A response already in flight belongs to the first channel. Never
+    /// reorder that queue until the response has been applied.
+    pub fn live_during_channel_request(&mut self, packet: &UpdatesLike) -> bool {
+        self.live_packet_ready(packet, false)
+    }
+
+    fn live_packet_ready(&mut self, packet: &UpdatesLike, reorder: bool) -> bool {
         if self.get_difference().is_some() {
             return false;
         }
         let mut prioritize = |key: Key| {
             if let Some(index) = self.getting_diff_for.iter().position(|k| *k == key) {
-                self.getting_diff_for[..=index].rotate_right(1);
+                if reorder {
+                    self.getting_diff_for[..=index].rotate_right(1);
+                }
                 false
             } else {
                 true

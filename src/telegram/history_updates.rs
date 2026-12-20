@@ -49,6 +49,32 @@ impl State {
         self.publish(change)
     }
 
+    // Order a recovery page against push, edit and deletion events under
+    // the same lock. A stale snapshot must never resurrect a deleted row.
+    pub(crate) fn append_tail(
+        &mut self,
+        chat: i64,
+        revision: HistoryRevision,
+        messages: Vec<crate::model::Message>,
+    ) -> bool {
+        if messages.is_empty() || self.revision(chat) != revision {
+            return false;
+        }
+        for message in messages {
+            self.invalidate(
+                Some(chat),
+                false,
+                ReceivedChange::Message {
+                    chat,
+                    message: Box::new(message),
+                    is_new: true,
+                    preserve_reactions: false,
+                },
+            );
+        }
+        true
+    }
+
     pub(crate) fn publish(&mut self, change: ReceivedChange) -> u64 {
         // Do not retain self-destructing content in a second, longer-lived store.
         let change = match change {
@@ -127,6 +153,27 @@ mod tests {
 
     fn change(chat: i64) -> ReceivedChange {
         ReceivedChange::Invalidate { chat: Some(chat) }
+    }
+
+    #[test]
+    fn tail_snapshot_cannot_overwrite_a_push_or_resurrect_deleted_messages() {
+        let mut state = State::default();
+        let revision = state.revision(1);
+        let message = crate::demo::history(1).remove(0);
+        state.invalidate(Some(2), false, change(2));
+        assert!(state.append_tail(1, revision, vec![message.clone()]));
+        assert!(!state.append_tail(1, revision, vec![message.clone()]));
+        let revision = state.revision(1);
+        state.invalidate(
+            Some(1),
+            true,
+            ReceivedChange::Delete {
+                chat: Some(1),
+                messages: vec![message.id],
+            },
+        );
+        assert!(!state.append_tail(1, revision, vec![message]));
+        assert_eq!(state.stamp(1).cursor, 3);
     }
 
     #[test]

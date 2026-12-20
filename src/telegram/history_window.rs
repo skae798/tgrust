@@ -5,6 +5,97 @@ use super::{Telegram, TelegramMessage};
 use crate::model::{Conversation, HISTORY_PAGE_SIZE, MAX_ALBUM_ITEMS, Message, ReadRequest};
 
 impl Telegram {
+    /// A small forward slice for the visible conversation only. Do not wait
+    /// on author or reply enrichment when recovering a delayed socket event.
+    pub async fn live_tail(
+        &self,
+        target: Conversation,
+        after: i32,
+    ) -> Result<Option<Vec<Message>>> {
+        const LIMIT: usize = MAX_ALBUM_ITEMS + 2;
+        let peer = self.peer(target.chat).await?;
+        let raw = if let Some(topic) = target.topic {
+            self.client
+                .get_forum_history(
+                    peer,
+                    topic,
+                    after.max(1),
+                    -(LIMIT as i32) + i32::from(after == 0),
+                    LIMIT as i32,
+                )
+                .await?
+        } else {
+            let mut iter = self
+                .client
+                .iter_messages(peer)
+                .offset_id(after)
+                .reverse(true)
+                .limit(LIMIT);
+            let mut page = Vec::new();
+            while let Some(item) = iter.next().await? {
+                page.push(item);
+            }
+            page
+        };
+        // A full slice may end mid-album. Leave large gaps to normal pagination.
+        if raw.len() >= LIMIT {
+            return Ok(None);
+        }
+        if raw.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let own = self.self_id().await?;
+        let profile = self.profile.try_read().ok().and_then(|p| p.clone());
+        let mut result = Vec::new();
+        for item in raw {
+            if item.id() <= after
+                || item.peer_id() != peer.id
+                || matches!(item.raw, enums::Message::Empty(_))
+            {
+                continue;
+            }
+            let mut message = self.message_view(&item, own, profile.as_deref());
+            if let Some(topic) = target.topic {
+                if message.topic.is_some_and(|id| id != topic) {
+                    continue;
+                }
+                message.topic = Some(topic);
+            }
+            if message.ephemeral {
+                return Ok(None);
+            }
+            result.push(message);
+        }
+        result.sort_unstable_by_key(|message| message.id);
+        result.dedup_by_key(|message| message.id);
+        Ok(Some(result))
+    }
+
+    pub fn publish_live_tail(
+        &self,
+        chat: i64,
+        revision: crate::model::HistoryRevision,
+        messages: Vec<Message>,
+    ) {
+        if self
+            .history_changes
+            .lock()
+            .unwrap()
+            .append_tail(chat, revision, messages)
+        {
+            self.changes.send_modify(|status| {
+                status.events_revision = status.events_revision.wrapping_add(1)
+            });
+        }
+    }
+
+    pub fn tail_retry_delay(error: &anyhow::Error) -> std::time::Duration {
+        let backoff = std::time::Duration::from_secs(15);
+        error
+            .downcast_ref::<super::InvocationError>()
+            .map_or(backoff, |error| super::update_retry_delay(error, backoff))
+    }
+
     /// Fetching history never acknowledges it. The UI supplies a visible range separately.
     pub async fn unread_history(
         &self,

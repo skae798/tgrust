@@ -320,6 +320,7 @@ struct Ui {
     history_revision: Cell<HistoryRevision>,
     history_refreshed: Cell<Option<Instant>>,
     received_cursor: Cell<u64>,
+    tail_check: Cell<Option<Instant>>,
     history_received_cursor: Cell<u64>,
     history_metadata_revision: Cell<HistoryRevision>,
     received_gap: Cell<bool>,
@@ -1189,6 +1190,7 @@ fn build_window_sized(
         history_revision: Cell::new(HistoryRevision::default()),
         history_refreshed: Cell::new(None),
         received_cursor: Cell::new(0),
+        tail_check: Cell::new(Some(Instant::now())),
         history_received_cursor: Cell::new(0),
         history_metadata_revision: Cell::new(HistoryRevision::default()),
         received_gap: Cell::new(false),
@@ -1300,6 +1302,7 @@ fn build_window_sized(
             }
         }
     ));
+    ui.watch_live_tail();
     ui.install_bot_suggestion_navigation();
     ui.bot_reply_toggle.connect_toggled(glib::clone!(
         #[weak]
@@ -1595,16 +1598,33 @@ fn build_window_sized(
             ui.schedule_visible_read();
         }
     ));
+    let previous_bottom = Cell::new(None::<f64>);
     ui.scroll.vadjustment().connect_changed(glib::clone!(
         #[weak]
         ui,
         move |adjustment| {
+            // Content (or the composer) can grow after the initial restore
+            // ticks. Compare against the previous range before GTK loses the
+            // information that the reader was following the last message.
+            let bottom = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+            let was_at_end = previous_bottom
+                .replace(Some(bottom))
+                .is_some_and(|old| bottom > old && (adjustment.value() - old).abs() <= 1.0);
             // Keep the viewport in place during GTK's first allocation of an older page.
             // The message anchor corrects changes in individual row heights afterwards.
             if let Some((upper, value)) = ui.prepend_scroll.take()
                 && adjustment.upper() != upper
             {
                 adjustment.set_value(value + adjustment.upper() - upper);
+            } else if was_at_end
+                && ui.loaded.get()
+                && !ui.has_newer.get()
+                && ui.search_anchor.get().is_none()
+                && ui.history_scroll.get().is_none()
+                && !ui.unread_position_pending.get()
+                && ui.scroll.is_mapped()
+            {
+                adjustment.set_value(bottom);
             }
             ui.schedule_visible_read();
         }
@@ -2650,6 +2670,7 @@ impl Ui {
                                 ui.reload_forum_view(chat);
                             } else {
                                 ui.set_chat_writability(chat.can_write);
+                                ui.reconcile_dialog_tail(&chat);
                                 if chat.slow_mode_enabled && !previous_slow_mode {
                                     ui.refresh_slow_mode(chat.id);
                                 }

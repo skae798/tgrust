@@ -600,3 +600,100 @@ fn hidden_chat_keeps_reading_offset_after_incoming() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn incoming_message_during_last_forward_page_appears_without_reopening() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene("io.github.skae798.tgrust.LastPagePush", 60);
+        let state = source(&ui);
+        assert!(ui.has_newer.get());
+        let adjustment = ui.scroll.vadjustment();
+        adjustment.set_value(adjustment.upper() - adjustment.page_size() - 300.);
+        assert!(ui.history_refresh.get());
+        let mut incoming = ui.demo_messages.borrow()[&1].last().unwrap().clone();
+        incoming.id = 241;
+        incoming.text = "Сообщение во время подгрузки".into();
+        // The page in flight took a snapshot before the push. The subsequent
+        // metadata request will see it, but must not gate the first paint.
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(incoming.clone());
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        publish(&state, 1, incoming.clone(), true);
+        ui.refresh_received_history();
+        assert!(!ui.messages.borrow().contains_key(&241));
+        settle("visible before metadata", || {
+            ui.message_bubble(241).is_some()
+        });
+        assert!(release.send(()).is_ok());
+        settle("last forward page", || {
+            !ui.history_refresh.get() && ui.history_scroll.get().is_none()
+        });
+        assert!(!ui.has_newer.get());
+        assert_eq!(ui.messages.borrow()[&241].text, incoming.text);
+        assert!(ui.message_bubble(241).is_some());
+        assert!(!ui.history_at_bottom());
+        window.close();
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn dialog_ahead_and_delayed_push_update_open_history_once() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene("io.github.skae798.tgrust.DialogAhead", 0);
+        let state = source(&ui);
+        let target = Conversation::from(1);
+        assert!(ui.at_live_tail(target));
+        let mut message = ui.messages.borrow()[&240].clone();
+        message.id = 241;
+        message.text = "Новая строка из истории".into();
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(message.clone());
+        let mut chat = ui.chat_view(1).unwrap();
+        chat.last_message_id = 241;
+        ui.reconcile_dialog_tail(&chat);
+        settle("dialog ahead", || {
+            ui.message_bubble(241).is_some()
+                && !ui.history_refresh.get()
+                && ui.history_scroll.get().is_none()
+        });
+        let mut next = message.clone();
+        next.id = 242;
+        next.text = "Восстановлено до события".into();
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(next.clone());
+        let revision = ui.history_revision.get();
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .append_tail(1, revision, vec![next.clone()])
+        );
+        ui.refresh_received_history();
+        settle("recovered row", || {
+            ui.message_bubble(242).is_some() && ui.history_scroll.get().is_none()
+        });
+        let unread = ui.chat_view(1).unwrap().unread;
+        let count = ui.messages.borrow().len();
+        publish(&state, 1, next, true);
+        ui.refresh_received_history();
+        assert_eq!(ui.messages.borrow().len(), count);
+        assert_eq!(ui.chat_view(1).unwrap().unread, unread);
+        ui.show_chat(2, None);
+        assert!(!ui.at_live_tail(target));
+        ui.reconcile_dialog_tail(&chat);
+        assert!(!ui.messages.borrow().contains_key(&242));
+        window.close();
+    });
+}
