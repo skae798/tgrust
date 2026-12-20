@@ -705,9 +705,13 @@ fn live_packets_bypass_unrelated_channels_without_skipping_pts() {
     assert!(!boxes.prioritize_live_packet(&direct));
     boxes.try_end_get_diff(super::Key::Common);
     boxes.try_end_get_diff(super::Key::Secondary);
+    assert!(boxes.live_during_channel_request(&direct));
     assert!(boxes.prioritize_live_packet(&direct));
     assert_eq!(boxes.process_updates(direct), updates_ok(57, 79, 13));
     let late = channel_updates(150, 58, 80, 22);
+    let in_flight = boxes.get_channel_difference();
+    assert!(!boxes.live_during_channel_request(&late));
+    assert_eq!(boxes.get_channel_difference(), in_flight);
     assert!(!boxes.prioritize_live_packet(&late));
     assert_eq!(
         boxes.get_channel_difference(),

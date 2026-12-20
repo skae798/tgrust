@@ -1595,16 +1595,33 @@ fn build_window_sized(
             ui.schedule_visible_read();
         }
     ));
+    let previous_bottom = Cell::new(None::<f64>);
     ui.scroll.vadjustment().connect_changed(glib::clone!(
         #[weak]
         ui,
         move |adjustment| {
+            // Content (or the composer) can grow after the initial restore
+            // ticks. Compare against the previous range before GTK loses the
+            // information that the reader was following the last message.
+            let bottom = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+            let was_at_end = previous_bottom
+                .replace(Some(bottom))
+                .is_some_and(|old| bottom > old && (adjustment.value() - old).abs() <= 1.0);
             // Keep the viewport in place during GTK's first allocation of an older page.
             // The message anchor corrects changes in individual row heights afterwards.
             if let Some((upper, value)) = ui.prepend_scroll.take()
                 && adjustment.upper() != upper
             {
                 adjustment.set_value(value + adjustment.upper() - upper);
+            } else if was_at_end
+                && ui.loaded.get()
+                && !ui.has_newer.get()
+                && ui.search_anchor.get().is_none()
+                && ui.history_scroll.get().is_none()
+                && !ui.unread_position_pending.get()
+                && ui.scroll.is_mapped()
+            {
+                adjustment.set_value(bottom);
             }
             ui.schedule_visible_read();
         }

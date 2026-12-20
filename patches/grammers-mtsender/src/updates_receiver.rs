@@ -25,7 +25,12 @@ use crate::{InvocationError, SenderPoolHandle, UpdatesConfiguration};
 const BOT_CHANNEL_DIFF_LIMIT: i32 = 100000;
 const USER_CHANNEL_DIFF_LIMIT: i32 = 100;
 
+type ChannelResult = Result<tl::enums::updates::ChannelDifference, InvocationError>;
+type ChannelRequest =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ChannelResult> + Send + Sync>>;
+
 pub struct UpdatesReceiver {
+    channel_request: Option<ChannelRequest>,
     handle: SenderPoolHandle,
     session: Arc<ErasedSession>,
     message_box: MessageBoxes,
@@ -103,6 +108,7 @@ impl UpdatesReceiver {
             message_box.is_empty() && session.peer(PeerId::self_user()).await?.is_some();
 
         Ok(UpdatesReceiver {
+            channel_request: None,
             handle,
             session,
             message_box,
@@ -154,6 +160,70 @@ impl UpdatesReceiver {
             if let Some(update) = self.buffer.pop_front() {
                 return Ok(update);
             }
+            // Retain the RPC across next() calls. An unrelated update can
+            // reach the UI even during a slow channel retry. A blocked packet
+            // stays at the head of the socket queue, preserving seq order.
+            if let Some(request) = self.channel_request.as_mut() {
+                let maybe_response = tokio::select! {
+                    biased;
+                    response = request => response,
+                    Some(packet) = self.updates.recv(), if self.held_packet.is_none() => {
+                        if self.message_box.live_during_channel_request(&packet) {
+                            self.process_socket_updates(packet).await;
+                        } else {
+                            self.held_packet = Some(packet);
+                        }
+                        continue;
+                    }
+                };
+                self.channel_request = None;
+                let response = match maybe_response {
+                    Ok(r) => r,
+                    Err(e) if e.is("PERSISTENT_TIMESTAMP_OUTDATED") => {
+                        // According to Telegram's docs:
+                        // "Channel internal replication issues, try again later (treat this like an RPC_CALL_FAIL)."
+                        // We can treat this as "empty difference" and not update the local pts.
+                        // Then this same call will be retried when another gap is detected or timeout expires.
+                        //
+                        // Another option would be to literally treat this like an RPC_CALL_FAIL and retry after a few
+                        // seconds, but if Telegram is having issues it's probably best to wait for it to send another
+                        // update (hinting it may be okay now) and retry then.
+                        //
+                        // This is a bit hacky because MessageBox doesn't really have a way to "not update" the pts.
+                        // Instead we manually extract the previously-known pts and use that.
+                        warn!(
+                            "Getting difference for channel updates caused PersistentTimestampOutdated; ending getting difference prematurely until server issues are resolved"
+                        );
+                        {
+                            self.message_box
+                                .end_channel_difference(PrematureEndReason::TemporaryServerIssues);
+                        }
+                        continue;
+                    }
+                    Err(e) if e.is("CHANNEL_PRIVATE") => {
+                        info!("Channel is no longer accessible; stopping its catch-up");
+                        {
+                            self.message_box
+                                .end_channel_difference(PrematureEndReason::Banned);
+                        }
+                        continue;
+                    }
+                    Err(InvocationError::Rpc(rpc_error)) if rpc_error.code == 500 => {
+                        warn!("Telegram is having internal issues: {:#?}", rpc_error);
+                        {
+                            self.message_box
+                                .end_channel_difference(PrematureEndReason::TemporaryServerIssues);
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+
+                let (updates, users, chats) = self.message_box.apply_channel_difference(response);
+                self.extend_update_queue(updates, users, chats);
+                continue;
+            }
+
             let deadline = self.message_box.check_deadlines();
             if let Some(request) = self.message_box.get_difference() {
                 let response = self.invoke(&request).await?;
@@ -185,55 +255,13 @@ impl UpdatesReceiver {
                 else {
                     continue;
                 };
-                let maybe_response = self.invoke(&request).await;
-
-                let response = match maybe_response {
-                    Ok(r) => r,
-                    Err(e) if e.is("PERSISTENT_TIMESTAMP_OUTDATED") => {
-                        // According to Telegram's docs:
-                        // "Channel internal replication issues, try again later (treat this like an RPC_CALL_FAIL)."
-                        // We can treat this as "empty difference" and not update the local pts.
-                        // Then this same call will be retried when another gap is detected or timeout expires.
-                        //
-                        // Another option would be to literally treat this like an RPC_CALL_FAIL and retry after a few
-                        // seconds, but if Telegram is having issues it's probably best to wait for it to send another
-                        // update (hinting it may be okay now) and retry then.
-                        //
-                        // This is a bit hacky because MessageBox doesn't really have a way to "not update" the pts.
-                        // Instead we manually extract the previously-known pts and use that.
-                        warn!(
-                            "Getting difference for channel updates caused PersistentTimestampOutdated; ending getting difference prematurely until server issues are resolved"
-                        );
-                        {
-                            self.message_box
-                                .end_channel_difference(PrematureEndReason::TemporaryServerIssues);
-                        }
-                        continue;
-                    }
-                    Err(e) if e.is("CHANNEL_PRIVATE") => {
-                        info!(
-                            ?request,
-                            "Account is now banned so we can no longer fetch updates with request",
-                        );
-                        {
-                            self.message_box
-                                .end_channel_difference(PrematureEndReason::Banned);
-                        }
-                        continue;
-                    }
-                    Err(InvocationError::Rpc(rpc_error)) if rpc_error.code == 500 => {
-                        warn!("Telegram is having internal issues: {:#?}", rpc_error);
-                        {
-                            self.message_box
-                                .end_channel_difference(PrematureEndReason::TemporaryServerIssues);
-                        }
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
-
-                let (updates, users, chats) = self.message_box.apply_channel_difference(response);
-                self.extend_update_queue(updates, users, chats);
+                let dc = self.session.clone().home_dc_id()?;
+                let handle = self.handle.clone();
+                let body = tl::Serializable::to_bytes(&request);
+                self.channel_request = Some(Box::pin(async move {
+                    let bytes = handle.do_invoke_in_dc(dc, body).await?;
+                    Ok(tl::enums::updates::ChannelDifference::from_bytes(&bytes)?)
+                }));
                 continue;
             }
 
@@ -280,5 +308,64 @@ impl UpdatesReceiver {
         chats: Vec<tl::enums::Chat>,
     ) {
         self.buffer.push_back((updates, users, chats));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unrelated_message_arrives_before_slow_channel_response() {
+        let pool = crate::SenderPool::new(
+            Arc::new(grammers_session::storages::MemorySession::default()),
+            12345,
+        );
+        let (send, receive) = mpsc::channel(1);
+        let mut stream = UpdatesReceiver::create(
+            pool.handle.thin,
+            pool.handle.session,
+            receive,
+            UpdatesConfiguration { catch_up: false },
+        )
+        .await
+        .unwrap();
+        // No runner or network. The pending response must survive both next() calls.
+        stream.channel_request = Some(Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Err(InvocationError::Dropped("synthetic timeout"))
+        }));
+        for pts in 1..=2 {
+            send.send(UpdatesLike::Updates(
+                tl::types::UpdateShortMessage {
+                    out: false,
+                    mentioned: false,
+                    media_unread: false,
+                    silent: false,
+                    id: pts,
+                    user_id: 7,
+                    message: "Synthetic message".into(),
+                    pts,
+                    pts_count: 1,
+                    date: 1,
+                    fwd_from: None,
+                    via_bot_id: None,
+                    reply_to: None,
+                    entities: None,
+                    ttl_period: None,
+                }
+                .into(),
+            ))
+            .await
+            .unwrap();
+            let (batch, _, _) = tokio::time::timeout(Duration::from_millis(250), stream.next())
+                .await
+                .expect("blocked on channel sync")
+                .unwrap();
+            assert_eq!(batch.len(), 1);
+            assert!(matches!(batch[0].0, tl::enums::Update::NewMessage(_)));
+            assert!(stream.channel_request.is_some());
+        }
     }
 }
