@@ -8,11 +8,41 @@ use std::time::Instant;
 const PLAYING: usize = 6;
 const INTERVAL: Duration = Duration::from_secs(4);
 
+// Count display time from the first frames, not from the network request.
+// A stalled decoder must still yield its slot to the rest of the pack.
+#[derive(Clone, Copy)]
+struct Rotation {
+    started: Instant,
+    ready: Instant,
+}
+
+impl Rotation {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            ready: now,
+        }
+    }
+
+    fn advance(&mut self, now: Instant, preparing: bool) -> bool {
+        if preparing {
+            self.ready = now;
+        }
+        if now.duration_since(self.ready) < INTERVAL
+            && now.duration_since(self.started) < Duration::from_secs(30)
+        {
+            return false;
+        }
+        *self = Self::new(now);
+        true
+    }
+}
+
 pub(super) struct Grid {
     scroll: gtk::ScrolledWindow,
     tiles: RefCell<Vec<Tile>>,
     start: Cell<usize>,
-    rotated: Cell<Instant>,
+    rotation: Cell<Rotation>,
 }
 
 struct Tile {
@@ -24,20 +54,26 @@ struct Tile {
     preview: Option<Preview>,
 }
 
+// The focused tile occupies one slot on every page. Advance by the
+// number of ordinary slots so no tile is skipped on each wraparound.
+fn page_size(priority: Option<usize>) -> usize {
+    PLAYING - usize::from(priority.is_some())
+}
+
 impl Grid {
     pub(super) fn new(scroll: gtk::ScrolledWindow) -> Self {
         Self {
             scroll,
             tiles: Default::default(),
             start: Cell::new(0),
-            rotated: Cell::new(Instant::now()),
+            rotation: Cell::new(Rotation::new(Instant::now())),
         }
     }
 
     pub(super) fn clear(&self) {
         self.tiles.borrow_mut().clear();
         self.start.set(0);
-        self.rotated.set(Instant::now());
+        self.rotation.set(Rotation::new(Instant::now()));
     }
 
     fn update(&self, picker: &Rc<Picker>) {
@@ -74,15 +110,19 @@ impl Grid {
         if count == 0 {
             return;
         }
-        if self.rotated.get().elapsed() >= INTERVAL {
-            self.start.set((self.start.get() + PLAYING) % count);
-            self.rotated.set(Instant::now());
+        let mut rotation = self.rotation.get();
+        if rotation.advance(
+            Instant::now(),
+            visible.iter().any(|player| player.preparing()),
+        ) {
+            self.start
+                .set((self.start.get() + page_size(priority)) % count);
         }
+        self.rotation.set(rotation);
         let start = self.start.get() % count;
-        let mut remaining = PLAYING;
+        let mut remaining = page_size(priority);
         if let Some(index) = priority {
             visible[index].set_playing(true);
-            remaining -= 1;
         }
         for offset in 0..count {
             let i = (start + offset) % count;
@@ -138,7 +178,7 @@ impl Picker {
                         if let Some(client) = client {
                             return tokio::time::timeout(
                                 Duration::from_secs(25),
-                                client.picker_animation(id, kind),
+                                client.sticker_animation(id, kind, None),
                             )
                             .await?;
                         }
@@ -173,6 +213,35 @@ impl Picker {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn focused_tile_never_starves_the_last_sticker_on_a_page() {
+        for count in 1..=36 {
+            for priority in (0..count).map(Some).chain([None]) {
+                let mut seen: HashSet<usize> = priority.into_iter().collect();
+                let step = page_size(priority);
+                for start in (0..count).step_by(step) {
+                    seen.extend(
+                        (0..count)
+                            .map(|i| (start + i) % count)
+                            .filter(|&i| Some(i) != priority)
+                            .take(step),
+                    );
+                }
+                assert_eq!(seen.len(), count);
+            }
+        }
+    }
+
+    #[test]
+    fn slow_first_frame_gets_a_turn_but_cannot_block_rotation_forever() {
+        let now = Instant::now();
+        let mut rotation = Rotation::new(now);
+        assert!(!rotation.advance(now + INTERVAL * 3, true));
+        assert!(!rotation.advance(now + INTERVAL * 3 + Duration::from_secs(1), false));
+        assert!(rotation.advance(now + INTERVAL * 4, false));
+        assert!(rotation.advance(now + Duration::from_secs(46), true));
+    }
 
     fn settle(label: &str, mut ready: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(15);

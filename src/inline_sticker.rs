@@ -142,6 +142,10 @@ fn load_animation(source: &StickerAnimationSource, scale: i32) -> Result<Animati
 pub(crate) struct Preview(Rc<Player>);
 
 impl Preview {
+    pub fn preparing(&self) -> bool {
+        self.0.active.get() && !self.0.failed.get() && self.0.frame_index.get().is_none()
+    }
+
     pub fn set_playing(&self, playing: bool) {
         let player = &self.0;
         if player.active.replace(playing) != playing {

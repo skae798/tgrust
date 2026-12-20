@@ -10,7 +10,9 @@ use tokio::sync::{Semaphore, oneshot};
 
 use crate::model::{PlayableMedia, PlaybackFile, StickerAnimationTiming as Timing};
 
-const MAX_FRAMES: usize = 91;
+// Some Telegram WebMs declare a millisecond duration but contain longer
+// loops. Bound actual output at 30 fps; the decoder retains only frame zero.
+const MAX_FRAMES: usize = 30 * 30 + 1;
 static PREPARATIONS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 static WORKERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(8)));
 
@@ -208,7 +210,7 @@ impl Reader {
         while let Some(sample) = reader.sample(cancelled, deadline)? {
             ensure!(
                 reader.timing.frames < MAX_FRAMES,
-                "Видеостикер длиннее трёх секунд"
+                "Видеостикер длиннее 30 секунд"
             );
             let info = Self::info(&sample)?;
             if reader.timing.frames == 0 {
@@ -396,6 +398,53 @@ mod tests {
             drop(permit);
             assert_eq!(preparations.available_permits(), 1);
         });
+    }
+
+    fn assert_loop(bytes: &[u8]) -> usize {
+        let cancelled = AtomicBool::new(false);
+        let mut reader = Reader::open(sample(bytes), &cancelled).unwrap();
+        let count = reader.timing.frames;
+        let first = reader.frame(0, &cancelled).unwrap();
+        let middle = reader.frame(count / 2, &cancelled).unwrap();
+        let _ = reader.frame(count - 1, &cancelled).unwrap();
+        assert!(first != middle, "no motion across {count} frames");
+        assert!(reader.frame(count / 2, &cancelled).unwrap() == middle);
+        count
+    }
+
+    #[test]
+    fn long_webm_with_inaccurate_duration_plays_and_rewinds() {
+        // Stretch the synthetic clip's TimestampScale to 3 ms and declare
+        // just one tick of Duration, without relying on any public assets.
+        let mut bytes = include_bytes!("../data/demo-sticker-video.webm").to_vec();
+        let scale = bytes
+            .windows(7)
+            .position(|w| w == [0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40])
+            .unwrap();
+        bytes[scale + 4..scale + 7].copy_from_slice(&3_000_000u32.to_be_bytes()[1..]);
+        let duration = bytes
+            .windows(3)
+            .position(|w| w == [0x44, 0x89, 0x88])
+            .unwrap();
+        bytes[duration + 3..duration + 11].copy_from_slice(&1f64.to_be_bytes());
+        assert!(assert_loop(&bytes) > 91);
+    }
+
+    #[test]
+    #[ignore = "requires a local directory of WebM sticker samples"]
+    fn local_webm_sticker_loops() {
+        let dir = std::env::var_os("TGRUST_STICKER_FIXTURES").unwrap();
+        let mut tested = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "webm") {
+                eprintln!("Testing {:?}", path.file_name().unwrap());
+                let count = assert_loop(&std::fs::read(path).unwrap());
+                eprintln!("{count} frames");
+                tested += 1;
+            }
+        }
+        assert!(tested > 0);
     }
 
     #[test]

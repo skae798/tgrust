@@ -109,6 +109,18 @@ impl LaunchOptions {
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        #[cfg(windows)]
+        [flag] if flag == "--prepare-media" => {
+            // Installer only. Avoid GTK, Telegram and the running app instance.
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(gstreamer::init().is_ok());
+            });
+            return match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(true) => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            };
+        }
         [flag] if flag == "--version" || flag == "-V" => {
             println!("tgrust {}", updater::version());
             return ExitCode::SUCCESS;

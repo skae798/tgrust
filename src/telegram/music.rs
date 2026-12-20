@@ -234,7 +234,7 @@ impl Telegram {
         progress: watch::Sender<PlaybackProgress>,
         whole: bool,
     ) -> Result<PlaybackSource> {
-        self.play_origin(Origin::Profile(track), progress, whole, false)
+        self.play_origin(Origin::Profile(track), progress, whole)
             .await
     }
 }

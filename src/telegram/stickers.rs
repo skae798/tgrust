@@ -16,9 +16,35 @@ use crate::model::{Sticker, StickerCollection, StickerKind, StickerSource};
 
 #[derive(Default)]
 pub(super) struct StickerCache {
+    animations: std::collections::VecDeque<AnimationEntry>,
     favorites: HashSet<i64>,
     sets: HashMap<i64, enums::InputStickerSet>,
     documents: HashMap<i64, CachedSticker>,
+}
+
+type AnimationSlot = Arc<tokio::sync::OnceCell<Vec<u8>>>;
+
+struct AnimationEntry {
+    key: (i64, StickerKind, usize),
+    slot: AnimationSlot,
+}
+
+impl StickerCache {
+    // Per account, at most 48 * 256 KiB of compressed animation data.
+    fn animation(&mut self, key: (i64, StickerKind, usize)) -> AnimationSlot {
+        if let Some(entry) = self.animations.iter().find(|entry| entry.key == key) {
+            return entry.slot.clone();
+        }
+        if self.animations.len() >= 48 {
+            self.animations.pop_front();
+        }
+        let slot = AnimationSlot::default();
+        self.animations.push_back(AnimationEntry {
+            key,
+            slot: slot.clone(),
+        });
+        slot
+    }
 }
 
 #[derive(Clone)]
@@ -35,16 +61,41 @@ enum Origin {
 }
 
 impl Telegram {
-    // Picker entries have a document and a set/search origin, but no message ID.
-    pub async fn picker_animation(
+    async fn animation_bytes(&self, document: &Document, kind: StickerKind) -> Result<Vec<u8>> {
+        let key = (
+            document.id(),
+            kind,
+            document.size().context("Неизвестный размер стикера")?,
+        );
+        let slot = self.stickers.lock().unwrap().animation(key);
+        // Coalesce simultaneous history/picker requests. A cancelled or failed
+        // download leaves the slot empty for the next attempt.
+        Ok(slot
+            .get_or_try_init(|| self.load_image(document))
+            .await?
+            .clone())
+    }
+
+    pub async fn sticker_animation(
         &self,
         id: i64,
         kind: StickerKind,
+        message: Option<(i64, i32)>,
     ) -> Result<crate::model::StickerAnimationSource> {
         use crate::model::{PlaybackSource, StickerAnimationSource};
-        let cached = self.cached_sticker(id)?;
+        let (document, origin) = if let Some((chat, message)) = message {
+            let origin = Origin::Message { chat, message };
+            let document = match self.cached_sticker(id) {
+                Ok(cached) => cached.document,
+                Err(_) => self.refresh_sticker(id, origin.clone()).await?,
+            };
+            (document, origin)
+        } else {
+            let cached = self.cached_sticker(id)?;
+            (cached.document, cached.origin)
+        };
         with_refreshed_sticker(
-            cached.document,
+            document,
             |document| async move {
                 ensure!(
                     document.id() == id && sticker_view(&document).is_some_and(|s| s.kind == kind),
@@ -60,12 +111,12 @@ impl Telegram {
                             "Неверный размер TGS"
                         );
                         Ok(StickerAnimationSource::Tgs(
-                            self.load_image(&document).await?,
+                            self.animation_bytes(&document, kind).await?,
                         ))
                     }
                     StickerKind::Video => {
                         let media = video_document(&document).context("Недоступный видеостикер")?;
-                        let bytes = self.load_image(&document).await?;
+                        let bytes = self.animation_bytes(&document, kind).await?;
                         let mut output = crate::storage::PlaybackDownload::new(bytes.len() as u64)?;
                         output.write(&bytes).await?;
                         Ok(StickerAnimationSource::Video(PlaybackSource::File(
@@ -74,47 +125,7 @@ impl Telegram {
                     }
                 }
             },
-            || self.refresh_sticker(id, cached.origin.clone()),
-        )
-        .await
-    }
-
-    pub async fn sticker_tgs_preview(&self, chat: i64, message: i32) -> Result<Vec<u8>> {
-        let peer = self.peer(chat).await?;
-        let fresh = || async {
-            let Media::Sticker(sticker) = self.attachment_media(peer, message).await? else {
-                bail!("Стикер в сообщении изменился");
-            };
-            ensure!(
-                sticker_view(&sticker.document)
-                    .is_some_and(|view| view.kind == StickerKind::Animated)
-                    && sticker
-                        .document
-                        .size()
-                        .is_some_and(|size| (1..=64 * 1024).contains(&size)),
-                "TGS в сообщении недоступен или превышает 64 КиБ"
-            );
-            Ok(sticker.document)
-        };
-        let document = fresh().await?;
-        let expected = document.size();
-        with_refreshed_sticker(
-            document,
-            |document| async move {
-                ensure!(document.size() == expected, "Размер TGS изменился");
-                let mut bytes = Vec::new();
-                let mut download = self.client.iter_download(&document);
-                while let Some(chunk) = download.next().await? {
-                    ensure!(
-                        bytes.len() + chunk.len() <= 64 * 1024,
-                        "TGS превышает 64 КиБ"
-                    );
-                    bytes.extend_from_slice(&chunk);
-                }
-                ensure!(Some(bytes.len()) == expected, "TGS загружен не полностью");
-                Ok(bytes)
-            },
-            fresh,
+            || self.refresh_sticker(id, origin.clone()),
         )
         .await
     }
@@ -463,22 +474,36 @@ fn video_document(document: &Document) -> Option<crate::model::PlayableMedia> {
     let Some(enums::Document::Document(raw)) = &document.raw.document else {
         return None;
     };
-    raw.attributes.iter().find_map(|attribute| {
-        let enums::DocumentAttribute::Video(video) = attribute else {
-            return None;
-        };
-        ((1..=512).contains(&video.w) && (1..=512).contains(&video.h)).then_some(
-            crate::model::PlayableMedia::Video {
-                width: video.w,
-                height: video.h,
-                size,
-                duration: (video.duration.is_finite()
-                    && video.duration > 0.0
-                    && video.duration <= 4.0)
-                    .then(|| video.duration.ceil() as u32),
-            },
-        )
-    })
+    // Some WebM sticker documents carry only DocumentAttributeImageSize.
+    // Prefer video metadata when present, including its validation.
+    let (width, height, duration) = raw
+        .attributes
+        .iter()
+        .find_map(|attr| {
+            let enums::DocumentAttribute::Video(video) = attr else {
+                return None;
+            };
+            let duration =
+                (video.duration.is_finite() && video.duration > 0.0 && video.duration <= 4.0)
+                    .then(|| video.duration.ceil() as u32);
+            Some((video.w, video.h, duration))
+        })
+        .or_else(|| {
+            raw.attributes.iter().find_map(|attr| {
+                let enums::DocumentAttribute::ImageSize(image) = attr else {
+                    return None;
+                };
+                Some((image.w, image.h, None))
+            })
+        })?;
+    ((1..=512).contains(&width) && (1..=512).contains(&height)).then_some(
+        crate::model::PlayableMedia::Video {
+            width,
+            height,
+            duration,
+            size,
+        },
+    )
 }
 
 fn sticker_view(document: &Document) -> Option<Sticker> {
@@ -585,6 +610,23 @@ fn decode_sticker_image(bytes: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn animation_cache_retries_errors_and_bounds_retention() {
+        let mut cache = StickerCache::default();
+        let key = (1, StickerKind::Video, 1);
+        let first = cache.animation(key);
+        assert!(first.get_or_try_init(|| async { Err(()) }).await.is_err());
+        let second = cache.animation(key);
+        assert!(Arc::ptr_eq(&first, &second));
+        first.get_or_init(|| async { vec![7] }).await;
+        assert_eq!(second.get().unwrap(), &[7]);
+        assert!(cache.animation((1, StickerKind::Video, 2)).get().is_none());
+        for id in 2..=49 {
+            cache.animation((id, StickerKind::Video, 1));
+        }
+        assert!(cache.animation(key).get().is_none());
+        assert_eq!(cache.animations.len(), 48);
+    }
 
     fn sample(mime: &str) -> Document {
         document_media(
@@ -610,6 +652,18 @@ mod tests {
             }
             .into(),
         )
+    }
+
+    #[test]
+    fn webm_with_image_dimensions_plays_with_bounded_size() {
+        for width in [0, 384, 513] {
+            let mut document = sample("video/webm");
+            if let Some(enums::Document::Document(raw)) = &mut document.raw.document {
+                raw.attributes
+                    .push(types::DocumentAttributeImageSize { w: width, h: 512 }.into());
+            }
+            assert_eq!(video_document(&document).is_some(), width == 384);
+        }
     }
 
     #[test]

@@ -718,7 +718,7 @@ impl Telegram {
         progress: tokio::sync::watch::Sender<crate::model::PlaybackProgress>,
         whole: bool,
     ) -> Result<crate::model::PlaybackSource> {
-        self.play_origin(super::music::Origin::Journal(file), progress, whole, false)
+        self.play_origin(super::music::Origin::Journal(file), progress, whole)
             .await
     }
     pub async fn log_thumbnail(&self, file: &LogFile) -> Result<Vec<u8>> {

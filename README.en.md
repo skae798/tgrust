@@ -30,7 +30,7 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 - Use **@** to jump to unread replies and mentions or **♥** for new reactions. Viewing the corresponding message in the active chat marks them as read. Click a reaction to add or remove yours. Right-click it to see who reacted when Telegram allows it.
 - Click a hashtag to search the chat, code to copy it, or a bot command to insert it into the composer.
 - Drop or paste a file into the conversation. Upload and download progress appear above the composer. You can cancel an active download.
-- The narrow sticker picker shows three stickers per row. TGS and WebM previews play automatically in rotation. Hover or focus a sticker to prioritize it. Click to send, or use the star to toggle favorites.
+- The narrow sticker picker shows three stickers per row. TGS and WebM previews play automatically in rotation. Hover or focus a sticker to prioritize it. Click to send, or use the star to toggle favorites. Chat history and the picker share an in-memory animation cache per account. The Windows installer prepares media plugins ahead of first launch.
 - Click the pinned message above the conversation to jump to it. Use the list on the right to browse pinned message excerpts. Forum pins are scoped to the current topic.
 - In a user profile, choose **⋮ → Добавить в контакты** (Add to contacts). You can edit their name without changing phone number visibility.
 - In a group’s **Recent actions**, click a thumbnail to preview the attachment or choose **Сохранить** (Save) while Telegram still provides access. Preview photos, video, audio and document thumbnails. The log excludes timed media and protected messages.

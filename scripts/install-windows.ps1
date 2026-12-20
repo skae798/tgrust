@@ -58,6 +58,15 @@ try {
     } else {
         [IO.File]::Move($pointer, $current)
     }
+    # Scan codecs in their final location before the first client start.
+    try {
+        $prepare = Start-Process -FilePath $native -ArgumentList '--prepare-media' -WindowStyle Hidden -PassThru
+        if (!$prepare.WaitForExit(40000) -or $prepare.ExitCode -ne 0) {
+            Write-Warning 'Media initialization deferred to the first launch.'
+        }
+    } catch {
+        Write-Warning 'Media initialization deferred to the first launch.'
+    }
 } finally {
     $lock.Dispose()
 }
