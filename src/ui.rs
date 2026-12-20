@@ -18,6 +18,7 @@ mod history_queue_tests;
 mod history_read;
 #[cfg(test)]
 mod history_tests;
+mod live_dialogs;
 mod live_history;
 #[cfg(test)]
 mod live_history_tests;
@@ -285,6 +286,8 @@ struct Ui {
     generation: Cell<u64>,
     #[cfg(windows)]
     badge_refresh: Cell<bool>,
+    dialog_check: Cell<Option<Instant>>,
+    missing_dialog: Cell<Option<(i64, i32)>>,
     chat_refresh: Cell<bool>,
     chat_refresh_pending: Cell<bool>,
     moving_chats: RefCell<HashSet<i64>>,
@@ -1155,6 +1158,8 @@ fn build_window_sized(
         generation: Cell::new(0),
         #[cfg(windows)]
         badge_refresh: Cell::new(false),
+        dialog_check: Cell::new(Some(Instant::now())),
+        missing_dialog: Cell::new(None),
         chat_refresh: Cell::new(false),
         chat_refresh_pending: Cell::new(false),
         moving_chats: RefCell::new(HashSet::new()),
@@ -2255,6 +2260,7 @@ impl Ui {
 
     fn start_client(self: &Rc<Self>) {
         self.received_cursor.set(0);
+        self.missing_dialog.set(None);
         self.cancel_visible_read();
         self.read_receipts.borrow_mut().clear();
         self.root.set_visible_child_name("chats");
@@ -2624,13 +2630,28 @@ impl Ui {
         }
         let revision = self.chat_settings_revision.get();
         let cursor = self.received_cursor.get();
+        let owner = Arc::downgrade(&client);
+        let before = self.dialog_heads();
         self.job(async move { client.chats().await }, move |ui, result| {
             ui.chat_refresh.set(false);
+            if !ui
+                .client
+                .borrow()
+                .as_ref()
+                .is_some_and(|active| owner.ptr_eq(&Arc::downgrade(active)))
+            {
+                if ui.chat_refresh_pending.replace(false) {
+                    ui.refresh_chats();
+                }
+                return;
+            }
             if revision != ui.chat_settings_revision.get() {
                 ui.chat_refresh_pending.set(true);
             } else {
                 match result {
                     Ok(mut chats) => {
+                        // A compact preview request can finish ahead of this full pass.
+                        live_dialogs::preserve_new_heads(&before, &ui.chats.borrow(), &mut chats);
                         // A dialogs request may finish after a newer live preview.
                         if let Some(batch) = ui.received_since(0, cursor) {
                             ui.project_dialog_updates(&mut chats, &batch);
@@ -2650,6 +2671,10 @@ impl Ui {
                             }
                         }
                         let old_chats = ui.chats.replace(chats);
+                        if let Some(deadline) = ui.dialog_check.get() {
+                            ui.dialog_check
+                                .set(Some(deadline.max(Instant::now() + Duration::from_secs(2))));
+                        }
                         #[cfg(windows)]
                         ui.refresh_badge_snapshot();
                         if let Some(id) = ui.selection.get()
@@ -5319,7 +5344,15 @@ impl Ui {
                 }
                 self.focus_composer();
             }
-            if self.is_demo.get()
+            if visible
+                && target.topic.is_none()
+                && !self.has_newer.get()
+                && chat.last_message_id > self.last_loaded_id()
+            {
+                if !self.history_refresh.get() {
+                    self.load_history(None);
+                }
+            } else if self.is_demo.get()
                 || self.history_refreshed.get().is_some_and(|refreshed| {
                     self.history_revision
                         .get()

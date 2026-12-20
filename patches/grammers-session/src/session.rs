@@ -96,6 +96,23 @@ pub trait Session: Send + Sync + 'static {
     /// Loads the entire updates state.
     fn updates_state(&self) -> BoxFuture<'_, Result<UpdatesState, Self::Error>>;
 
+    /// Store channel positions from one dialogs page. Backends may batch the writes.
+    fn set_channel_states(
+        &self,
+        channels: Vec<crate::types::ChannelState>,
+    ) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            for channel in channels {
+                self.set_update_state(UpdateState::Channel {
+                    id: channel.id,
+                    pts: channel.pts,
+                })
+                .await?;
+            }
+            Ok(())
+        })
+    }
+
     /// Update the state for one or all updates.
     fn set_update_state(&self, update: UpdateState) -> BoxFuture<'_, Result<(), Self::Error>>;
 }

@@ -697,3 +697,71 @@ fn dialog_ahead_and_delayed_push_update_open_history_once() {
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated display; scripts/test-ui.sh"]
+fn narrow_sidebar_updates_without_entering_a_chat_or_waiting_for_full_refresh() {
+    gtk::test_synced(|| {
+        let (window, ui) = super::history_tests::scene_with_count_at_width(
+            "io.github.skae798.tgrust.SidebarPreview",
+            0,
+            120,
+            360,
+        );
+        let state = source(&ui);
+        settle("collapsed layout", || ui.split.is_collapsed());
+        ui.split.set_show_content(false);
+        settle("sidebar only", || {
+            ui.list.is_mapped() && !ui.scroll.is_mapped()
+        });
+        let mut other = ui.chat_view(5).unwrap();
+        other.last_message_id += 1;
+        other.last_activity = 1_999_999_999;
+        other.preview = "Свежие новости".into();
+        let events = ui.received_since(0, 0).unwrap();
+        ui.merge_dialog_previews(&ui.dialog_heads(), vec![other], &events);
+        assert_eq!(ui.list.row_at_index(0).unwrap().widget_name(), "5");
+        assert_eq!(ui.selection.get(), Some(1));
+        let before = ui.dialog_heads();
+        let mut next = ui.chat_view(1).unwrap();
+        next.last_message_id = 121;
+        next.last_activity = 2_000_000_000;
+        next.preview = "Ответ в списке чатов".into();
+        next.preview_outgoing = false;
+        next.unread = 1;
+        ui.chat_refresh.set(true);
+        let events = ui.received_since(0, 0).unwrap();
+        ui.merge_dialog_previews(&before, vec![next.clone()], &events);
+        let chat = ui.chat_view(1).unwrap();
+        assert_eq!(chat.preview, next.preview);
+        assert_eq!(chat.unread, 1);
+        assert_eq!(chat.last_activity, next.last_activity);
+        let row = (0..)
+            .map_while(|i| ui.list.row_at_index(i))
+            .find(|row| row.widget_name() == "1")
+            .unwrap();
+        assert_eq!(row.index(), 0);
+        assert_eq!(ui.selection.get(), Some(1));
+        assert!(row.has_css_class("has-unread"));
+        assert!(!ui.split.shows_content());
+        assert!(ui.chat_refresh.get());
+        ui.chat_refresh.set(false);
+        let mut message = ui.messages.borrow()[&120].clone();
+        message.id = 121;
+        message.text = next.preview;
+        ui.demo_messages
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .push(message.clone());
+        publish(&state, 1, message, true);
+        ui.refresh_received_history();
+        assert_eq!(ui.chat_view(1).unwrap().unread, 1);
+        assert!(!ui.split.shows_content());
+        ui.show_chat(1, None);
+        settle("opened latest", || {
+            ui.message_bubble(121).is_some() && ui.history_scroll.get().is_none()
+        });
+        window.close();
+    });
+}

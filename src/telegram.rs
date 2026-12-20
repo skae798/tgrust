@@ -865,74 +865,120 @@ impl Telegram {
                 continue;
             };
             let peer = dialog.peer();
-            let title = match peer {
-                Peer::User(user) if user.is_self() => "Избранное",
-                _ => peer
-                    .name()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("Без названия"),
-            };
-            let group = matches!(peer, Peer::Group(_) | Peer::Community(_));
-            let last = dialog.last_message.as_ref();
             let kind = chat_kind(peer);
             self.remember_chat_author(peer);
             let enums::PeerNotifySettings::Settings(settings) = &raw.notify_settings;
             let mute_until = self
                 .effective_mute_until(kind, settings, &mut notify_defaults)
                 .await?;
-            chats.push(Chat {
-                id,
-                pinned: raw.pinned,
-                last_activity: last.map_or(0, |message| message.date().as_second()),
-                title: title.to_owned(),
-                preview: last
-                    .map(|message| {
-                        let text = message_text(message);
-                        redact_spoilers(&text, &message_styles(message)).into_owned()
-                    })
-                    .unwrap_or_default(),
-                preview_outgoing: last.is_some_and(|m| {
-                    m.id() == raw.top_message
-                        && m.outgoing()
-                        && m.action().is_none()
-                        && message_chat_author(m).is_none()
-                        && authored_by_account(m, None, profile)
-                }),
-                preview_sender: if group {
-                    last.filter(|message| message.action().is_none())
-                        .and_then(|message| {
-                            self.message_author(message, profile)
-                                .map(|author| author.name)
-                        })
-                } else {
-                    None
-                },
-                preview_image: last.and_then(|message| {
-                    let (media, _) = attachment(message)?;
-                    visible_thumbnail(&media)
-                        .map(|media| ChatImage::attachment(id, message.id(), media))
-                }),
-                group,
-                supergroup: matches!(peer, Peer::Community(_)),
-                forum: forum_topics::is_forum(peer),
-                unread: raw.unread_count.max(0),
-                read_inbox_max_id: raw.read_inbox_max_id.max(0),
-                read_outbox_max_id: raw.read_outbox_max_id.max(0),
-                unread_mark: raw.unread_mark,
-                last_message_id: raw.top_message.max(0),
-                broadcast: matches!(peer, Peer::Channel(_)),
-                can_write: can_write_chat(peer),
-                slow_mode_enabled: group_permissions::slow_mode_enabled(peer),
-                saved_messages: matches!(peer, Peer::User(user) if user.is_self()),
-                avatar: peer_avatar(peer),
-                archived: raw.folder_id == Some(1),
-                kind,
-                muted: is_muted(mute_until, now),
-            });
+            chats.push(self.dialog_chat(&dialog, raw, id, profile, is_muted(mute_until, now)));
             peers.insert(id, dialog.peer_ref());
         }
         self.peers.write().await.extend(peers);
         Ok(chats)
+    }
+
+    fn dialog_chat(
+        &self,
+        dialog: &grammers_client::peer::Dialog,
+        raw: &types::Dialog,
+        id: i64,
+        profile: Option<&Peer>,
+        muted: bool,
+    ) -> Chat {
+        let peer = dialog.peer();
+        let kind = chat_kind(peer);
+        let title = match peer {
+            Peer::User(user) if user.is_self() => "Избранное",
+            _ => peer
+                .name()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Без названия"),
+        };
+        let group = matches!(peer, Peer::Group(_) | Peer::Community(_));
+        let last = dialog.last_message.as_ref();
+        Chat {
+            id,
+            pinned: raw.pinned,
+            last_activity: last.map_or(0, |message| message.date().as_second()),
+            title: title.to_owned(),
+            preview: last
+                .map(|message| {
+                    let text = message_text(message);
+                    redact_spoilers(&text, &message_styles(message)).into_owned()
+                })
+                .unwrap_or_default(),
+            preview_outgoing: last.is_some_and(|m| {
+                m.id() == raw.top_message
+                    && m.outgoing()
+                    && m.action().is_none()
+                    && message_chat_author(m).is_none()
+                    && authored_by_account(m, None, profile)
+            }),
+            preview_sender: if group {
+                last.filter(|message| message.action().is_none())
+                    .and_then(|message| {
+                        self.message_author(message, profile)
+                            .map(|author| author.name)
+                    })
+            } else {
+                None
+            },
+            preview_image: last.and_then(|message| {
+                let (media, _) = attachment(message)?;
+                visible_thumbnail(&media)
+                    .map(|media| ChatImage::attachment(id, message.id(), media))
+            }),
+            group,
+            supergroup: matches!(peer, Peer::Community(_)),
+            forum: forum_topics::is_forum(peer),
+            unread: raw.unread_count.max(0),
+            read_inbox_max_id: raw.read_inbox_max_id.max(0),
+            read_outbox_max_id: raw.read_outbox_max_id.max(0),
+            unread_mark: raw.unread_mark,
+            last_message_id: raw.top_message.max(0),
+            broadcast: matches!(peer, Peer::Channel(_)),
+            can_write: can_write_chat(peer),
+            slow_mode_enabled: group_permissions::slow_mode_enabled(peer),
+            saved_messages: matches!(peer, Peer::User(user) if user.is_self()),
+            avatar: peer_avatar(peer),
+            archived: raw.folder_id == Some(1),
+            kind,
+            muted,
+        }
+    }
+
+    // Avoid per-chat history and notification settings RPCs on the hot path.
+    pub async fn recent_dialogs(
+        &self,
+        folder: Option<i32>,
+        limit: i32,
+        known: &HashMap<i64, (i32, bool)>,
+    ) -> Result<(Vec<Chat>, Option<(i64, i32)>)> {
+        let dialogs = self.client.dialog_previews(folder, limit).await?;
+        let profile = self.profile.try_read().ok().and_then(|p| p.clone());
+        let mut changed = Vec::new();
+        let mut unknown = None;
+        for dialog in dialogs {
+            let (Some(id), enums::Dialog::Dialog(raw)) =
+                (dialog.peer_id().bot_api_dialog_id(), &dialog.raw)
+            else {
+                continue;
+            };
+            let Some(&(last, muted)) = known.get(&id) else {
+                unknown.get_or_insert((id, raw.top_message));
+                continue;
+            };
+            if raw.top_message > last
+                && dialog
+                    .last_message
+                    .as_ref()
+                    .is_some_and(|m| m.id() == raw.top_message)
+            {
+                changed.push(self.dialog_chat(&dialog, raw, id, profile.as_deref(), muted));
+            }
+        }
+        Ok((changed, unknown))
     }
 
     async fn peer(&self, id: i64) -> Result<PeerRef> {
@@ -6376,6 +6422,8 @@ mod tests {
     async fn idle_session_runner(
         path: &std::path::Path,
     ) -> (SessionRunner, Client, Arc<SqliteSession>) {
+        // Match production even when the Windows temp directory has a shared ACL.
+        crate::platform::private_directory(path.parent().unwrap()).unwrap();
         let lock = crate::storage::lock_session_file(path, true).unwrap();
         let session = Arc::new(SqliteSession::open(path).await.unwrap());
         session
@@ -6449,7 +6497,7 @@ mod tests {
     fn missing_login_credentials_releases_the_session_before_returning_an_error() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("synthetic.session");
+            let path = directory.path().join("private").join("synthetic.session");
             let (runner, _client, _session) = idle_session_runner(&path).await;
             let error = runner
                 .finish_startup(
@@ -6471,7 +6519,7 @@ mod tests {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             for timeout in [false, true] {
                 let directory = tempfile::tempdir().unwrap();
-                let path = directory.path().join("synthetic.session");
+                let path = directory.path().join("private").join("synthetic.session");
                 let (runner, _client, _session) = idle_session_runner(&path).await;
                 let error = runner
                     .finish_startup(
@@ -6504,7 +6552,7 @@ mod tests {
     fn cancelling_startup_stops_its_sender_even_with_a_live_client_handle() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("synthetic.session");
+            let path = directory.path().join("private").join("synthetic.session");
             let (runner, _client, _session) = idle_session_runner(&path).await;
             let (started, ready) = tokio::sync::oneshot::channel();
             let startup = tokio::spawn(async move {
@@ -6538,7 +6586,7 @@ mod tests {
                 (false, true, LoginStep::Phone),
             ] {
                 let directory = tempfile::tempdir().unwrap();
-                let path = directory.path().join("synthetic.session");
+                let path = directory.path().join("private").join("synthetic.session");
                 let (runner, _client, _session) = idle_session_runner(&path).await;
                 let (runner, state) = runner
                     .finish_startup(

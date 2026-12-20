@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use grammers_mtsender::InvocationError;
-use grammers_session::types::{PeerKind, PeerRef, UpdateState};
+use grammers_session::types::{ChannelState, PeerKind, PeerRef};
 use grammers_tl_types as tl;
 
 use super::{Client, IterBuffer};
@@ -86,22 +86,26 @@ impl DialogIter {
 
         let peers = self.client.build_peer_map(users, chats).await;
 
-        for dialog in dialogs.iter() {
-            if let tl::enums::Dialog::Dialog(tl::types::Dialog {
-                peer: tl::enums::Peer::Channel(channel),
-                pts: Some(pts),
-                ..
-            }) = &dialog
-            {
-                self.client
-                    .0
-                    .session
-                    .set_update_state(UpdateState::Channel {
+        let channels = dialogs
+            .iter()
+            .filter_map(|dialog| {
+                if let tl::enums::Dialog::Dialog(tl::types::Dialog {
+                    peer: tl::enums::Peer::Channel(channel),
+                    pts: Some(pts),
+                    ..
+                }) = dialog
+                {
+                    Some(ChannelState {
                         id: channel.channel_id,
                         pts: *pts,
                     })
-                    .await?;
-            }
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        if !channels.is_empty() {
+            self.client.0.session.set_channel_states(channels).await?;
         }
 
         self.buffer.extend(
@@ -131,6 +135,30 @@ impl DialogIter {
 
 /// Method implementations related to open conversations.
 impl Client {
+    /// Read one short page for sidebar previews without advancing channel
+    /// update positions. The normal iterator remains responsible for catch-up.
+    pub async fn dialog_previews(
+        &self,
+        folder_id: Option<i32>,
+        limit: i32,
+    ) -> Result<Vec<Dialog>, InvocationError> {
+        use tl::enums::messages::Dialogs;
+        let mut request = self.iter_dialogs().request;
+        request.folder_id = folder_id;
+        request.limit = limit.clamp(1, MAX_LIMIT as i32);
+        let (dialogs, mut messages, users, chats) = match self.invoke(&request).await? {
+            Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.users, d.chats),
+            Dialogs::Slice(d) => (d.dialogs, d.messages, d.users, d.chats),
+            Dialogs::NotModified(_) => return Ok(Vec::new()),
+        };
+        let peers = self.build_peer_map(users, chats).await;
+        Ok(dialogs
+            .into_iter()
+            .filter(|dialog| matches!(dialog, tl::enums::Dialog::Dialog(_)))
+            .map(|dialog| Dialog::new(self, dialog, &mut messages, peers.handle()))
+            .collect())
+    }
+
     /// Returns a new iterator over the dialogs.
     ///
     /// While iterating, the update state for any broadcast channel or megagroup will be set if it was unknown before.

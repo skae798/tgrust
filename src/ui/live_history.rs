@@ -208,7 +208,7 @@ impl Ui {
         }
     }
 
-    fn last_loaded_id(&self) -> i32 {
+    pub(super) fn last_loaded_id(&self) -> i32 {
         self.messages
             .borrow()
             .last_key_value()
@@ -235,6 +235,7 @@ impl Ui {
                 #[upgrade_or]
                 glib::ControlFlow::Break,
                 move || {
+                    ui.check_live_dialogs();
                     if let Some(target) = ui.conversation()
                         && ui
                             .tail_check
