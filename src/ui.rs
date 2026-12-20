@@ -320,6 +320,7 @@ struct Ui {
     history_revision: Cell<HistoryRevision>,
     history_refreshed: Cell<Option<Instant>>,
     received_cursor: Cell<u64>,
+    tail_check: Cell<Option<Instant>>,
     history_received_cursor: Cell<u64>,
     history_metadata_revision: Cell<HistoryRevision>,
     received_gap: Cell<bool>,
@@ -1189,6 +1190,7 @@ fn build_window_sized(
         history_revision: Cell::new(HistoryRevision::default()),
         history_refreshed: Cell::new(None),
         received_cursor: Cell::new(0),
+        tail_check: Cell::new(Some(Instant::now())),
         history_received_cursor: Cell::new(0),
         history_metadata_revision: Cell::new(HistoryRevision::default()),
         received_gap: Cell::new(false),
@@ -1300,6 +1302,7 @@ fn build_window_sized(
             }
         }
     ));
+    ui.watch_live_tail();
     ui.install_bot_suggestion_navigation();
     ui.bot_reply_toggle.connect_toggled(glib::clone!(
         #[weak]
@@ -2667,6 +2670,7 @@ impl Ui {
                                 ui.reload_forum_view(chat);
                             } else {
                                 ui.set_chat_writability(chat.can_write);
+                                ui.reconcile_dialog_tail(&chat);
                                 if chat.slow_mode_enabled && !previous_slow_mode {
                                     ui.refresh_slow_mode(chat.id);
                                 }

@@ -271,6 +271,7 @@ impl Ui {
         let Some(after) = self.messages.borrow().last_key_value().map(|(&id, _)| id) else {
             return;
         };
+        let cursor = self.received_stamp(target.chat).cursor;
         let demo_page = self.is_demo.get().then(|| {
             let history = self.demo_messages.borrow();
             let mut newer = history
@@ -326,6 +327,25 @@ impl Ui {
                                 .filter(|message| message.id > after)
                                 .map(|message| (message.id, message)),
                         );
+                        // A push beyond a partial window is recorded but not
+                        // appended. Replay it when this page reaches the tail,
+                        // even if the live cursor already advanced meanwhile.
+                        if ui.has_received_source() {
+                            if let Some(batch) = ui.received_since(target.chat, cursor) {
+                                let applied = ui.replay_received_history(
+                                    target,
+                                    &batch,
+                                    !ui.has_newer.get(),
+                                    &mut ui.messages.borrow_mut(),
+                                );
+                                if applied.reconcile {
+                                    ui.latest_history_pending.set(true);
+                                }
+                            } else {
+                                ui.reset_received_history(target.chat);
+                                ui.latest_history_pending.set(true);
+                            }
+                        }
                         ui.render_history_update(false, Some(&prior));
                     }
                     Err(error) => {
