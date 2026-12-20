@@ -8074,7 +8074,8 @@ impl Ui {
         if sticker.kind == crate::model::StickerKind::Animated
             || matches!(playback, Some(PlayableMedia::Video { .. }))
         {
-            let tgs = sticker.kind == crate::model::StickerKind::Animated;
+            let kind = sticker.kind;
+            let document = sticker.id;
             let demo = self.is_demo.get();
             let client = self.client.borrow().clone();
             body.append(&crate::inline_sticker::build(
@@ -8083,27 +8084,21 @@ impl Ui {
                 Box::new(move || {
                     let client = client.clone();
                     Box::pin(async move {
-                        let (progress, _) = tokio::sync::watch::channel(Default::default());
-                        if tgs {
-                            let bytes = if demo {
-                                include_bytes!("../data/demo-sticker.tgs").to_vec()
-                            } else {
-                                client
-                                    .context("Нет подключения к Telegram")?
-                                    .sticker_tgs_preview(chat, id)
-                                    .await?
-                            };
-                            Ok(crate::model::StickerAnimationSource::Tgs(bytes))
+                        if !demo {
+                            return client
+                                .context("Нет подключения к Telegram")?
+                                .sticker_animation(document, kind, Some((chat, id)))
+                                .await;
+                        }
+                        if kind == crate::model::StickerKind::Animated {
+                            Ok(crate::model::StickerAnimationSource::Tgs(
+                                include_bytes!("../data/demo-sticker.tgs").to_vec(),
+                            ))
                         } else {
-                            let source = if demo {
-                                demo::sticker_video_preview(progress, true).await?
-                            } else {
-                                client
-                                    .context("Нет подключения к Telegram")?
-                                    .sticker_video_preview(chat, id, progress, true)
-                                    .await?
-                            };
-                            Ok(crate::model::StickerAnimationSource::Video(source))
+                            let (progress, _) = tokio::sync::watch::channel(Default::default());
+                            Ok(crate::model::StickerAnimationSource::Video(
+                                demo::sticker_video_preview(progress, true).await?,
+                            ))
                         }
                     })
                 }),

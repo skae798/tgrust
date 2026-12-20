@@ -150,6 +150,14 @@ impl Installation {
         )?;
         archive.rewind()?;
         self.install(archive, &update)?;
+        // Use the stable launcher to select the verified version and its own
+        // DLL and plugin paths. Older launchers forward the flag asynchronously.
+        // Preparation is optional: startup retries it off the GTK thread.
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new(self.root.join("tgrust.exe"))
+            .arg("--prepare-media")
+            .creation_flags(0x08000000)
+            .status();
         progress(100);
         Ok(Outcome::Installed(update.build))
     }

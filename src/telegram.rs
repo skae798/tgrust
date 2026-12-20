@@ -3138,31 +3138,8 @@ impl Telegram {
         progress: watch::Sender<PlaybackProgress>,
         whole: bool,
     ) -> Result<PlaybackSource> {
-        self.playback_preview_mode(chat, id, progress, whole, false)
-            .await
-    }
-
-    pub async fn sticker_video_preview(
-        self: &Arc<Self>,
-        chat: i64,
-        id: i32,
-        progress: watch::Sender<PlaybackProgress>,
-        whole: bool,
-    ) -> Result<PlaybackSource> {
-        self.playback_preview_mode(chat, id, progress, whole, true)
-            .await
-    }
-
-    async fn playback_preview_mode(
-        self: &Arc<Self>,
-        chat: i64,
-        id: i32,
-        progress: watch::Sender<PlaybackProgress>,
-        whole: bool,
-        sticker: bool,
-    ) -> Result<PlaybackSource> {
         let peer = self.peer(chat).await?;
-        self.play_origin(music::Origin::Message(peer, id), progress, whole, sticker)
+        self.play_origin(music::Origin::Message(peer, id), progress, whole)
             .await
     }
 
@@ -3171,16 +3148,9 @@ impl Telegram {
         origin: music::Origin,
         progress: watch::Sender<PlaybackProgress>,
         whole: bool,
-        sticker: bool,
     ) -> Result<PlaybackSource> {
         let mut media = origin.resolve(self).await?;
         let kind = playable_media(&media).context("Это вложение нельзя воспроизвести")?;
-        if sticker {
-            ensure!(
-                matches!(&media, Media::Sticker(_)) && matches!(kind, PlayableMedia::Video { .. }),
-                "Видеостикер в сообщении изменился"
-            );
-        }
         let identity = attachment_id(&media);
         let expected = media.size().context("Неизвестен размер медиа")? as u64;
         if !whole && kind != PlayableMedia::Voice {

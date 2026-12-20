@@ -87,6 +87,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     PROCESS_INFORMATION child;
     if (!CreateProcessW(path, command, NULL, NULL, FALSE, 0, NULL, base, &startup, &child)) return 5;
     CloseHandle(child.hThread);
+    DWORD result = 0;
+    if (!wcscmp(args, L"--prepare-media")) {
+        if (WaitForSingleObject(child.hProcess, 35000) != WAIT_OBJECT_0
+            || !GetExitCodeProcess(child.hProcess, &result)) result = 6;
+    }
     CloseHandle(child.hProcess);
-    return 0;
+    return (int)result;
 }

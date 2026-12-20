@@ -41,6 +41,7 @@ try {
 #include <stdlib.h>
 #include <string.h>
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--prepare-media")) return 17;
     if (argc != 2 || strcmp(argv[1], "--demo") || !getenv("GSETTINGS_SCHEMA_DIR")) return 1;
     const char *scanner = getenv("GST_PLUGIN_SCANNER_1_0");
     const char *cache = getenv("GST_REGISTRY_1_0");
@@ -60,6 +61,8 @@ int main(int argc, char **argv) {
         New-Item -ItemType Directory -Path "$base\bin" -Force | Out-Null
         Copy-Item -LiteralPath $probe -Destination "$base\bin\tgrust.exe"
         Set-Content -LiteralPath $pointer -Value $version -Encoding ascii
+        $prepare = Start-Process -FilePath $exe -ArgumentList '--prepare-media' -WindowStyle Hidden -Wait -PassThru
+        if ($prepare.ExitCode -ne 17) { throw "Lost preparation exit code for $version" }
         $run = Start-Process -FilePath $exe -ArgumentList '--demo' -WindowStyle Hidden -Wait -PassThru
         if ($run.ExitCode -ne 0 -or !(Test-Path -LiteralPath "$base\started")) {
             throw "Failed to start $version"
