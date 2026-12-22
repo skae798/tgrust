@@ -271,3 +271,28 @@ button.reaction-chip:focus-visible { outline: 2px solid var(--accent-color); }
 .sticker-grid button.sticker-star:hover { background: var(--headerbar-bg-color); }
 .sticker-grid button.sticker-send:hover { background: alpha(var(--accent-bg-color), .13); }
 .sticker-grid button:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
+
+.emoji-stickers {
+  padding: 3px 8px;
+  border-top: 1px solid alpha(currentColor, .12);
+  background-color: var(--view-bg-color);
+}
+.emoji-stickers button:hover, .emoji-stickers button:focus-visible {
+  background-color: alpha(var(--accent-color), .16);
+}
+popover.composer-picker .emoji-toolbar flowboxchild {
+  padding: 1px;
+}
+popover.composer-picker .emoji-toolbar button.emoji-section {
+  min-width: 24px;
+  min-height: 28px;
+  padding: 0;
+  margin: 0;
+}
+popover.composer-picker .emoji {
+  min-width: 26px;
+  min-height: 30px;
+  padding: 2px;
+  font-size: 20px;
+  font-family: "Segoe UI Emoji", "Noto Color Emoji", emoji;
+}

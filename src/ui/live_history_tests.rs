@@ -765,3 +765,52 @@ fn narrow_sidebar_updates_without_entering_a_chat_or_waiting_for_full_refresh() 
         window.close();
     });
 }
+
+#[test]
+#[ignore = "requires an isolated graphical display"]
+fn open_history_queues_live_activity_before_server_refresh() {
+    gtk::test_synced(|| {
+        let (window, ui) =
+            super::history_queue_tests::scene("io.github.skae798.tgrust.LiveActivity");
+        let target = ui.conversation().unwrap();
+        let state = source(&ui);
+        let mut reply = ui.messages.borrow()[&95].clone();
+        reply.unread_mention = true;
+        reply.reply_to = Some(90);
+        let (release, gate) = oneshot::channel();
+        ui.history_response_gate.replace(Some(gate));
+        publish(&state, 1, reply, false);
+        for id in [90, 120] {
+            state.lock().unwrap().invalidate(
+                Some(1),
+                true,
+                ReceivedChange::Reactions {
+                    chat: 1,
+                    message: id,
+                    reactions: vec![],
+                    unread: true,
+                    minimal: false,
+                },
+            );
+        }
+        ui.refresh_received_history();
+        assert!(ui.activity.buttons.iter().all(|b| b.get_visible()));
+        settle("live activity layout", || ui.history_scroll.get().is_none());
+        ui.read_visible_activity(target);
+        assert!(!ui.messages.borrow()[&120].unread_reaction);
+        assert!(ui.messages.borrow()[&90].unread_reaction);
+        assert!(ui.messages.borrow()[&95].unread_mention);
+        ui.activity.buttons[1].emit_clicked();
+        settle("reacted row", || ui.history_scroll.get().is_none());
+        ui.read_visible_activity(target);
+        assert!(!ui.activity.buttons[1].get_visible());
+        if ui.activity.buttons[0].get_visible() {
+            ui.activity.buttons[0].emit_clicked();
+            settle("mentioned row", || ui.history_scroll.get().is_none());
+            ui.read_visible_activity(target);
+        }
+        assert!(!ui.messages.borrow()[&95].unread_mention);
+        let _ = release.send(());
+        window.close();
+    });
+}

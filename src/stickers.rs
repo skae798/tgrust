@@ -1,4 +1,5 @@
 mod grid;
+pub(crate) use grid::preview_tile;
 mod packs;
 
 use std::cell::{Cell, RefCell};

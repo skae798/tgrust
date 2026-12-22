@@ -161,42 +161,12 @@ impl Picker {
         picture: &gtk::Picture,
     ) -> gtk::Button {
         let id = sticker.id;
-        let kind = sticker.kind;
-        let (button, preview) = if kind == StickerKind::Static {
-            let frame = gtk::Overlay::new();
-            frame.set_size_request(92, 94);
-            frame.add_overlay(image);
-            (gtk::Button::builder().child(&frame).build(), None)
-        } else {
-            let client = self.context.client.clone();
-            let (button, player) = inline_sticker::preview(
-                image,
-                self.context.runtime.clone(),
-                Box::new(move || {
-                    let client = client.clone();
-                    Box::pin(async move {
-                        if let Some(client) = client {
-                            return tokio::time::timeout(
-                                Duration::from_secs(25),
-                                client.sticker_animation(id, kind, None),
-                            )
-                            .await?;
-                        }
-                        if kind == StickerKind::Animated {
-                            Ok(StickerAnimationSource::Tgs(
-                                include_bytes!("../../data/demo-sticker.tgs").to_vec(),
-                            ))
-                        } else {
-                            let (progress, _) = tokio::sync::watch::channel(Default::default());
-                            Ok(StickerAnimationSource::Video(
-                                crate::demo::sticker_video_preview(progress, true).await?,
-                            ))
-                        }
-                    })
-                }),
-            );
-            (button, Some(player))
-        };
+        let (button, preview) = preview_tile(
+            sticker,
+            image,
+            self.context.client.clone(),
+            self.context.runtime.clone(),
+        );
         self.grid.tiles.borrow_mut().push(Tile {
             button: button.clone(),
             image: image.clone(),
@@ -209,6 +179,49 @@ impl Picker {
     }
 }
 
+pub(crate) fn preview_tile(
+    sticker: &Sticker,
+    image: &gtk::Stack,
+    client: Option<Arc<Telegram>>,
+    runtime: Handle,
+) -> (gtk::Button, Option<Preview>) {
+    let id = sticker.id;
+    let kind = sticker.kind;
+    if kind == StickerKind::Static {
+        let frame = gtk::Overlay::new();
+        frame.set_size_request(92, 94);
+        frame.add_overlay(image);
+        (gtk::Button::builder().child(&frame).build(), None)
+    } else {
+        let (button, player) = inline_sticker::preview(
+            image,
+            runtime,
+            Box::new(move || {
+                let client = client.clone();
+                Box::pin(async move {
+                    if let Some(client) = client {
+                        return tokio::time::timeout(
+                            Duration::from_secs(25),
+                            client.sticker_animation(id, kind, None),
+                        )
+                        .await?;
+                    }
+                    if kind == StickerKind::Animated {
+                        Ok(StickerAnimationSource::Tgs(
+                            include_bytes!("../../data/demo-sticker.tgs").to_vec(),
+                        ))
+                    } else {
+                        let (progress, _) = tokio::sync::watch::channel(Default::default());
+                        Ok(StickerAnimationSource::Video(
+                            crate::demo::sticker_video_preview(progress, true).await?,
+                        ))
+                    }
+                })
+            }),
+        );
+        (button, Some(player))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

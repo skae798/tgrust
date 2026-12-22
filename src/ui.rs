@@ -14,6 +14,7 @@ mod chat_tools;
 #[cfg(test)]
 mod collage_tests;
 mod download;
+mod emoji;
 #[cfg(test)]
 mod history_queue_tests;
 mod history_read;
@@ -216,6 +217,7 @@ struct Ui {
     unread_boundary: Cell<Option<i32>>,
     unread_position_pending: Cell<bool>,
     activity: activity::Activity,
+    emoji: emoji::Panel,
     reaction_dialog: glib::WeakRef<adw::Dialog>,
     read_timer: RefCell<Option<glib::SourceId>>,
     read_receipts: RefCell<HashMap<Conversation, (u64, i32)>>,
@@ -940,6 +942,8 @@ fn build_window_sized(
     input_placeholder.set_can_target(false);
     input_placeholder.set_accessible_role(gtk::AccessibleRole::Presentation);
     input_box.add_overlay(&input_placeholder);
+    let emoji = emoji::Panel::new(&input, &input_box);
+    input_placeholder.set_margin_end(42);
     let send = icon_button("mail-send-symbolic", "Отправить");
     send.add_css_class("composer-send");
     send.add_css_class("suggested-action");
@@ -1004,6 +1008,7 @@ fn build_window_sized(
         .visible(false)
         .build();
     conversation.append(&bot_suggestion_scroll);
+    conversation.append(&emoji.bar);
     conversation.append(&composer);
     let bot_reply_scroll = gtk::ScrolledWindow::builder()
         .child(&bot_reply_panel)
@@ -1108,6 +1113,7 @@ fn build_window_sized(
         unread_boundary: Cell::new(None),
         unread_position_pending: Cell::new(false),
         activity,
+        emoji,
         reaction_dialog: glib::WeakRef::new(),
         read_timer: RefCell::new(None),
         read_receipts: RefCell::new(HashMap::new()),
@@ -1261,6 +1267,7 @@ fn build_window_sized(
     ui.connect_panel();
     ui.connect_calls();
     ui.connect_activity();
+    ui.connect_emoji();
     ui.connect_pins();
     music_button.connect_clicked(glib::clone!(
         #[weak]
@@ -5472,6 +5479,7 @@ impl Ui {
             self.scroll.set_kinetic_scrolling(false);
             self.scroll.set_kinetic_scrolling(true);
         }
+        self.emoji.reset();
         self.activity.reset();
         self.cancel_visible_read();
         let unread = topic.as_ref().map_or(chat.unread, |topic| topic.unread);
@@ -6547,6 +6555,16 @@ impl Ui {
                         && !message.forwarded
                         && (0..=300).contains(&message.timestamp.saturating_sub(last.timestamp))
                 });
+            for item in &group {
+                if !item.ephemeral {
+                    if item.unread_reaction {
+                        self.activity.enqueue(true, item.id);
+                    }
+                    if item.unread_mention {
+                        self.activity.enqueue(false, item.id);
+                    }
+                }
+            }
             previous = group.last().copied();
             if day != previous_day {
                 let separator = label(day.as_deref().unwrap_or(""), "history-date");
@@ -8270,73 +8288,7 @@ impl Ui {
         let (Some(window), Some(target)) = (self.window.upgrade(), self.conversation()) else {
             return;
         };
-        let reply = self.replies.borrow().get(&target).cloned();
-        let weak = Rc::downgrade(self);
-        let dialog = crate::stickers::open(
-            &window,
-            crate::stickers::ContextData {
-                runtime: self.runtime.clone(),
-                client: self.client.borrow().clone(),
-                demo_favorites: self.demo_favorite_stickers.clone(),
-                demo_packs: self.demo_sticker_packs.clone(),
-                send: Box::new(move |sticker, random_id| {
-                    let weak = weak.clone();
-                    let reply = reply.clone();
-                    Box::pin(async move {
-                        let ui = weak.upgrade().context("Аккаунт закрыт")?;
-                        anyhow::ensure!(
-                            ui.conversation() == Some(target),
-                            "Чат изменился. Откройте стикеры в нужном чате заново"
-                        );
-                        anyhow::ensure!(
-                            ui.input.is_sensitive(),
-                            "Сейчас нельзя отправить сообщение в этот чат"
-                        );
-                        anyhow::ensure!(!ui.sending.get(), "Дождитесь текущей отправки");
-                        if let Some(wait) = ui.slow_mode_remaining(target.chat) {
-                            anyhow::bail!("{}", slow_mode_status(wait));
-                        }
-                        let message = if ui.is_demo.get() {
-                            demo::sticker_message(ui.next_demo_message(), sticker)
-                        } else {
-                            let client = ui
-                                .client
-                                .borrow()
-                                .clone()
-                                .context("Нет подключения к Telegram")?;
-                            ui.sending.set(true);
-                            ui.update_send_button();
-                            let reply_to = reply.as_ref().map(|reply| reply.id);
-                            let task = ui.runtime.spawn(async move {
-                                tokio::time::timeout(
-                                    Duration::from_secs(35),
-                                    client.send_sticker(target, sticker.id, reply_to, random_id),
-                                )
-                                .await
-                                .context("Telegram не подтвердил отправку вовремя")?
-                            });
-                            drop(ui);
-                            let result = task
-                                .await
-                                .map_err(anyhow::Error::from)
-                                .and_then(|result| result);
-                            let ui = weak.upgrade().context("Аккаунт закрыт")?;
-                            ui.sending.set(false);
-                            ui.update_send_button();
-                            result.map_err(|error| {
-                                ui.note_slow_mode_error(target.chat, &error)
-                                    .map(anyhow::Error::msg)
-                                    .unwrap_or(error)
-                            })?
-                        };
-                        if let Some(ui) = weak.upgrade() {
-                            ui.complete_sticker_send(target, message, reply);
-                        }
-                        Ok(())
-                    })
-                }),
-            },
-        );
+        let dialog = crate::stickers::open(&window, self.sticker_context(target));
         dialog.connect_closed(glib::clone!(
             #[weak(rename_to = ui)]
             self,
@@ -8348,6 +8300,72 @@ impl Ui {
         self.stickers_dialog.set(Some(&dialog));
     }
 
+    fn sticker_context(self: &Rc<Self>, target: Conversation) -> crate::stickers::ContextData {
+        let reply = self.replies.borrow().get(&target).cloned();
+        let weak = Rc::downgrade(self);
+        crate::stickers::ContextData {
+            runtime: self.runtime.clone(),
+            client: self.client.borrow().clone(),
+            demo_favorites: self.demo_favorite_stickers.clone(),
+            demo_packs: self.demo_sticker_packs.clone(),
+            send: Box::new(move |sticker, random_id| {
+                let weak = weak.clone();
+                let reply = reply.clone();
+                Box::pin(async move {
+                    let ui = weak.upgrade().context("Аккаунт закрыт")?;
+                    anyhow::ensure!(
+                        ui.conversation() == Some(target),
+                        "Чат изменился. Откройте стикеры в нужном чате заново"
+                    );
+                    anyhow::ensure!(
+                        ui.input.is_sensitive(),
+                        "Сейчас нельзя отправить сообщение в этот чат"
+                    );
+                    anyhow::ensure!(!ui.sending.get(), "Дождитесь текущей отправки");
+                    if let Some(wait) = ui.slow_mode_remaining(target.chat) {
+                        anyhow::bail!("{}", slow_mode_status(wait));
+                    }
+                    let message = if ui.is_demo.get() {
+                        demo::sticker_message(ui.next_demo_message(), sticker)
+                    } else {
+                        let client = ui
+                            .client
+                            .borrow()
+                            .clone()
+                            .context("Нет подключения к Telegram")?;
+                        ui.sending.set(true);
+                        ui.update_send_button();
+                        let reply_to = reply.as_ref().map(|reply| reply.id);
+                        let task = ui.runtime.spawn(async move {
+                            tokio::time::timeout(
+                                Duration::from_secs(35),
+                                client.send_sticker(target, sticker.id, reply_to, random_id),
+                            )
+                            .await
+                            .context("Telegram не подтвердил отправку вовремя")?
+                        });
+                        drop(ui);
+                        let result = task
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|result| result);
+                        let ui = weak.upgrade().context("Аккаунт закрыт")?;
+                        ui.sending.set(false);
+                        ui.update_send_button();
+                        result.map_err(|error| {
+                            ui.note_slow_mode_error(target.chat, &error)
+                                .map(anyhow::Error::msg)
+                                .unwrap_or(error)
+                        })?
+                    };
+                    if let Some(ui) = weak.upgrade() {
+                        ui.complete_sticker_send(target, message, reply);
+                    }
+                    Ok(())
+                })
+            }),
+        }
+    }
     fn complete_sticker_send(
         self: &Rc<Self>,
         target: Conversation,

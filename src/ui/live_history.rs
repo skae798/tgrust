@@ -236,6 +236,7 @@ impl Ui {
                 glib::ControlFlow::Break,
                 move || {
                     ui.check_live_dialogs();
+                    ui.check_activity();
                     if let Some(target) = ui.conversation()
                         && ui
                             .tail_check
@@ -446,6 +447,7 @@ impl Ui {
             self.history_cache.replace(HistoryCache::default());
             self.text_rows.take();
             self.reset_received_history(chat);
+            self.refresh_activity();
             self.refresh_pins();
             if self.selection.get().is_some() {
                 self.load_history(None);
@@ -481,20 +483,48 @@ impl Ui {
                 ReceivedChange::Poll(_) => true,
             })
             .then(|| self.messages.borrow().clone());
+        let mut sync = [false; 2];
+        let target = self.conversation();
         // Cache/answer-list effects are processed even when an RPC already replayed
         // these events into the selected conversation.
         for update in &batch.updates {
             match &update.change {
                 ReceivedChange::Reactions {
                     chat: source,
-                    unread: true,
+                    message,
+                    unread,
+                    minimal,
                     ..
-                } if *source == chat => self.refresh_activity_kind(true),
+                } if *source == chat => {
+                    if *unread
+                        && target.is_some_and(|t| {
+                            t.topic.is_none() || self.messages.borrow().contains_key(message)
+                        })
+                    {
+                        self.activity.enqueue(true, *message);
+                    }
+                    sync[1] |= *unread || *minimal;
+                }
                 ReceivedChange::Message {
                     chat: source,
                     message,
                     ..
-                } if *source == chat && message.unread_mention => self.refresh_activity_kind(false),
+                } if *source == chat
+                    && target.is_some_and(|t| {
+                        t.topic
+                            .is_none_or(|topic| message.topic.unwrap_or(GENERAL_TOPIC) == topic)
+                    }) =>
+                {
+                    if message.unread_mention {
+                        self.activity.enqueue(false, message.id);
+                    }
+                    if message.unread_reaction {
+                        self.activity.enqueue(true, message.id);
+                    }
+                    sync[0] |=
+                        message.unread_mention || (!message.outgoing && message.reply_to.is_some());
+                    sync[1] |= message.unread_reaction;
+                }
                 ReceivedChange::Delete {
                     chat: Some(source),
                     messages,
@@ -503,6 +533,11 @@ impl Ui {
             }
             if let ReceivedChange::Poll(poll) = &update.change {
                 self.apply_poll_update_at(poll.as_ref().clone(), Some(update.cursor), false, false);
+            }
+        }
+        for (i, needed) in sync.into_iter().enumerate() {
+            if needed {
+                self.refresh_activity_kind(i == 1);
             }
         }
         let applied = self.apply_received_to_current(&batch);

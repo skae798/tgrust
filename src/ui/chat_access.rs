@@ -195,6 +195,7 @@ impl Ui {
             self.profile_button.set_sensitive(false);
             self.update_archive_button();
             self.update_mute_button();
+            self.emoji.reset();
             self.activity.reset();
             self.topics_button.set_visible(false);
             self.refresh_pins();

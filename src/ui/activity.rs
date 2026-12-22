@@ -7,6 +7,7 @@ pub(super) struct Activity {
     busy: [Cell<bool>; 2],
     dirty: [Cell<bool>; 2],
     reading: Cell<bool>,
+    checked: Cell<Option<Instant>>,
     more: [Cell<bool>; 2],
 }
 
@@ -39,6 +40,7 @@ impl Activity {
             busy: Default::default(),
             dirty: Default::default(),
             reading: Default::default(),
+            checked: Cell::new(None),
             more: Default::default(),
         }
     }
@@ -56,6 +58,17 @@ impl Activity {
         let visible = !ids.is_empty();
         self.ids.borrow_mut()[i] = ids;
         self.buttons[i].set_visible(visible);
+    }
+    pub(super) fn enqueue(&self, reactions: bool, id: i32) {
+        if id <= 0 {
+            return;
+        }
+        let i = reactions as usize;
+        let mut q = self.ids.borrow_mut();
+        if let Err(pos) = q[i].binary_search(&id) {
+            q[i].insert(pos, id);
+            self.buttons[i].set_visible(true);
+        }
     }
     pub fn remove(&self, ids: &[i32]) {
         for (i, queue) in self.ids.borrow_mut().iter_mut().enumerate() {
@@ -86,7 +99,23 @@ impl Ui {
             ));
         }
     }
+    pub(super) fn check_activity(self: &Rc<Self>) {
+        if !self.is_demo.get()
+            && self.loaded.get()
+            && self
+                .activity
+                .checked
+                .get()
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            && self
+                .conversation()
+                .is_some_and(|t| self.conversation_in_foreground(t))
+        {
+            self.refresh_activity();
+        }
+    }
     pub(super) fn refresh_activity(self: &Rc<Self>) {
+        self.activity.checked.set(Some(Instant::now()));
         self.refresh_activity_kind(false);
         self.refresh_activity_kind(true);
     }
@@ -123,11 +152,11 @@ impl Ui {
                 }
                 let a = &ui.activity;
                 a.busy[i].set(false);
-                if let Ok(ids) = result {
-                    a.show(reactions, ids);
-                }
-                if a.dirty[i].get() {
+                // A newer push or a concurrent read supersedes this response.
+                if a.dirty[i].get() || a.reading.get() {
                     ui.refresh_activity_kind(reactions);
+                } else if let Ok(ids) = result {
+                    a.show(reactions, ids);
                 }
                 ui.schedule_visible_read();
             },
@@ -150,7 +179,6 @@ impl Ui {
         let a = &self.activity;
         if self.conversation() != Some(target)
             || a.reading.get()
-            || a.busy.iter().any(Cell::get)
             || !self.loaded.get()
             || !self.scroll.is_mapped()
             || self.history_scroll.get().is_some()
@@ -161,25 +189,21 @@ impl Ui {
         // The oldest server page may not include newly arrived activity.
         // Also inspect flags on messages already loaded at the current scroll position.
         let messages = self.messages.borrow();
-        let extra = (a.more[0].get() || a.more[1].get()).then(|| {
-            messages
-                .values()
-                .filter(|m| {
-                    m.id > 0
-                        && !m.ephemeral
-                        && ((a.more[0].get() && m.unread_mention)
-                            || (a.more[1].get() && m.unread_reaction))
-                })
-                .map(|m| m.id)
-        });
+        let extra = messages
+            .values()
+            .filter(|m| m.id > 0 && !m.ephemeral && (m.unread_mention || m.unread_reaction))
+            .map(|m| m.id);
         let mut ids: Vec<_> = a
             .ids
             .borrow()
             .iter()
             .flatten()
             .copied()
-            .chain(extra.into_iter().flatten())
+            .chain(extra)
             .filter(|id| {
+                if messages.get(id).is_none_or(|m| m.ephemeral) {
+                    return false;
+                }
                 let Some(row) = self.message_bubble(*id) else {
                     return false;
                 };
@@ -204,6 +228,11 @@ impl Ui {
             return;
         };
         a.reading.set(true);
+        for i in 0..2 {
+            if a.busy[i].get() {
+                a.dirty[i].set(true);
+            }
+        }
         let generation = self.generation.get();
         self.job(
             async move {
