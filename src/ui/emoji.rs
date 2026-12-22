@@ -413,7 +413,8 @@ fn pult_emoji_palette_uses_bundled_font() {
             super::bot_tests::scene_at_width("io.github.skae798.tgrust.PultEmoji", 360);
         window.application().unwrap().activate_action("pult", None);
         super::bot_tests::settle(|| window.has_css_class("tgrust-pult"));
-        ui.input.buffer().set_text("Привет! 😀 😍 🐱 🚀 👋 ❤️");
+        let draft = "Привет! 😀 ☺️ 🐱 ☀️ 👋 ❤️";
+        ui.input.buffer().set_text(draft);
         ui.emoji.button.popup();
         let popup = ui.emoji.button.popover().unwrap();
         super::bot_tests::settle(|| popup.is_mapped() && popup.width() > 0);
@@ -429,7 +430,19 @@ fn pult_emoji_palette_uses_bundled_font() {
                 .iter()
                 .any(|f| f.name() == "Noto Emoji")
         );
+        for emoji in ["😀", "☺️", "☀️", "❤️", "✈️", "👩‍💻"] {
+            let layout = ui.input.create_pango_layout(Some(emoji));
+            let run = layout.iter().run_readonly().expect("emoji run");
+            assert_eq!(layout.unknown_glyphs_count(), 0, "{emoji}");
+            assert_eq!(
+                run.item().analysis().font().describe().family().as_deref(),
+                Some("Noto Emoji"),
+                "{emoji}"
+            );
+        }
         popup.popdown();
+        window.application().unwrap().activate_action("pult", None);
+        assert_eq!(ui.composer_text(), draft);
         window.close();
     });
 }

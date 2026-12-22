@@ -50,10 +50,13 @@ fn load() -> anyhow::Result<EmojiMap> {
             .ok_or_else(|| anyhow::anyhow!("Invalid font path"))?,
     )?;
     // Pango requests the generic emoji family ahead of CSS families.
-    // Install this rule before system aliases without changing global settings.
+    // VS16 (e.g. ☺️) can also request a color font, overriding the family.
+    // Prefer outlines only for this window's emoji runs, never strip selectors
+    // from the original text or restrict fallback to available glyphs.
     let rule = cr#"<fontconfig><match>
         <test name="family" qual="first"><string>emoji</string></test>
         <edit name="family" mode="prepend" binding="strong"><string>Noto Emoji</string></edit>
+        <edit name="color" mode="assign"><bool>false</bool></edit>
     </match></fontconfig>"#;
     // SAFETY: the FT constructor returns an owned PangoFcFontMap or null.
     // Both input strings are NUL terminated. The map retains its own config
