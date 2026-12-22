@@ -9,10 +9,12 @@ mod bot_password;
 #[cfg(test)]
 mod bot_tests;
 mod calls;
+mod chat_access;
 mod chat_tools;
 #[cfg(test)]
 mod collage_tests;
 mod download;
+mod emoji;
 #[cfg(test)]
 mod history_queue_tests;
 mod history_read;
@@ -38,6 +40,7 @@ mod reaction_menu;
 mod reaction_people;
 mod send_attempts;
 mod sender_moderation;
+mod text_rows;
 mod update_delivery;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -214,6 +217,7 @@ struct Ui {
     unread_boundary: Cell<Option<i32>>,
     unread_position_pending: Cell<bool>,
     activity: activity::Activity,
+    emoji: emoji::Panel,
     reaction_dialog: glib::WeakRef<adw::Dialog>,
     read_timer: RefCell<Option<glib::SourceId>>,
     read_receipts: RefCell<HashMap<Conversation, (u64, i32)>>,
@@ -288,6 +292,7 @@ struct Ui {
     badge_refresh: Cell<bool>,
     dialog_check: Cell<Option<Instant>>,
     missing_dialog: Cell<Option<(i64, i32)>>,
+    deleting_chat: Cell<Option<i64>>,
     chat_refresh: Cell<bool>,
     chat_refresh_pending: Cell<bool>,
     moving_chats: RefCell<HashSet<i64>>,
@@ -319,6 +324,7 @@ struct Ui {
     poll_media_revealed: RefCell<VecDeque<crate::model::PollMediaRequest>>,
     #[cfg(test)]
     poll_save_hook: RefCell<Option<poll_attachments::SaveHook>>,
+    text_rows: RefCell<text_rows::TextRows>,
     history_cache: RefCell<HistoryCache>,
     history_revision: Cell<HistoryRevision>,
     history_refreshed: Cell<Option<Instant>>,
@@ -521,6 +527,16 @@ fn build_window_sized(
     menu_body.append(&create_chat);
     menu_body.append(&contacts_button);
     menu_body.append(&refresh);
+    let active_chat = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    active_chat.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let active_title = gtk::Label::builder()
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(24)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    active_chat.append(&active_title);
+    menu_body.append(&active_chat);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let settings = gtk::Box::new(gtk::Orientation::Vertical, 2);
     settings.append(&devices_button);
@@ -728,6 +744,8 @@ fn build_window_sized(
         .build();
     let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let popover = crate::action_menu::popover(&items);
+    let shortcuts = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    items.append(&shortcuts);
     compact.set_popover(Some(&popover));
     for source in [&call_bar.dial, &search_in_chat, &mute_chat, &archive_chat] {
         let item = gtk::Button::new();
@@ -765,12 +783,18 @@ fn build_window_sized(
                 }
             }
         ));
-        items.append(&item);
+        shortcuts.append(&item);
     }
-    split
-        .bind_property("collapsed", &compact, "visible")
+    // The overflow menu also carries actions that have no toolbar shortcut.
+    search_in_chat
+        .bind_property("visible", &compact, "visible")
         .sync_create()
         .build();
+    split
+        .bind_property("collapsed", &shortcuts, "visible")
+        .sync_create()
+        .build();
+
     split
         .bind_property("collapsed", &header_actions, "visible")
         .invert_boolean()
@@ -918,6 +942,8 @@ fn build_window_sized(
     input_placeholder.set_can_target(false);
     input_placeholder.set_accessible_role(gtk::AccessibleRole::Presentation);
     input_box.add_overlay(&input_placeholder);
+    let emoji = emoji::Panel::new(&input, &input_box);
+    input_placeholder.set_margin_end(42);
     let send = icon_button("mail-send-symbolic", "Отправить");
     send.add_css_class("composer-send");
     send.add_css_class("suggested-action");
@@ -982,6 +1008,7 @@ fn build_window_sized(
         .visible(false)
         .build();
     conversation.append(&bot_suggestion_scroll);
+    conversation.append(&emoji.bar);
     conversation.append(&composer);
     let bot_reply_scroll = gtk::ScrolledWindow::builder()
         .child(&bot_reply_panel)
@@ -1086,6 +1113,7 @@ fn build_window_sized(
         unread_boundary: Cell::new(None),
         unread_position_pending: Cell::new(false),
         activity,
+        emoji,
         reaction_dialog: glib::WeakRef::new(),
         read_timer: RefCell::new(None),
         read_receipts: RefCell::new(HashMap::new()),
@@ -1160,6 +1188,7 @@ fn build_window_sized(
         badge_refresh: Cell::new(false),
         dialog_check: Cell::new(Some(Instant::now())),
         missing_dialog: Cell::new(None),
+        deleting_chat: Cell::new(None),
         chat_refresh: Cell::new(false),
         chat_refresh_pending: Cell::new(false),
         moving_chats: RefCell::new(HashSet::new()),
@@ -1191,6 +1220,7 @@ fn build_window_sized(
         poll_media_revealed: RefCell::new(VecDeque::new()),
         #[cfg(test)]
         poll_save_hook: RefCell::new(None),
+        text_rows: RefCell::default(),
         history_cache: RefCell::new(HistoryCache::default()),
         history_revision: Cell::new(HistoryRevision::default()),
         history_refreshed: Cell::new(None),
@@ -1237,6 +1267,7 @@ fn build_window_sized(
     ui.connect_panel();
     ui.connect_calls();
     ui.connect_activity();
+    ui.connect_emoji();
     ui.connect_pins();
     music_button.connect_clicked(glib::clone!(
         #[weak]
@@ -1435,6 +1466,19 @@ fn build_window_sized(
         #[weak]
         ui,
         move |_| ui.open_message_search(true)
+    ));
+    ui.append_chat_actions(&items, &popover, None);
+    ui.append_chat_actions(&active_chat, &menu_popup, None);
+    menu_popup.connect_show(glib::clone!(
+        #[weak]
+        ui,
+        move |_| {
+            let chat = ui.selection.get().and_then(|id| ui.chat_view(id));
+            active_chat.set_visible(chat.is_some());
+            if let Some(chat) = chat {
+                active_title.set_text(&chat.title)
+            }
+        }
     ));
     ui.profile_button.connect_clicked(glib::clone!(
         #[weak]
@@ -2269,6 +2313,14 @@ impl Ui {
         let Some(client) = self.client.borrow().clone() else {
             return;
         };
+        let packs = client.clone();
+        let mut stop = self.stop.clone();
+        self.runtime.spawn(async move {
+            tokio::select! {
+                _ = stop.changed() => {},
+                _ = packs.maintain_sticker_index() => {}
+            }
+        });
         let identity_client = client.clone();
         self.job(
             async move {
@@ -3058,6 +3110,7 @@ impl Ui {
             }
         ));
         menu.append(&profile);
+        self.append_chat_actions(&menu, &self.chat_menu, Some(id));
         menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let folder = folder.map(|folder| folder.id);
         let pin = crate::action_menu::button(
@@ -3989,6 +4042,11 @@ impl Ui {
         let dialog = crate::own_profile::open(
             &window,
             crate::own_profile::ProfileContext {
+                view_avatar: Box::new(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |photo| ui.view_avatar(photo)
+                )),
                 runtime: self.runtime.clone(),
                 load: Box::new(move || {
                     let local = demo.then(|| load_demo.borrow().clone());
@@ -4138,14 +4196,7 @@ impl Ui {
                     .clone()
                     .filter(|chat| chat.id == id)
             });
-        let Some(chat) = chat.filter(|chat| {
-            matches!(
-                chat.kind,
-                crate::model::ChatKind::Contact
-                    | crate::model::ChatKind::User
-                    | crate::model::ChatKind::Bot
-            )
-        }) else {
+        let Some(chat) = chat else {
             return;
         };
         let demo = self.is_demo.get();
@@ -4228,6 +4279,11 @@ impl Ui {
         let dialog = crate::profile::open(
             &window,
             crate::profile::ProfileContext {
+                view_avatar: Box::new(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |photo| ui.view_avatar(photo)
+                )),
                 add_contact: Box::new(glib::clone!(
                     #[weak(rename_to=ui)]
                     self,
@@ -5317,11 +5373,7 @@ impl Ui {
             client.begin_read_change(id);
         }
 
-        let revision = client
-            .as_ref()
-            .map_or_else(HistoryRevision::default, |client| {
-                client.history_revision(id)
-            });
+        let revision = self.received_stamp(id).revision;
         let now = Instant::now();
         if !overview
             && previous == Some(target)
@@ -5402,6 +5454,11 @@ impl Ui {
                 }
                 let mut messages = self.messages.take();
                 view.limit_newer(&mut messages);
+                if !self.received_render_pending.get() && !self.received_gap.get() {
+                    self.text_rows
+                        .borrow_mut()
+                        .remember(previous, &self.history, &messages);
+                }
                 self.history_cache.borrow_mut().store(
                     previous,
                     messages,
@@ -5430,6 +5487,7 @@ impl Ui {
             self.scroll.set_kinetic_scrolling(false);
             self.scroll.set_kinetic_scrolling(true);
         }
+        self.emoji.reset();
         self.activity.reset();
         self.cancel_visible_read();
         let unread = topic.as_ref().map_or(chat.unread, |topic| topic.unread);
@@ -5536,8 +5594,6 @@ impl Ui {
             None
         };
         if let Some(cached) = cached {
-            let fresh = !cached.view.needs_reconcile
-                && cached.revision.is_fresh(cached.refreshed, revision, now);
             self.history_revision.set(cached.revision);
             self.history_refreshed
                 .set((!cached.view.needs_reconcile).then_some(cached.refreshed));
@@ -5559,14 +5615,25 @@ impl Ui {
                     self.reset_received_history(id);
                 }
             }
-            self.render_history(false);
+            let rows = self.text_rows.borrow_mut().take(target);
+            self.render_rows(false, None, rows);
             if replay_boundary.is_none() {
                 self.navigate_history(cached.view.position, false);
             }
             if self.is_demo.get() && chat.forum {
                 self.render_chats();
             }
-            if fresh && self.history_refreshed.get().is_some() {
+            // A complete replay can bring a cached page up to date without another RPC.
+            if !self.received_gap.get()
+                && self.history_refreshed.get().is_some_and(|when| {
+                    self.history_metadata_revision
+                        .get()
+                        .is_fresh(when, revision, now)
+                })
+                && (self.has_newer.get()
+                    || target.topic.is_some()
+                    || chat.last_message_id <= self.last_loaded_id())
+            {
                 if visible {
                     self.schedule_visible_read();
                 }
@@ -6327,6 +6394,15 @@ impl Ui {
         bottom: bool,
         prior: Option<&BTreeMap<i32, Message>>,
     ) {
+        self.render_rows(bottom, prior, Default::default());
+    }
+
+    fn render_rows(
+        self: &Rc<Self>,
+        bottom: bool,
+        prior: Option<&BTreeMap<i32, Message>>,
+        mut cached: text_rows::Rows,
+    ) {
         self.retain_bot_requests();
         self.sync_bot_reply_from_messages();
         if bottom && self.has_newer.get() && self.loaded.get() {
@@ -6487,6 +6563,16 @@ impl Ui {
                         && !message.forwarded
                         && (0..=300).contains(&message.timestamp.saturating_sub(last.timestamp))
                 });
+            for item in &group {
+                if !item.ephemeral {
+                    if item.unread_reaction {
+                        self.activity.enqueue(true, item.id);
+                    }
+                    if item.unread_mention {
+                        self.activity.enqueue(false, item.id);
+                    }
+                }
+            }
             previous = group.last().copied();
             if day != previous_day {
                 let separator = label(day.as_deref().unwrap_or(""), "history-date");
@@ -6525,6 +6611,15 @@ impl Ui {
                         && messages.contains_key(&reply)
                 })
             });
+            if let Some((model, row)) = cached.remove(&message.id)
+                && model == *message
+                && !selected
+                && row.parent().is_none()
+                && row.has_css_class("continuation") == continuation
+            {
+                place(&row);
+                continue;
+            }
             if let Some(row) = retained.remove(&message.id) {
                 // A reply renders its source too. Rebuild albums as a unit,
                 // since a removed member may no longer occur in this group.
@@ -7097,9 +7192,27 @@ impl Ui {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             let icon = gtk::Image::from_icon_name("mail-attachment-symbolic");
             icon.set_pixel_size(28);
-            if !message.ephemeral
-                && let Some(thumbnail) = message.thumbnail
-            {
+            if message.ephemeral {
+                icon.set_icon_name(Some("alarm-symbolic"));
+                if let Some(bytes) = message.inline_preview.clone() {
+                    icon.set_pixel_size(64);
+                    let weak = icon.downgrade();
+                    self.job(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                chat_tools::decode_log_image(&bytes)
+                            })
+                            .await?
+                        },
+                        move |_, result| {
+                            if let (Some(icon), Ok(image)) = (weak.upgrade(), result) {
+                                icon.set_paintable(Some(&chat_tools::log_texture(image)));
+                                icon.set_tooltip_text(Some("Миниатюра одноразового вложения"));
+                            }
+                        },
+                    );
+                }
+            } else if let Some(thumbnail) = message.thumbnail {
                 self.load_chat_image(
                     ChatImage::attachment(chat, id, thumbnail),
                     glib::clone!(
@@ -8124,7 +8237,12 @@ impl Ui {
             .content_fit(gtk::ContentFit::Contain)
             .build();
         picture.update_property(&[gtk::accessible::Property::Label(&sticker.label())]);
-        image.add_named(&picture, Some("image"));
+        // A thumbnail can be 512px wide. Ignore its intrinsic size during
+        // measurement, just as we do for frames in the sticker picker.
+        let slot = gtk::Overlay::new();
+        slot.add_overlay(&picture);
+        image.add_named(&slot, Some("image"));
+        body.set_halign(gtk::Align::Center);
         if sticker.kind == crate::model::StickerKind::Animated
             || matches!(playback, Some(PlayableMedia::Video { .. }))
         {
@@ -8183,73 +8301,7 @@ impl Ui {
         let (Some(window), Some(target)) = (self.window.upgrade(), self.conversation()) else {
             return;
         };
-        let reply = self.replies.borrow().get(&target).cloned();
-        let weak = Rc::downgrade(self);
-        let dialog = crate::stickers::open(
-            &window,
-            crate::stickers::ContextData {
-                runtime: self.runtime.clone(),
-                client: self.client.borrow().clone(),
-                demo_favorites: self.demo_favorite_stickers.clone(),
-                demo_packs: self.demo_sticker_packs.clone(),
-                send: Box::new(move |sticker, random_id| {
-                    let weak = weak.clone();
-                    let reply = reply.clone();
-                    Box::pin(async move {
-                        let ui = weak.upgrade().context("Аккаунт закрыт")?;
-                        anyhow::ensure!(
-                            ui.conversation() == Some(target),
-                            "Чат изменился. Откройте стикеры в нужном чате заново"
-                        );
-                        anyhow::ensure!(
-                            ui.input.is_sensitive(),
-                            "Сейчас нельзя отправить сообщение в этот чат"
-                        );
-                        anyhow::ensure!(!ui.sending.get(), "Дождитесь текущей отправки");
-                        if let Some(wait) = ui.slow_mode_remaining(target.chat) {
-                            anyhow::bail!("{}", slow_mode_status(wait));
-                        }
-                        let message = if ui.is_demo.get() {
-                            demo::sticker_message(ui.next_demo_message(), sticker)
-                        } else {
-                            let client = ui
-                                .client
-                                .borrow()
-                                .clone()
-                                .context("Нет подключения к Telegram")?;
-                            ui.sending.set(true);
-                            ui.update_send_button();
-                            let reply_to = reply.as_ref().map(|reply| reply.id);
-                            let task = ui.runtime.spawn(async move {
-                                tokio::time::timeout(
-                                    Duration::from_secs(35),
-                                    client.send_sticker(target, sticker.id, reply_to, random_id),
-                                )
-                                .await
-                                .context("Telegram не подтвердил отправку вовремя")?
-                            });
-                            drop(ui);
-                            let result = task
-                                .await
-                                .map_err(anyhow::Error::from)
-                                .and_then(|result| result);
-                            let ui = weak.upgrade().context("Аккаунт закрыт")?;
-                            ui.sending.set(false);
-                            ui.update_send_button();
-                            result.map_err(|error| {
-                                ui.note_slow_mode_error(target.chat, &error)
-                                    .map(anyhow::Error::msg)
-                                    .unwrap_or(error)
-                            })?
-                        };
-                        if let Some(ui) = weak.upgrade() {
-                            ui.complete_sticker_send(target, message, reply);
-                        }
-                        Ok(())
-                    })
-                }),
-            },
-        );
+        let dialog = crate::stickers::open(&window, self.sticker_context(target));
         dialog.connect_closed(glib::clone!(
             #[weak(rename_to = ui)]
             self,
@@ -8261,6 +8313,72 @@ impl Ui {
         self.stickers_dialog.set(Some(&dialog));
     }
 
+    fn sticker_context(self: &Rc<Self>, target: Conversation) -> crate::stickers::ContextData {
+        let reply = self.replies.borrow().get(&target).cloned();
+        let weak = Rc::downgrade(self);
+        crate::stickers::ContextData {
+            runtime: self.runtime.clone(),
+            client: self.client.borrow().clone(),
+            demo_favorites: self.demo_favorite_stickers.clone(),
+            demo_packs: self.demo_sticker_packs.clone(),
+            send: Box::new(move |sticker, random_id| {
+                let weak = weak.clone();
+                let reply = reply.clone();
+                Box::pin(async move {
+                    let ui = weak.upgrade().context("Аккаунт закрыт")?;
+                    anyhow::ensure!(
+                        ui.conversation() == Some(target),
+                        "Чат изменился. Откройте стикеры в нужном чате заново"
+                    );
+                    anyhow::ensure!(
+                        ui.input.is_sensitive(),
+                        "Сейчас нельзя отправить сообщение в этот чат"
+                    );
+                    anyhow::ensure!(!ui.sending.get(), "Дождитесь текущей отправки");
+                    if let Some(wait) = ui.slow_mode_remaining(target.chat) {
+                        anyhow::bail!("{}", slow_mode_status(wait));
+                    }
+                    let message = if ui.is_demo.get() {
+                        demo::sticker_message(ui.next_demo_message(), sticker)
+                    } else {
+                        let client = ui
+                            .client
+                            .borrow()
+                            .clone()
+                            .context("Нет подключения к Telegram")?;
+                        ui.sending.set(true);
+                        ui.update_send_button();
+                        let reply_to = reply.as_ref().map(|reply| reply.id);
+                        let task = ui.runtime.spawn(async move {
+                            tokio::time::timeout(
+                                Duration::from_secs(35),
+                                client.send_sticker(target, sticker.id, reply_to, random_id),
+                            )
+                            .await
+                            .context("Telegram не подтвердил отправку вовремя")?
+                        });
+                        drop(ui);
+                        let result = task
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|result| result);
+                        let ui = weak.upgrade().context("Аккаунт закрыт")?;
+                        ui.sending.set(false);
+                        ui.update_send_button();
+                        result.map_err(|error| {
+                            ui.note_slow_mode_error(target.chat, &error)
+                                .map(anyhow::Error::msg)
+                                .unwrap_or(error)
+                        })?
+                    };
+                    if let Some(ui) = weak.upgrade() {
+                        ui.complete_sticker_send(target, message, reply);
+                    }
+                    Ok(())
+                })
+            }),
+        }
+    }
     fn complete_sticker_send(
         self: &Rc<Self>,
         target: Conversation,
@@ -9091,6 +9209,7 @@ impl Ui {
                 pinned: false,
                 reactions: Vec::new(),
                 edited: false,
+                inline_preview: None,
                 ephemeral: false,
                 album: (uploads.len() > 1).then_some(i64::from(id)),
                 bot_markup: None,
@@ -10741,8 +10860,10 @@ mod tests {
             ui.export_dialog.upgrade().unwrap().force_close();
             drop(profile);
             settle(|| !ui.chat_dialog_open());
-            ui.open_chat_export(1); // Demo group must have no export entry point.
-            assert!(!ui.chat_dialog_open());
+            ui.open_chat_export(1);
+            settle(|| ui.export_dialog.upgrade().is_some());
+            ui.export_dialog.upgrade().unwrap().force_close();
+            settle(|| !ui.chat_dialog_open());
             ui.open_chat_export(5);
             let closing = ui.export_dialog.upgrade().unwrap();
             let closed = Rc::new(Cell::new(false));

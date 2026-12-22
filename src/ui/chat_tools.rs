@@ -319,7 +319,7 @@ pub(super) fn demo_file(file: &LogFile) -> Option<Vec<u8>> {
 }
 // Journal photos and thumbnails use the same bounded decoder on all backends.
 // Only turn the decoded pixels into a GDK object on the main thread.
-fn decode_log_image(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
+pub(super) fn decode_log_image(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(1600);
@@ -329,7 +329,7 @@ fn decode_log_image(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
     Ok(reader.decode()?.into_rgba8())
 }
 
-fn log_texture(image: image::RgbaImage) -> gtk::gdk::MemoryTexture {
+pub(super) fn log_texture(image: image::RgbaImage) -> gtk::gdk::MemoryTexture {
     let (w, h) = image.dimensions();
     gtk::gdk::MemoryTexture::new(
         w as i32,

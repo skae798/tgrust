@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{ChatKind, Message, StickerKind};
+use crate::model::{Message, StickerKind};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -113,15 +113,6 @@ pub(crate) async fn export_demo(
     cancellation: watch::Receiver<bool>,
     progress: watch::Sender<ChatExportProgress>,
 ) -> Result<ChatExportReport> {
-    ensure!(
-        matches!(
-            crate::demo::peer_profile(chat)
-                .context("Чат не найден")?
-                .kind,
-            ChatKind::Contact | ChatKind::User | ChatKind::Bot
-        ),
-        "Экспорт доступен только для личной переписки"
-    );
     history.sort_by_key(|message| std::cmp::Reverse(message.id));
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
     let exported_at = history

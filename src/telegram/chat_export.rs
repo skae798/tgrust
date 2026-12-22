@@ -57,10 +57,7 @@ impl Telegram {
         let prepared = async {
             let peer = self.peer(chat).await?;
             let resolved = self.client.resolve_peer(peer).await?;
-            ensure!(
-                matches!(&resolved, Peer::User(_)),
-                "Экспорт доступен только для личной переписки"
-            );
+
             ensure!(
                 resolved.id() == peer.id,
                 "Telegram вернул другого собеседника"
@@ -79,7 +76,7 @@ impl Telegram {
             }
             let title = match &resolved {
                 Peer::User(user) if user.is_self() => "Избранное".to_owned(),
-                _ => resolved.name().unwrap_or("Личная переписка").to_owned(),
+                _ => resolved.name().unwrap_or("Чат").to_owned(),
             };
             let metadata = Metadata {
                 chat_id: chat,
@@ -109,7 +106,7 @@ impl Telegram {
             .wait(async {
                 tokio::time::timeout(Duration::from_secs(30), prepared)
                     .await
-                    .context("Telegram не подтвердил личный чат вовремя")?
+                    .context("Telegram не подтвердил чат вовремя")?
             })
             .await?;
         chat_export::run(source, metadata, options, destination, cancel, progress).await

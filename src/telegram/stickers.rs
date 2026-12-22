@@ -1,3 +1,4 @@
+mod index;
 mod packs;
 
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ use crate::model::{Sticker, StickerCollection, StickerKind, StickerSource};
 
 #[derive(Default)]
 pub(super) struct StickerCache {
+    index: index::Index,
     animations: std::collections::VecDeque<AnimationEntry>,
     favorites: HashSet<i64>,
     sets: HashMap<i64, enums::InputStickerSet>,
@@ -212,6 +214,9 @@ impl Telegram {
                 else {
                     bail!("Telegram не прислал стикеры набора");
                 };
+                let enums::StickerSet::Set(set) = result.set;
+                ensure!(set.id == id, "Telegram вернул другой набор");
+                self.index_pack(&set, result.packs, &result.documents);
                 result.documents
             }
         };
@@ -219,6 +224,17 @@ impl Telegram {
     }
 
     pub async fn search_stickers(&self, input: &str) -> Result<Vec<Sticker>> {
+        let global = self.global_stickers(input).await;
+        let combined =
+            self.with_installed_stickers(input.trim(), global.as_deref().unwrap_or_default());
+        if combined.is_empty() {
+            global
+        } else {
+            Ok(combined)
+        }
+    }
+
+    pub async fn global_stickers(&self, input: &str) -> Result<Vec<Sticker>> {
         let query = crate::model::sticker_emoji_query(input)?.context("Введите эмодзи")?;
         let enums::messages::Stickers::Stickers(result) = self
             .client
@@ -333,12 +349,12 @@ impl Telegram {
     }
 
     fn cached_sticker(&self, id: i64) -> Result<CachedSticker> {
-        self.stickers
-            .lock()
-            .unwrap()
+        let cache = self.stickers.lock().unwrap();
+        cache
             .documents
             .get(&id)
             .cloned()
+            .or_else(|| cache.index.cached(id))
             .context("Стикер больше недоступен. Откройте набор заново")
     }
 
@@ -355,7 +371,7 @@ impl Telegram {
             }
             Origin::Search(query) => {
                 ensure!(
-                    self.search_stickers(&query)
+                    self.global_stickers(&query)
                         .await?
                         .iter()
                         .any(|sticker| sticker.id == id),
@@ -628,7 +644,7 @@ mod tests {
         assert_eq!(cache.animations.len(), 48);
     }
 
-    fn sample(mime: &str) -> Document {
+    pub(super) fn sample(mime: &str) -> Document {
         document_media(
             types::Document {
                 id: 17,

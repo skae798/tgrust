@@ -54,6 +54,10 @@ impl Attempts {
         }
     }
 
+    pub(super) fn forget_chat(&mut self, chat: i64) {
+        self.0.retain(|target, _| target.chat != chat);
+    }
+
     pub(super) fn forget(&mut self, target: Conversation) {
         self.0.remove(&target);
     }
