@@ -12,6 +12,7 @@ pub fn register(app: &adw::Application, demo: bool) {
         action,
         move |_, window| {
             if action.state().and_then(|value| value.get::<bool>()) == Some(true) {
+                crate::pult_emoji::enable(window);
                 window.add_css_class("tgrust-pult");
             }
         }
@@ -24,9 +25,11 @@ pub fn register(app: &adw::Application, demo: bool) {
             action.set_state(&enabled.to_variant());
             for window in app.windows() {
                 if enabled {
+                    crate::pult_emoji::enable(&window);
                     window.add_css_class("tgrust-pult");
                 } else {
                     window.remove_css_class("tgrust-pult");
+                    window.set_font_map(None::<&gtk::pango::FontMap>);
                 }
             }
             if !cfg!(test)

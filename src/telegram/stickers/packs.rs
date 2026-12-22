@@ -115,6 +115,7 @@ impl Telegram {
             .into_inner()
             .unwrap()
             .context("Не удалось проверить набор")?;
+        self.sticker_reload.notify_one();
         let count = archived.load(Ordering::Relaxed);
         Ok(StickerPackChange {
             collection,

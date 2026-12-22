@@ -166,37 +166,67 @@ impl Ui {
         let epoch = self.emoji.epoch.get();
         let client = self.client.borrow().clone();
         let demo = self.is_demo.get();
+        let (tx, mut updates) = tokio::sync::watch::channel(Vec::new());
         let task = self.runtime.spawn(async move {
             tokio::time::sleep(Duration::from_millis(180)).await;
             if demo {
-                return Ok(crate::stickers::demo_stickers(StickerSource::Recent)
-                    .into_iter()
-                    .filter(|s| s.emoji == query)
-                    .collect::<Vec<_>>());
+                tx.send_replace(
+                    crate::stickers::demo_stickers(StickerSource::Recent)
+                        .into_iter()
+                        .filter(|s| s.emoji == query)
+                        .collect(),
+                );
+                return;
             }
-            let client = client.context("Нет подключения")?;
-            tokio::time::timeout(Duration::from_secs(8), client.search_stickers(&query)).await?
+            let Some(client) = client else { return };
+            let mut changes = client.sticker_index_changes();
+            let remote =
+                tokio::time::timeout(Duration::from_secs(8), client.global_stickers(&query));
+            tokio::pin!(remote);
+            let mut global = None;
+            loop {
+                let results =
+                    client.with_installed_stickers(&query, global.as_deref().unwrap_or_default());
+                let results = results.into_iter().take(36).collect::<Vec<_>>();
+                tx.send_if_modified(|old| {
+                    if *old == results {
+                        return false;
+                    }
+                    *old = results;
+                    true
+                });
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    result = &mut remote, if global.is_none() => {
+                        global = Some(result.ok().and_then(Result::ok).unwrap_or_default());
+                    }
+                    event = changes.changed() => if event.is_err() { break },
+                }
+            }
         });
         self.emoji.request.replace(Some(task.abort_handle()));
-        glib::MainContext::default().spawn_local(glib::clone!(
-            #[weak(rename_to=ui)]
-            self,
-            async move {
-                let Ok(Ok(stickers)) = task.await else { return };
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            while updates.changed().await.is_ok() {
+                let Some(ui) = weak.upgrade() else { break };
                 if ui.emoji.epoch.get() != epoch
                     || ui.conversation() != Some(target)
                     || !ui.input.is_sensitive()
                 {
-                    return;
+                    break;
                 }
-                for sticker in stickers.into_iter().take(12) {
+                let stickers = updates.borrow_and_update().clone();
+                while let Some(tile) = ui.emoji.tiles.first_child() {
+                    ui.emoji.tiles.remove(&tile);
+                }
+                for sticker in stickers {
                     ui.add_suggestion(target, epoch, sticker);
                 }
                 ui.emoji
                     .bar
                     .set_visible(ui.emoji.tiles.first_child().is_some());
             }
-        ));
+        });
     }
 
     fn add_suggestion(self: &Rc<Self>, target: Conversation, epoch: u64, sticker: Sticker) {
@@ -346,6 +376,17 @@ mod tests {
                 .unwrap()
                 .emit_clicked();
             settle(|| ui.messages.borrow().len() > before);
+            let id = *ui.messages.borrow().keys().max().unwrap();
+            settle(|| ui.message_bubble(id).is_some_and(|b| b.width() > 0));
+            let bubble = ui.message_bubble(id).unwrap();
+            let start = Instant::now();
+            settle(|| start.elapsed() > Duration::from_millis(600));
+            super::super::menu_tests::snapshot(&window, "compact-sticker");
+            assert!(
+                (160..=210).contains(&bubble.width()),
+                "width {}",
+                bubble.width()
+            );
             assert_eq!(ui.composer_text(), "До🐱 после");
             assert!(!ui.emoji.bar.get_visible());
             buffer.set_text("");
@@ -362,4 +403,33 @@ mod tests {
             window.close();
         });
     }
+}
+
+#[test]
+#[ignore = "requires an isolated display"]
+fn pult_emoji_palette_uses_bundled_font() {
+    gtk::test_synced(|| {
+        let (window, ui, _) =
+            super::bot_tests::scene_at_width("io.github.skae798.tgrust.PultEmoji", 360);
+        window.application().unwrap().activate_action("pult", None);
+        super::bot_tests::settle(|| window.has_css_class("tgrust-pult"));
+        ui.input.buffer().set_text("Привет! 😀 😍 🐱 🚀 👋 ❤️");
+        ui.emoji.button.popup();
+        let popup = ui.emoji.button.popover().unwrap();
+        super::bot_tests::settle(|| popup.is_mapped() && popup.width() > 0);
+        let start = Instant::now();
+        super::bot_tests::settle(|| start.elapsed() > Duration::from_millis(850));
+        super::menu_tests::snapshot(&popup, "pult-emoji");
+        super::menu_tests::snapshot(&window, "pult-composer");
+        assert!(popup.width() <= window.width());
+        assert!(
+            window
+                .pango_context()
+                .list_families()
+                .iter()
+                .any(|f| f.name() == "Noto Emoji")
+        );
+        popup.popdown();
+        window.close();
+    });
 }

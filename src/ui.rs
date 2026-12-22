@@ -2313,6 +2313,14 @@ impl Ui {
         let Some(client) = self.client.borrow().clone() else {
             return;
         };
+        let packs = client.clone();
+        let mut stop = self.stop.clone();
+        self.runtime.spawn(async move {
+            tokio::select! {
+                _ = stop.changed() => {},
+                _ = packs.maintain_sticker_index() => {}
+            }
+        });
         let identity_client = client.clone();
         self.job(
             async move {
@@ -8229,7 +8237,12 @@ impl Ui {
             .content_fit(gtk::ContentFit::Contain)
             .build();
         picture.update_property(&[gtk::accessible::Property::Label(&sticker.label())]);
-        image.add_named(&picture, Some("image"));
+        // A thumbnail can be 512px wide. Ignore its intrinsic size during
+        // measurement, just as we do for frames in the sticker picker.
+        let slot = gtk::Overlay::new();
+        slot.add_overlay(&picture);
+        image.add_named(&slot, Some("image"));
+        body.set_halign(gtk::Align::Center);
         if sticker.kind == crate::model::StickerKind::Animated
             || matches!(playback, Some(PlayableMedia::Video { .. }))
         {

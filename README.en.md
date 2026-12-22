@@ -27,7 +27,8 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 
 ## In a chat
 
-- The smiley button inserts an emoji at the cursor. Matching stickers appear above the composer. Click a sticker to send it or close the suggestions with **×**. Only the emoji is sent to Telegram for lookup.
+- The smiley button inserts an emoji at the cursor. Matching stickers appear above the composer. Click a sticker to send it or close the suggestions with **×**. Only the emoji is sent to Telegram for lookup. Installed packs appear first, followed by global results. The pack index fills in the background at startup.
+- The Pult theme bundles the outlined [Noto Emoji](data/noto-emoji/OFL.txt) font. Recipients get ordinary Unicode text.
 - **@** and **♥** jump to unread replies, mentions and reactions. The client acknowledges them when the bottom of the message is visible in the active conversation.
 - Choose **Save chat** in **⋮**, **F10** or the chat row menu. The default export includes all available history in HTML and JSON. Media is optional. The archive is unencrypted and omits timed message content.
 - Confirm **Delete chat** to remove a private conversation on your side across devices. For groups and channels you can leave instead. Click a profile avatar to enlarge the photo.

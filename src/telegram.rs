@@ -148,6 +148,8 @@ pub struct Telegram {
     image_downloads: Semaphore,
     stickers: StdMutex<stickers::StickerCache>,
     sticker_settings: Mutex<()>,
+    sticker_reload: tokio::sync::Notify,
+    sticker_index: watch::Sender<()>,
     profile: RwLock<Option<Arc<Peer>>>,
     profile_edit: Mutex<()>,
     contacts_cache: Mutex<Option<ContactSnapshot>>,
@@ -243,6 +245,8 @@ impl Telegram {
                 image_downloads: Semaphore::new(4),
                 stickers: StdMutex::new(stickers::StickerCache::default()),
                 sticker_settings: Mutex::new(()),
+                sticker_reload: Default::default(),
+                sticker_index: watch::channel(()).0,
                 profile: RwLock::new(None),
                 profile_edit: Mutex::new(()),
                 contacts_cache: Mutex::new(None),
@@ -520,6 +524,14 @@ impl Telegram {
                         if let Some(target) = poll_answers::changed_poll(&message.raw) {
                             let _ = self.poll_answer_changes.send(target);
                         }
+                    }
+                    if matches!(
+                        update.raw(),
+                        enums::Update::StickerSets(_)
+                            | enums::Update::NewStickerSet(_)
+                            | enums::Update::StickerSetsOrder(_)
+                    ) {
+                        self.sticker_reload.notify_one();
                     }
                     if let enums::Update::MessagePoll(update) = update.raw() {
                         let update = poll_update(update);

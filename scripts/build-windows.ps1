@@ -159,6 +159,7 @@ try {
         }
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-windows.ps1') -Destination $OutputDirectory
+    Copy-Item -LiteralPath (Join-Path $root 'data/noto-emoji/OFL.txt') -Destination (Join-Path $OutputDirectory 'share/licenses/NotoEmoji-OFL.txt')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $OutputDirectory
     Copy-Item -LiteralPath (Join-Path $root 'docs\windows.md') -Destination (Join-Path $OutputDirectory 'WINDOWS.md')
     @'

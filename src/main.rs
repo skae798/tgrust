@@ -54,6 +54,7 @@ mod profile_edit;
 mod profile_photo;
 mod proxy;
 mod proxy_dialog;
+mod pult_emoji;
 mod qr_login;
 mod read_state;
 mod search;

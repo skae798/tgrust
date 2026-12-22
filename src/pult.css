@@ -311,3 +311,17 @@
 .tgrust-pult #composer-emoji > button {
   color: var(--accent-color);
 }
+
+.tgrust-pult popover.composer-picker .emoji,
+.tgrust-pult popover.composer-picker .emoji label,
+.tgrust-pult .emoji-stickers .title-1,
+.tgrust-pult button.quick-reaction {
+  font-family: "Noto Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji;
+  font-weight: 550;
+  color: var(--accent-color);
+}
+.tgrust-pult .message-body,
+.tgrust-pult .composer-field textview,
+.tgrust-pult .composer-field textview text {
+  font-family: "Segoe UI", "Noto Emoji", "Gadugi", "Segoe UI Emoji", "Noto Color Emoji", "Segoe UI Symbol", "Cambria Math", sans-serif;
+}
