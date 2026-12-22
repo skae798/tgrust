@@ -411,6 +411,7 @@ fn pult_emoji_palette_uses_bundled_font() {
     gtk::test_synced(|| {
         let (window, ui, _) =
             super::bot_tests::scene_at_width("io.github.skae798.tgrust.PultEmoji", 360);
+        let original = window.pango_context().font_map().unwrap();
         window.application().unwrap().activate_action("pult", None);
         super::bot_tests::settle(|| window.has_css_class("tgrust-pult"));
         let draft = "Привет! 😀 ☺️ 🐱 ☀️ 👋 ❤️";
@@ -442,6 +443,7 @@ fn pult_emoji_palette_uses_bundled_font() {
         }
         popup.popdown();
         window.application().unwrap().activate_action("pult", None);
+        assert_eq!(window.pango_context().font_map(), Some(original));
         assert_eq!(ui.composer_text(), draft);
         window.close();
     });

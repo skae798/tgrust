@@ -11,8 +11,18 @@ pub fn register(app: &adw::Application, demo: bool) {
         #[strong]
         action,
         move |_, window| {
+            // GTK can call g_object_ref(NULL) when clearing a custom font map.
+            // Restore this window's actual map instead, including on viewers.
+            if let Some(original) = window.pango_context().font_map() {
+                window.connect_css_classes_notify(move |window| {
+                    if window.has_css_class("tgrust-pult") {
+                        crate::pult_emoji::enable(window);
+                    } else if window.font_map().is_some() {
+                        window.set_font_map(Some(&original));
+                    }
+                });
+            }
             if action.state().and_then(|value| value.get::<bool>()) == Some(true) {
-                crate::pult_emoji::enable(window);
                 window.add_css_class("tgrust-pult");
             }
         }
@@ -25,11 +35,9 @@ pub fn register(app: &adw::Application, demo: bool) {
             action.set_state(&enabled.to_variant());
             for window in app.windows() {
                 if enabled {
-                    crate::pult_emoji::enable(&window);
                     window.add_css_class("tgrust-pult");
                 } else {
                     window.remove_css_class("tgrust-pult");
-                    window.set_font_map(None::<&gtk::pango::FontMap>);
                 }
             }
             if !cfg!(test)
