@@ -656,3 +656,62 @@ fn assert_top_right(parent: &adw::ApplicationWindow, popup: &gtk::Window) {
         info.work
     );
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated display"]
+fn notice_does_not_take_native_or_gtk_focus() {
+    gtk::test_synced(|| {
+        use std::ffi::c_void;
+        unsafe extern "system" {
+            fn GetActiveWindow() -> *mut c_void;
+            fn GetFocus() -> *mut c_void;
+        }
+        let (window, ui, _) = scene_at_width("io.github.skae798.tgrust.FocusNotice", 360);
+        toggle(&window);
+        ui.input.buffer().set_text("Пишу сообщение");
+        ui.input.grab_focus();
+        paint(&window);
+        let owner = crate::alerts::handle(&window);
+        let target = ui.conversation();
+        assert!(!owner.is_null());
+        assert_eq!(unsafe { GetFocus() }, owner);
+        let content = crate::model::NoticeContent {
+            sender: "Демо".into(),
+            avatar: None,
+            preview: "Привет ☺️".into(),
+        };
+        for corner in 0..4 {
+            let (card, open, _, actions) = crate::alerts::banner("Тест", &content, true, true);
+            let activated = Rc::new(Cell::new(false));
+            card.connect_is_active_notify(glib::clone!(
+                #[strong]
+                activated,
+                move |w| {
+                    if w.is_active() {
+                        activated.set(true);
+                    }
+                }
+            ));
+            crate::alerts::show_banner(&card, &window, corner);
+            settle(|| card.is_mapped() && card.width() > 0);
+            paint(&window);
+            paint(&window);
+            assert!(!activated.get());
+            assert_eq!(unsafe { GetActiveWindow() }, owner);
+            assert_eq!(unsafe { GetFocus() }, owner);
+            assert!(ui.input.has_focus());
+            assert!(gtk::prelude::GtkWindowExt::focus(&card).is_none());
+            assert!(!open.grab_focus());
+            assert!(actions.reply.is_sensitive());
+            assert_eq!(ui.conversation(), target);
+            assert_eq!(ui.composer_text(), "Пишу сообщение");
+            assert_eq!(
+                card.pango_context().font_map(),
+                window.pango_context().font_map()
+            );
+            card.destroy();
+        }
+        window.close();
+    });
+}

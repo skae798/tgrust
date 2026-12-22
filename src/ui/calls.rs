@@ -549,7 +549,7 @@ impl Ui {
             .default_width(336)
             .build();
         if parent.has_css_class("tgrust-pult") {
-            popup.add_css_class("tgrust-pult")
+            crate::appearance::apply_pult(&popup)
         }
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 10);
         panel.add_css_class("alert-banner");
