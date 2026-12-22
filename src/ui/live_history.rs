@@ -444,6 +444,7 @@ impl Ui {
         let Some(batch) = self.received_since(chat, self.received_cursor.get()) else {
             self.received_cursor.set(self.received_stamp(chat).cursor);
             self.history_cache.replace(HistoryCache::default());
+            self.text_rows.take();
             self.reset_received_history(chat);
             self.refresh_pins();
             if self.selection.get().is_some() {

@@ -27,6 +27,10 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 
 ## In a chat
 
+- Choose **Save chat** in **⋮**, **F10** or the chat row menu. The default export includes all available history in HTML and JSON. Media is optional. The archive is unencrypted and omits timed message content.
+- Confirm **Delete chat** to remove a private conversation on your side across devices. For groups and channels you can leave instead. Click a profile avatar to enlarge the photo.
+- Switching chats and topics restores history from memory. The client checks with Telegram after missed updates. View-once photos and videos show only the embedded thumbnail when Telegram provides one and no spoiler hides it.
+
 - At the end of a focused chat, the client checks for delayed messages every three seconds. This check pauses in the background and while reading older history. When the chat list is visible in the active window, the client also checks recent dialogs to update previews and unread counts without opening a chat.
 - Use **@** to jump to unread replies and mentions or **♥** for new reactions. Viewing the corresponding message in the active chat marks them as read. Click a reaction to add or remove yours. Right-click it to see who reacted when Telegram allows it.
 - Click a hashtag to search the chat, code to copy it, or a bot command to insert it into the composer.

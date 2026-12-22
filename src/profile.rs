@@ -26,6 +26,7 @@ pub struct ProfileContext {
     pub runtime: Handle,
     pub load: Box<dyn Fn() -> ProfileFuture>,
     pub avatar: AvatarLoader,
+    pub view_avatar: Box<dyn Fn(Avatar)>,
     pub set_blocked: BlockAction,
     pub edit: Box<dyn Fn()>,
     pub export: Box<dyn Fn()>,
@@ -206,8 +207,21 @@ impl ProfileDialog {
         avatar.set_halign(gtk::Align::Center);
         if let Some(photo) = profile.avatar {
             (self.context.avatar)(&avatar, photo);
+            let button = gtk::Button::builder()
+                .child(&avatar)
+                .halign(gtk::Align::Center)
+                .tooltip_text("Посмотреть фото профиля")
+                .css_classes(["flat", "circular"])
+                .build();
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to=state)]
+                self,
+                move |_| (state.context.view_avatar)(photo)
+            ));
+            identity.append(&button);
+        } else {
+            identity.append(&avatar);
         }
-        identity.append(&avatar);
         let title = text(&profile.title);
         title.add_css_class("title-2");
         title.set_justify(gtk::Justification::Center);

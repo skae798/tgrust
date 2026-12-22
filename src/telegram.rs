@@ -981,6 +981,32 @@ impl Telegram {
         Ok((changed, unknown))
     }
 
+    pub async fn remove_dialog(&self, id: i64, through: i32) -> Result<()> {
+        let peer = self.peer(id).await?;
+        ensure!(peer.id.bot_api_dialog_id() == Some(id), "Чат изменился");
+        if peer.id.kind() != PeerKind::User {
+            self.client.delete_dialog(peer).await?;
+            return Ok(());
+        }
+        ensure!(through > 0, "Нет доступных сообщений для удаления");
+        loop {
+            let enums::messages::AffectedHistory::History(result) = self
+                .client
+                .invoke(&grammers_client::tl::functions::messages::DeleteHistory {
+                    peer: peer.into(),
+                    just_clear: false,
+                    revoke: false,
+                    max_id: through,
+                    min_date: None,
+                    max_date: None,
+                })
+                .await?;
+            if result.offset <= 0 {
+                return Ok(());
+            }
+        }
+    }
+
     async fn peer(&self, id: i64) -> Result<PeerRef> {
         self.peers
             .read()
@@ -3385,52 +3411,59 @@ impl Telegram {
     async fn fetch_chat_image(&self, image: ChatImage) -> Result<Vec<u8>> {
         match image {
             ChatImage::Sticker(id) => self.sticker_image(id).await,
-            ChatImage::Avatar(avatar) => {
-                let id = PeerId::from_bot_api_dialog_id(avatar.peer).context("Чат не найден")?;
-                let cached = self.peers.read().await.get(&avatar.peer).copied();
-                let peer = if Some(id) == self.self_id().await? {
-                    PeerRef {
-                        id: PeerId::self_user(),
-                        auth: Default::default(),
-                    }
-                } else if let Some(peer) = cached {
-                    peer
-                } else {
-                    let peer = self.session.peer(id).await?.context("Чат не найден")?;
-                    PeerRef {
-                        id,
-                        auth: peer.auth().context("Фото профиля недоступно")?,
-                    }
-                };
-                let location = types::InputPeerPhotoFileLocation {
-                    big: false,
-                    peer: peer.into(),
-                    photo_id: avatar.photo,
-                };
-                self.load_image(&PeerPhoto {
-                    location,
-                    dc: avatar.dc,
-                })
-                .await
-            }
+            ChatImage::Avatar(avatar) => self.avatar_bytes(avatar, false).await,
             ChatImage::Attachment {
                 chat,
                 message,
                 media,
-            } => {
-                let peer = self.peer(chat).await?;
-                let message = self
-                    .message_by_id(peer, message)
-                    .await?
-                    .context("Сообщение больше недоступно")?;
-                let (attachment, _) = attachment(&message).context("Вложение больше недоступно")?;
-                ensure!(
-                    attachment_id(&attachment) == Some(media),
-                    "Вложение в сообщении изменилось"
-                );
-                self.media_thumbnail(attachment).await
-            }
+            } => self.attachment_image(chat, message, media).await,
         }
+    }
+    pub async fn avatar_bytes(&self, avatar: Avatar, big: bool) -> Result<Vec<u8>> {
+        let id = PeerId::from_bot_api_dialog_id(avatar.peer).context("Чат не найден")?;
+        let cached = self.peers.read().await.get(&avatar.peer).copied();
+        let peer = if Some(id) == self.self_id().await? {
+            PeerRef {
+                id: PeerId::self_user(),
+                auth: Default::default(),
+            }
+        } else if let Some(peer) = cached {
+            peer
+        } else {
+            let peer = self.session.peer(id).await?.context("Чат не найден")?;
+            PeerRef {
+                id,
+                auth: peer.auth().context("Фото профиля недоступно")?,
+            }
+        };
+        let location = types::InputPeerPhotoFileLocation {
+            big,
+            peer: peer.into(),
+            photo_id: avatar.photo,
+        };
+        self.load_image(&PeerPhoto {
+            location,
+            dc: avatar.dc,
+        })
+        .await
+    }
+    async fn attachment_image(
+        &self,
+        chat: i64,
+        message: i32,
+        media: AttachmentThumbnail,
+    ) -> Result<Vec<u8>> {
+        let peer = self.peer(chat).await?;
+        let message = self
+            .message_by_id(peer, message)
+            .await?
+            .context("Сообщение больше недоступно")?;
+        let (attachment, _) = attachment(&message).context("Вложение больше недоступно")?;
+        ensure!(
+            attachment_id(&attachment) == Some(media),
+            "Вложение в сообщении изменилось"
+        );
+        self.media_thumbnail(attachment).await
     }
     async fn media_thumbnail(&self, attachment: Media) -> Result<Vec<u8>> {
         let (sizes, dc) = match attachment {
@@ -4384,6 +4417,29 @@ fn folder_view(folder: enums::DialogFilter, self_id: Option<PeerId>) -> Option<C
     Some(result)
 }
 
+// Only the small, inline Telegram thumbnail. No file request, decoding of
+// the original, read receipt or persistent thumbnail cache.
+fn timed_preview(media: Option<Media>) -> Option<Arc<[u8]>> {
+    let sizes = match media? {
+        Media::Photo(p) if p.raw.ttl_seconds.is_some() && !p.is_spoiler() => p.thumbs(),
+        Media::Document(d) if d.raw.ttl_seconds.is_some() && !d.is_spoiler() => d.thumbs(),
+        _ => return None,
+    };
+    sizes.into_iter().find_map(|size| {
+        match &size {
+            PhotoSize::Stripped(s) if s.bytes.len() <= 8192 => {}
+            PhotoSize::Cached(s)
+                if (1..=160).contains(&s.width)
+                    && (1..=160).contains(&s.height)
+                    && s.bytes.len() <= 32768 => {}
+            _ => return None,
+        }
+        size.to_data()
+            .filter(|bytes| !bytes.is_empty())
+            .map(Arc::from)
+    })
+}
+
 fn pick_thumbnail(sizes: Vec<PhotoSize>) -> Option<PhotoSize> {
     sizes
         .into_iter()
@@ -4581,6 +4637,11 @@ fn message_view(
         album: message.grouped_id(),
         bot_markup: bot_controls::message_markup(message),
         edited: message.edit_date().is_some() && !message.edit_hide(),
+        inline_preview: if attachment.is_none() {
+            timed_preview(message.media())
+        } else {
+            None
+        },
         ephemeral: matches!(&message.raw, enums::Message::Message(raw) if raw.ttl_period.is_some())
             || match message.media() {
                 Some(Media::Photo(photo)) => photo.raw.ttl_seconds.is_some(),
@@ -7101,6 +7162,29 @@ mod tests {
         assert!(matches!(media, Media::Photo(_)));
         assert_eq!(attachment_spoiler(&media), None);
         assert!(visible_thumbnail(&media).is_some());
+        let mut once = photo.clone();
+        once.ttl_seconds = Some(i32::MAX);
+        let Some(enums::Photo::Photo(original)) = &mut once.photo else {
+            unreachable!()
+        };
+        original.sizes.push(
+            types::PhotoCachedSize {
+                r#type: "s".into(),
+                w: 32,
+                h: 24,
+                bytes: vec![1, 2, 3],
+            }
+            .into(),
+        );
+        let embedded = |photo: types::MessageMediaPhoto| {
+            timed_preview(save_attachment_from_raw(&photo.into(), 20).map(|(m, _)| m))
+        };
+        assert_eq!(embedded(once.clone()).as_deref(), Some(&[1, 2, 3][..]));
+        once.spoiler = true;
+        assert!(embedded(once.clone()).is_none());
+        once.spoiler = false;
+        once.ttl_seconds = None;
+        assert!(embedded(once).is_none());
         photo.spoiler = true;
         poll.attached_media = Some(photo.clone().into());
         let (hidden, _) = attachment_from_raw(&poll.clone().into(), 20).unwrap();

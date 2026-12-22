@@ -22,6 +22,7 @@ pub struct ProfileContext {
     pub save: Box<dyn Fn(OwnProfile, ProfileEdit) -> Request<ProfileEditResult>>,
     pub set_photo: PhotoRequest,
     pub load_avatar: AvatarLoader,
+    pub view_avatar: Box<dyn Fn(crate::model::Avatar)>,
     pub changed: Box<dyn Fn(&OwnProfile)>,
 }
 
@@ -241,13 +242,25 @@ impl Editor {
         }
     }
 
-    fn show(&self, mut snapshot: OwnProfile, section: Option<Section>) {
+    fn show(self: &Rc<Self>, mut snapshot: OwnProfile, section: Option<Section>) {
         let name = snapshot.details.display_name();
         let avatar = adw::Avatar::new(64, Some(&name), true);
         if let Some(photo) = snapshot.avatar {
             (self.context.load_avatar)(&avatar, photo);
+            let button = gtk::Button::builder()
+                .child(&avatar)
+                .tooltip_text("Посмотреть фото профиля")
+                .css_classes(["flat", "circular"])
+                .build();
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to=state)]
+                self,
+                move |_| (state.context.view_avatar)(photo)
+            ));
+            self.avatar.set_child(Some(&button));
+        } else {
+            self.avatar.set_child(Some(&avatar));
         }
-        self.avatar.set_child(Some(&avatar));
         let baseline = self.current.borrow();
         if matches!(section, None | Some(Section::Details))
             || baseline

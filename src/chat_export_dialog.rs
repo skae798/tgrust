@@ -87,10 +87,12 @@ fn build(
             "Вся доступная история",
         ]))
         .build();
+    scope.set_selected(2);
     group.add(&scope);
     let days = adw::SpinRow::with_range(1.0, 36_500.0, 1.0);
     days.set_title("Число суток");
     days.set_value(30.0);
+    days.set_visible(false);
     group.add(&days);
     let messages = adw::SpinRow::with_range(1.0, 1_000_000_000.0, 100.0);
     messages.set_title("Число сообщений");

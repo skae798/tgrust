@@ -2457,6 +2457,8 @@ pub struct Message {
     pub pinned: bool,
     pub reactions: Vec<Reaction>,
     pub edited: bool,
+    /// Tiny preview already embedded in the message. Never sent to the image cache.
+    pub inline_preview: Option<std::sync::Arc<[u8]>>,
     pub ephemeral: bool,
     pub album: Option<i64>,
     pub bot_markup: Option<BotMarkup>,
@@ -3367,6 +3369,7 @@ pub struct CachedHistory {
     pub revision: HistoryRevision,
     pub refreshed: Instant,
     used: Instant,
+    trimmed_timer: bool,
 }
 
 impl HistoryCache {
@@ -3429,8 +3432,13 @@ impl HistoryCache {
         now: Instant,
     ) {
         self.expire(now);
-        // Keep a contiguous range. A page with a timer stays in the open chat only.
-        let uncached = messages.len().saturating_sub(CACHED_MESSAGES);
+        let chat = chat.into();
+        self.remove_conversation(chat);
+        // Retain only the contiguous tail after the last expiring item.
+        // Fetch earlier rows normally when scrolling back across this boundary.
+        let after_timer = messages.values().rev().position(|m| m.ephemeral);
+        let keep = after_timer.unwrap_or(CACHED_MESSAGES).min(CACHED_MESSAGES);
+        let uncached = messages.len().saturating_sub(keep);
         let mut boundary_album = None;
         for _ in 0..uncached {
             boundary_album = messages.pop_first().and_then(|(_, message)| message.album);
@@ -3443,7 +3451,7 @@ impl HistoryCache {
                 messages.pop_first();
             }
         }
-        if messages.values().any(|message| message.ephemeral) {
+        if after_timer.is_some() && messages.is_empty() {
             return;
         }
         if self.chats.len() == CACHED_CHATS
@@ -3452,7 +3460,7 @@ impl HistoryCache {
             self.chats.remove(&oldest);
         }
         self.chats.insert(
-            chat.into(),
+            chat,
             CachedHistory {
                 view: HistoryView::default(),
                 messages,
@@ -3460,12 +3468,19 @@ impl HistoryCache {
                 revision,
                 refreshed,
                 used: now,
+                trimmed_timer: after_timer.is_some(),
             },
         );
     }
 
     pub fn set_view(&mut self, target: Conversation, view: HistoryView) {
         if let Some(cached) = self.chats.get_mut(&target) {
+            if matches!(view.position,HistoryScroll::Message{id,..} if !cached.messages.contains_key(&id))
+                || cached.trimmed_timer && view.unread_boundary.is_some()
+            {
+                self.chats.remove(&target);
+                return;
+            }
             cached.view = view;
         }
     }
@@ -4346,6 +4361,7 @@ mod tests {
                 pinned: false,
                 reactions: Vec::new(),
                 edited: false,
+                inline_preview: None,
                 ephemeral: false,
                 album: None,
                 bot_markup: None,
@@ -4773,6 +4789,20 @@ mod tests {
         assert!(cache.restore(1, now).is_some());
         let mut timed = history(&[1, 2, 3]);
         timed.get_mut(&2).unwrap().ephemeral = true;
+        cache.store(1, timed.clone(), false, revision, now, now);
+        let tail = cache.restore(1, now).unwrap();
+        assert!(tail.has_older);
+        assert_eq!(tail.messages.keys().copied().collect::<Vec<_>>(), [3]);
+        cache.store(1, timed.clone(), false, revision, now, now);
+        cache.set_view(
+            1.into(),
+            HistoryView {
+                position: HistoryScroll::Message { id: 1, offset: 0.0 },
+                ..Default::default()
+            },
+        );
+        assert!(cache.restore(1, now).is_none());
+        timed.get_mut(&3).unwrap().ephemeral = true;
         cache.store(1, timed, false, revision, now, now);
         assert!(cache.restore(1, now).is_none());
     }

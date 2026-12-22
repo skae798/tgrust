@@ -9,6 +9,7 @@ mod bot_password;
 #[cfg(test)]
 mod bot_tests;
 mod calls;
+mod chat_access;
 mod chat_tools;
 #[cfg(test)]
 mod collage_tests;
@@ -38,6 +39,7 @@ mod reaction_menu;
 mod reaction_people;
 mod send_attempts;
 mod sender_moderation;
+mod text_rows;
 mod update_delivery;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -288,6 +290,7 @@ struct Ui {
     badge_refresh: Cell<bool>,
     dialog_check: Cell<Option<Instant>>,
     missing_dialog: Cell<Option<(i64, i32)>>,
+    deleting_chat: Cell<Option<i64>>,
     chat_refresh: Cell<bool>,
     chat_refresh_pending: Cell<bool>,
     moving_chats: RefCell<HashSet<i64>>,
@@ -319,6 +322,7 @@ struct Ui {
     poll_media_revealed: RefCell<VecDeque<crate::model::PollMediaRequest>>,
     #[cfg(test)]
     poll_save_hook: RefCell<Option<poll_attachments::SaveHook>>,
+    text_rows: RefCell<text_rows::TextRows>,
     history_cache: RefCell<HistoryCache>,
     history_revision: Cell<HistoryRevision>,
     history_refreshed: Cell<Option<Instant>>,
@@ -521,6 +525,16 @@ fn build_window_sized(
     menu_body.append(&create_chat);
     menu_body.append(&contacts_button);
     menu_body.append(&refresh);
+    let active_chat = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    active_chat.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let active_title = gtk::Label::builder()
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(24)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    active_chat.append(&active_title);
+    menu_body.append(&active_chat);
     menu_body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let settings = gtk::Box::new(gtk::Orientation::Vertical, 2);
     settings.append(&devices_button);
@@ -728,6 +742,8 @@ fn build_window_sized(
         .build();
     let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let popover = crate::action_menu::popover(&items);
+    let shortcuts = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    items.append(&shortcuts);
     compact.set_popover(Some(&popover));
     for source in [&call_bar.dial, &search_in_chat, &mute_chat, &archive_chat] {
         let item = gtk::Button::new();
@@ -765,12 +781,18 @@ fn build_window_sized(
                 }
             }
         ));
-        items.append(&item);
+        shortcuts.append(&item);
     }
-    split
-        .bind_property("collapsed", &compact, "visible")
+    // The overflow menu also carries actions that have no toolbar shortcut.
+    search_in_chat
+        .bind_property("visible", &compact, "visible")
         .sync_create()
         .build();
+    split
+        .bind_property("collapsed", &shortcuts, "visible")
+        .sync_create()
+        .build();
+
     split
         .bind_property("collapsed", &header_actions, "visible")
         .invert_boolean()
@@ -1160,6 +1182,7 @@ fn build_window_sized(
         badge_refresh: Cell::new(false),
         dialog_check: Cell::new(Some(Instant::now())),
         missing_dialog: Cell::new(None),
+        deleting_chat: Cell::new(None),
         chat_refresh: Cell::new(false),
         chat_refresh_pending: Cell::new(false),
         moving_chats: RefCell::new(HashSet::new()),
@@ -1191,6 +1214,7 @@ fn build_window_sized(
         poll_media_revealed: RefCell::new(VecDeque::new()),
         #[cfg(test)]
         poll_save_hook: RefCell::new(None),
+        text_rows: RefCell::default(),
         history_cache: RefCell::new(HistoryCache::default()),
         history_revision: Cell::new(HistoryRevision::default()),
         history_refreshed: Cell::new(None),
@@ -1435,6 +1459,19 @@ fn build_window_sized(
         #[weak]
         ui,
         move |_| ui.open_message_search(true)
+    ));
+    ui.append_chat_actions(&items, &popover, None);
+    ui.append_chat_actions(&active_chat, &menu_popup, None);
+    menu_popup.connect_show(glib::clone!(
+        #[weak]
+        ui,
+        move |_| {
+            let chat = ui.selection.get().and_then(|id| ui.chat_view(id));
+            active_chat.set_visible(chat.is_some());
+            if let Some(chat) = chat {
+                active_title.set_text(&chat.title)
+            }
+        }
     ));
     ui.profile_button.connect_clicked(glib::clone!(
         #[weak]
@@ -3058,6 +3095,7 @@ impl Ui {
             }
         ));
         menu.append(&profile);
+        self.append_chat_actions(&menu, &self.chat_menu, Some(id));
         menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let folder = folder.map(|folder| folder.id);
         let pin = crate::action_menu::button(
@@ -3989,6 +4027,11 @@ impl Ui {
         let dialog = crate::own_profile::open(
             &window,
             crate::own_profile::ProfileContext {
+                view_avatar: Box::new(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |photo| ui.view_avatar(photo)
+                )),
                 runtime: self.runtime.clone(),
                 load: Box::new(move || {
                     let local = demo.then(|| load_demo.borrow().clone());
@@ -4138,14 +4181,7 @@ impl Ui {
                     .clone()
                     .filter(|chat| chat.id == id)
             });
-        let Some(chat) = chat.filter(|chat| {
-            matches!(
-                chat.kind,
-                crate::model::ChatKind::Contact
-                    | crate::model::ChatKind::User
-                    | crate::model::ChatKind::Bot
-            )
-        }) else {
+        let Some(chat) = chat else {
             return;
         };
         let demo = self.is_demo.get();
@@ -4228,6 +4264,11 @@ impl Ui {
         let dialog = crate::profile::open(
             &window,
             crate::profile::ProfileContext {
+                view_avatar: Box::new(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |photo| ui.view_avatar(photo)
+                )),
                 add_contact: Box::new(glib::clone!(
                     #[weak(rename_to=ui)]
                     self,
@@ -5317,11 +5358,7 @@ impl Ui {
             client.begin_read_change(id);
         }
 
-        let revision = client
-            .as_ref()
-            .map_or_else(HistoryRevision::default, |client| {
-                client.history_revision(id)
-            });
+        let revision = self.received_stamp(id).revision;
         let now = Instant::now();
         if !overview
             && previous == Some(target)
@@ -5402,6 +5439,11 @@ impl Ui {
                 }
                 let mut messages = self.messages.take();
                 view.limit_newer(&mut messages);
+                if !self.received_render_pending.get() && !self.received_gap.get() {
+                    self.text_rows
+                        .borrow_mut()
+                        .remember(previous, &self.history, &messages);
+                }
                 self.history_cache.borrow_mut().store(
                     previous,
                     messages,
@@ -5536,8 +5578,6 @@ impl Ui {
             None
         };
         if let Some(cached) = cached {
-            let fresh = !cached.view.needs_reconcile
-                && cached.revision.is_fresh(cached.refreshed, revision, now);
             self.history_revision.set(cached.revision);
             self.history_refreshed
                 .set((!cached.view.needs_reconcile).then_some(cached.refreshed));
@@ -5559,14 +5599,25 @@ impl Ui {
                     self.reset_received_history(id);
                 }
             }
-            self.render_history(false);
+            let rows = self.text_rows.borrow_mut().take(target);
+            self.render_rows(false, None, rows);
             if replay_boundary.is_none() {
                 self.navigate_history(cached.view.position, false);
             }
             if self.is_demo.get() && chat.forum {
                 self.render_chats();
             }
-            if fresh && self.history_refreshed.get().is_some() {
+            // A complete replay can bring a cached page up to date without another RPC.
+            if !self.received_gap.get()
+                && self.history_refreshed.get().is_some_and(|when| {
+                    self.history_metadata_revision
+                        .get()
+                        .is_fresh(when, revision, now)
+                })
+                && (self.has_newer.get()
+                    || target.topic.is_some()
+                    || chat.last_message_id <= self.last_loaded_id())
+            {
                 if visible {
                     self.schedule_visible_read();
                 }
@@ -6327,6 +6378,15 @@ impl Ui {
         bottom: bool,
         prior: Option<&BTreeMap<i32, Message>>,
     ) {
+        self.render_rows(bottom, prior, Default::default());
+    }
+
+    fn render_rows(
+        self: &Rc<Self>,
+        bottom: bool,
+        prior: Option<&BTreeMap<i32, Message>>,
+        mut cached: text_rows::Rows,
+    ) {
         self.retain_bot_requests();
         self.sync_bot_reply_from_messages();
         if bottom && self.has_newer.get() && self.loaded.get() {
@@ -6525,6 +6585,15 @@ impl Ui {
                         && messages.contains_key(&reply)
                 })
             });
+            if let Some((model, row)) = cached.remove(&message.id)
+                && model == *message
+                && !selected
+                && row.parent().is_none()
+                && row.has_css_class("continuation") == continuation
+            {
+                place(&row);
+                continue;
+            }
             if let Some(row) = retained.remove(&message.id) {
                 // A reply renders its source too. Rebuild albums as a unit,
                 // since a removed member may no longer occur in this group.
@@ -7097,9 +7166,27 @@ impl Ui {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             let icon = gtk::Image::from_icon_name("mail-attachment-symbolic");
             icon.set_pixel_size(28);
-            if !message.ephemeral
-                && let Some(thumbnail) = message.thumbnail
-            {
+            if message.ephemeral {
+                icon.set_icon_name(Some("alarm-symbolic"));
+                if let Some(bytes) = message.inline_preview.clone() {
+                    icon.set_pixel_size(64);
+                    let weak = icon.downgrade();
+                    self.job(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                chat_tools::decode_log_image(&bytes)
+                            })
+                            .await?
+                        },
+                        move |_, result| {
+                            if let (Some(icon), Ok(image)) = (weak.upgrade(), result) {
+                                icon.set_paintable(Some(&chat_tools::log_texture(image)));
+                                icon.set_tooltip_text(Some("Миниатюра одноразового вложения"));
+                            }
+                        },
+                    );
+                }
+            } else if let Some(thumbnail) = message.thumbnail {
                 self.load_chat_image(
                     ChatImage::attachment(chat, id, thumbnail),
                     glib::clone!(
@@ -9091,6 +9178,7 @@ impl Ui {
                 pinned: false,
                 reactions: Vec::new(),
                 edited: false,
+                inline_preview: None,
                 ephemeral: false,
                 album: (uploads.len() > 1).then_some(i64::from(id)),
                 bot_markup: None,
@@ -10741,8 +10829,10 @@ mod tests {
             ui.export_dialog.upgrade().unwrap().force_close();
             drop(profile);
             settle(|| !ui.chat_dialog_open());
-            ui.open_chat_export(1); // Demo group must have no export entry point.
-            assert!(!ui.chat_dialog_open());
+            ui.open_chat_export(1);
+            settle(|| ui.export_dialog.upgrade().is_some());
+            ui.export_dialog.upgrade().unwrap().force_close();
+            settle(|| !ui.chat_dialog_open());
             ui.open_chat_export(5);
             let closing = ui.export_dialog.upgrade().unwrap();
             let closed = Rc::new(Cell::new(false));

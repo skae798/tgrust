@@ -20,7 +20,7 @@ pub struct ChatExportOptions {
 impl Default for ChatExportOptions {
     fn default() -> Self {
         Self {
-            scope: ChatExportScope::LastDays { days: 30 },
+            scope: ChatExportScope::All,
             include_media: false,
         }
     }
