@@ -13,7 +13,7 @@ use std::{
 unsafe extern "C" {
     fn gdk_win32_surface_get_handle(surface: *mut gtk::gdk::ffi::GdkSurface) -> *mut c_void;
     fn tgrust_badge(hwnd: *mut c_void, count: u32, amber: i32);
-    fn tgrust_place_banner(hwnd: *mut c_void, parent: *mut c_void, corner: u32);
+    fn tgrust_place_banner(hwnd: *mut c_void, parent: *mut c_void, corner: u32, first_show: i32);
     fn tgrust_can_notify() -> i32;
     fn tgrust_chime(wave: *const u8) -> i32;
 }
@@ -418,9 +418,12 @@ impl Alerts {
     }
 }
 
-fn show_banner(popup: &gtk::Window, parent: &adw::ApplicationWindow, corner: u32) {
+pub(crate) fn show_banner(popup: &gtk::Window, parent: &adw::ApplicationWindow, corner: u32) {
+    // No implicit default button or keyboard focus, including on child
+    // buttons. Explicit mouse actions can still open the quick reply editor.
+    popup.set_can_focus(false);
     gtk::prelude::WidgetExt::realize(popup);
-    unsafe { tgrust_place_banner(handle(popup), handle(parent), corner) }
+    unsafe { tgrust_place_banner(handle(popup), handle(parent), corner, 1) }
     popup.set_visible(true);
     // The first tick precedes GTK allocation. Position again with the
     // measured window size, including wrapping and the monitor scale.
@@ -431,7 +434,7 @@ fn show_banner(popup: &gtk::Window, parent: &adw::ApplicationWindow, corner: u32
         #[upgrade_or]
         glib::ControlFlow::Break,
         move |w, _| {
-            unsafe { tgrust_place_banner(handle(w), handle(&parent), corner) }
+            unsafe { tgrust_place_banner(handle(w), handle(&parent), corner, 0) }
             if first.replace(false) {
                 glib::ControlFlow::Continue
             } else {
@@ -455,7 +458,7 @@ pub(super) fn banner(
         .title("tgrust")
         .build();
     if pult {
-        popup.add_css_class("tgrust-pult")
+        crate::appearance::apply_pult(&popup)
     }
     let row = gtk::Box::new(Orientation::Horizontal, 4);
     let panel = gtk::Box::new(Orientation::Vertical, 6);

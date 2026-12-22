@@ -98,8 +98,21 @@ int tgrust_can_notify(void) {
     return SUCCEEDED(SHQueryUserNotificationState(&state)) && state==QUNS_ACCEPTS_NOTIFICATIONS;
 }
 
-void tgrust_place_banner(HWND hwnd,HWND parent,UINT corner) {
+// GDK can use SW_SHOWNORMAL for a top-level window even with
+// WS_EX_NOACTIVATE. Keep the banner passive during mapping and clicks.
+static LRESULT CALLBACK banner_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                    UINT_PTR id, DWORD_PTR data) {
+    (void)data;
+    if (msg == WM_MOUSEACTIVATE)
+        return MA_NOACTIVATE;
+    if (msg == WM_NCDESTROY)
+        RemoveWindowSubclass(hwnd, banner_proc, id);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+void tgrust_place_banner(HWND hwnd,HWND parent,UINT corner, int first_show) {
     if(!hwnd) return;
+    if (first_show) SetWindowSubclass(hwnd, banner_proc, 2, 0);
     MONITORINFO monitor={0};
     monitor.cbSize=sizeof(monitor);
     if(!GetMonitorInfoW(MonitorFromWindow(parent,MONITOR_DEFAULTTOPRIMARY),&monitor)) return;
@@ -114,7 +127,10 @@ void tgrust_place_banner(HWND hwnd,HWND parent,UINT corner) {
         int padX=min(16,dx/2), padY=min(16,dy/2);
         int x=work.left+((corner&1) ? dx-padX : padX);
         int y=work.top+((corner&2) ? dy-padY : padY);
-        SetWindowPos(hwnd,HWND_TOPMOST,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+        // Show without activation before GDK chooses the first-show path.
+        // Later layout ticks must never resurrect a dismissed notification.
+        SetWindowPos(hwnd,HWND_TOPMOST,x,y,0,0,
+                     SWP_NOSIZE|SWP_NOACTIVATE|(first_show ? SWP_SHOWWINDOW : 0));
     }
 }
 

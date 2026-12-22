@@ -1,6 +1,13 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+// Transient banners and quick replies are not GtkApplication windows and
+// therefore do not receive the application window-added signal.
+pub(crate) fn apply_pult(window: &impl IsA<gtk::Window>) {
+    crate::pult_emoji::enable(window.as_ref());
+    window.as_ref().add_css_class("tgrust-pult");
+}
+
 pub fn register(app: &adw::Application, demo: bool) {
     let directory = glib::user_config_dir().join("tgrust");
     let enabled = !cfg!(test) && crate::storage::load_pult(&directory, demo);

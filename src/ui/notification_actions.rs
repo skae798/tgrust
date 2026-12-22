@@ -92,7 +92,7 @@ impl Ui {
             .title("Быстрый ответ")
             .build();
         if parent.has_css_class("tgrust-pult") {
-            dialog.add_css_class("tgrust-pult")
+            crate::appearance::apply_pult(&dialog)
         }
         crate::windows_session::frame(&dialog);
         dialog.add_css_class("quick-reply");

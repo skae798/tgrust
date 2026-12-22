@@ -28,7 +28,7 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 ## In a chat
 
 - The smiley button inserts an emoji at the cursor. Matching stickers appear above the composer. Click a sticker to send it or close the suggestions with **×**. Only the emoji is sent to Telegram for lookup. Installed packs appear first, followed by global results. The pack index fills in the background at startup.
-- The Pult theme bundles the outlined [Noto Emoji](data/noto-emoji/OFL.txt) font. Recipients get ordinary Unicode text.
+- The Pult theme bundles the outlined [Noto Emoji](data/noto-emoji/OFL.txt) font and 14 matching Pult Symbols for Unicode 16 and 17. Recipients get ordinary Unicode text.
 - **@** and **♥** jump to unread replies, mentions and reactions. The client acknowledges them when the bottom of the message is visible in the active conversation.
 - Choose **Save chat** in **⋮**, **F10** or the chat row menu. The default export includes all available history in HTML and JSON. Media is optional. The archive is unencrypted and omits timed message content.
 - Confirm **Delete chat** to remove a private conversation on your side across devices. For groups and channels you can leave instead. Click a profile avatar to enlarge the photo.
@@ -47,7 +47,7 @@ tgrust follows your system theme by default. From the chat list, choose **F10 �
 - **F10 → Profile music** opens your Telegram account playlist. Use an audio message’s context menu to add a single track or the entire album in message order. In the playlist, move them with the arrows or remove them. Other people may see the songs according to your Telegram privacy settings.
 - Music keeps playing as you switch chats or minimize the window. The bottom bar provides volume, equalizer, repeat and shuffle controls. Press **Ctrl+Shift+Space** to pause or resume. Voice notes stay in the current conversation. Audio and video volumes are saved separately.
 - Browse photos and videos using the viewer buttons or **Page Up / Page Down**. Arrow keys switch photos or seek five seconds in a video.
-- On Windows, reply or mark a message as read from its notification. Choose **F10 → Настройки → Уведомления и звук** (Notifications and sound) to adjust volume, previews and screen position.
+- On Windows, notifications leave keyboard focus in the editor. Click a notification button to reply or mark the message as read. Choose **F10 → Настройки → Уведомления и звук** (Notifications and sound) to adjust volume, previews and screen position.
 
 ![Notification with Reply and Mark as read actions](docs/screenshots/pult-notice.png)
 ![Quick reply inside a notification](docs/screenshots/pult-quick-reply.png)

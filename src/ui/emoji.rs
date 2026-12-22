@@ -442,6 +442,51 @@ fn pult_emoji_palette_uses_bundled_font() {
             );
         }
         popup.popdown();
+        let examples = "🫩🫪🪾🫜🫆🪏🪉🪊🪎🛘🫍🫈🫯🫟";
+        for symbol in examples.chars() {
+            let layout = ui.input.create_pango_layout(Some(&symbol.to_string()));
+            let run = layout.iter().run_readonly().unwrap();
+            assert_eq!(layout.unknown_glyphs_count(), 0, "{symbol}");
+            assert_eq!(
+                run.item().analysis().font().describe().family().as_deref(),
+                Some("Pult Symbols"),
+                "{symbol}"
+            );
+        }
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let symbols = gtk::Label::new(Some(examples));
+        row.append(&symbols);
+        for text in ["❤ 2", "❤️ 2", "🫩 2"] {
+            let chip = gtk::Button::with_label(text);
+            chip.add_css_class("reaction-chip");
+            row.append(&chip);
+        }
+        let sample = gtk::Window::builder().child(&row).build();
+        crate::appearance::apply_pult(&sample);
+        sample.add_css_class("tgrust-window");
+        sample.present();
+        super::bot_tests::settle(|| sample.is_mapped() && sample.width() > 0);
+        super::menu_tests::snapshot(&sample, "pult-symbols");
+        for widget in super::menu_tests::widgets(&sample) {
+            if let Ok(label) = widget.downcast::<gtk::Label>() {
+                let layout = label.layout();
+                let mut iter = layout.iter();
+                loop {
+                    if let Some(run) = iter.run_readonly() {
+                        let family = run.item().analysis().font().describe().family().unwrap();
+                        assert!(
+                            !matches!(family.as_str(), "Segoe UI Emoji" | "Noto Color Emoji"),
+                            "{}",
+                            label.text()
+                        );
+                    }
+                    if !iter.next_run() {
+                        break;
+                    }
+                }
+            }
+        }
+        sample.destroy();
         window.application().unwrap().activate_action("pult", None);
         assert_eq!(window.pango_context().font_map(), Some(original));
         assert_eq!(ui.composer_text(), draft);
